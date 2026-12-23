@@ -1,6 +1,7 @@
 // M0-ADR-0001: core knows no host. Every import in src/ must be a Node built-in,
-// an approved package, or a file of studio-core itself. Inside, storage may use
-// the protocol and never the other way round (M0-ADR-0010).
+// an approved package, or a file of studio-core itself. Inside, storage and the
+// resolver may use the protocol, never the other way round and never each other
+// (M0-ADR-0010, M0-ADR-0014).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -40,9 +41,14 @@ function references(fileName, text) {
 function isAllowed(specifier, from) {
   if (specifier === null) return false;
   if (specifier === "node:sqlite") return from === "storage/driver.ts";
+  // One file starts the solver; everything else in the package stays free of processes.
+  if (/^(node:)?child_process$/.test(specifier)) return from === "resolver/process.ts" && specifier.startsWith("node:");
+  // The verifier must not share the code it checks.
+  if (from === "resolver/verify.ts" && specifier.startsWith("#resolver/") && !["#resolver/input.ts", "#resolver/types.ts"].includes(specifier)) return false;
   // The proof schemas are for tests; nothing may come to depend on them.
   if (specifier.startsWith("#storage/proof/") && !from.startsWith("storage/proof/")) return false;
-  if (specifier.startsWith("#protocol/") || (specifier.startsWith("#storage/") && from.startsWith("storage/"))) {
+  const ownArea = ["storage", "resolver"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`));
+  if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.
     return specifier.endsWith(".ts") && !specifier.split("/").includes("..") && existsSync(join(SOURCE, specifier.slice(1)));
   }
@@ -53,7 +59,7 @@ function isAllowed(specifier, from) {
 test("studio-core imports nothing outside its boundary", () => {
   const files = readdirSync(SOURCE, { recursive: true }).filter((name) => /\.[cm]?[jt]sx?$/.test(name));
   assert.ok(files.length > 15, "the scan found the sources");
-  for (const directory of ["protocol/", "storage/", "storage/proof/"]) assert.ok(files.some((name) => name.startsWith(directory)), directory);
+  for (const directory of ["protocol/", "storage/", "storage/proof/", "resolver/"]) assert.ok(files.some((name) => name.startsWith(directory)), directory);
   let count = 0;
   for (const name of files) {
     const specifiers = references(name, readFileSync(join(SOURCE, name), "utf8"));
@@ -79,9 +85,22 @@ test("storage may use the protocol, but only its driver knows SQLite and only pr
   for (const refused of ["next/server", "@/lib/paths", "../../lib/x.ts", "#storage/../../../lib/paths.ts", "#storage/not-there.ts", "better-sqlite3"]) assert.deepEqual(allowed(refused), [], refused);
 });
 
-test("package.json maps only #protocol and #storage and declares only approved packages", () => {
+test("the resolver knows the protocol only, one file of it starts a process, and the verifier shares no solving code", () => {
+  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "resolver/process.ts", "resolver/verify.ts", "resolver/input.ts"].filter((from) => isAllowed(specifier, from));
+  assert.deepEqual(allowed("#resolver/input.ts"), ["resolver/a.ts", "resolver/process.ts", "resolver/verify.ts", "resolver/input.ts"]);
+  assert.deepEqual(allowed("#resolver/domain.ts"), ["resolver/a.ts", "resolver/process.ts", "resolver/input.ts"]);
+  assert.deepEqual(allowed("#storage/driver.ts"), ["storage/a.ts"]);
+  assert.deepEqual(allowed("node:child_process"), ["resolver/process.ts"]);
+  assert.deepEqual(allowed("child_process"), []);
+  // What the verifier does share must not lead back to the solver's side.
+  const shared = references("input.ts", readFileSync(join(SOURCE, "resolver/input.ts"), "utf8")).filter((specifier) => specifier.startsWith("#resolver/"));
+  assert.deepEqual(shared, ["#resolver/types.ts"]);
+  assert.deepEqual(references("types.ts", readFileSync(join(SOURCE, "resolver/types.ts"), "utf8")).filter((specifier) => specifier.startsWith("#resolver/")), []);
+});
+
+test("package.json maps only #protocol, #storage and #resolver and declares only approved packages", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts" });
+  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts", "#resolver/*.ts": "./src/resolver/*.ts" });
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), [...APPROVED_PACKAGES].sort());
   assert.equal(manifest.private, true);
 });

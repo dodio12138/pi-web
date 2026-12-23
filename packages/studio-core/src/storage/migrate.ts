@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { type BackupManifest, assertIntact, assertNoOrphans, copyDatabase } from "#storage/backup.ts";
-import { SIDECARS, type WriteHandle, assertDatabasePath, commit, databaseFileState, enableWal, notCreatedYet, openConnection, rollback, setForeignKeys, withHandle } from "#storage/connection.ts";
+import { SIDECARS, type WriteHandle, assertDatabasePath, assertSafeFor, commit, databaseFileState, enableWal, notCreatedYet, openConnection, probeStorage, rollback, setForeignKeys, withHandle } from "#storage/connection.ts";
 import { CREATE_HISTORY, type DatabaseDefinition, HISTORY_TABLE, assertApplication, assertStillOpens, documentType, inspectHistory, latestVersion, migrationChecksum } from "#storage/definition.ts";
 import { nodeSqliteDriver, type SqlConnection, type SqlDriver } from "#storage/driver.ts";
 import { damaged, isBusy, sqliteCode } from "#storage/errors.ts";
@@ -104,6 +104,7 @@ export async function migrateDatabase({
   if (state !== "present" && !create) {
     throw state === "empty" ? notCreatedYet() : new StudioError("SOURCE_UNAVAILABLE", { reason: "missingContent" }, { message: "The database does not exist." });
   }
+  assertSafeFor(definition, probeStorage(driver)); // Before a file is created.
   const connection = await lockForMigration(driver, path, deadline, (candidate) => {
     if (inspectHistory(candidate, definition) === 0 && !create) throw notCreatedYet();
   });

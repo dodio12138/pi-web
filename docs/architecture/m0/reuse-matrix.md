@@ -48,6 +48,6 @@
 | proper-lockfile 4.1.2 | 暂不用 | 数据库锁不需要；M2 文件事务再定 |
 | `node:sqlite` | ST-004A 首选候选 | 无原生模块 ABI 问题；FTS5、WAL、备份与 Node 22.19 都待测 |
 | ajv、yaml | 不引入 | 仅嵌套存在；现有依赖先行 |
-| Rust PubGrub | 待 ST-005 | 本机没有 Rust 工具链 |
+| Rust PubGrub 0.4.0 | 复用 | 作为独立程序运行，只处理编号；许可 MPL-2.0（[ADR-0014](adr/0014-rust-pubgrub-solver.md)） |
 | XState、Graphology、React Flow、fast-check | 不引入 | M0 没有用到 |
 | ContextScope | 只参考设计 | 没有代码。其文档用 UTF-16 偏移，Studio 用 UTF-8 字节，不能直接互换 |

@@ -39,6 +39,42 @@ test("M0-DB01: a runtime without SQLite, FTS5, or with an old SQLite fails with 
   assert.equal(JSON.parse(output).details.capability, "storage.sqlite");
 });
 
+test("M0-DB01: an authoritative database is refused where SQLite has the WAL reset bug; an index is not", async (t) => {
+  const directory = temporaryDirectory(t);
+  const withVersion = (version) => ({
+    ...nodeSqliteDriver,
+    open: (path, options) => {
+      const real = nodeSqliteDriver.open(path, options);
+      const fake = Object.create(real);
+      fake.get = (sql, ...params) => (sql.includes("sqlite_version") ? { version } : real.get(sql, ...params));
+      return fake;
+    },
+  });
+  const [authoritative, rebuildable] = [v1, notes(1, { authority: "rebuildable" })];
+  const path = join(directory, "existing.sqlite");
+  await migrateDatabase({ path, definition: authoritative, create: true, driver: withVersion("3.51.3") });
+  const before = readFileSync(path);
+  for (const version of ["3.50.4", "3.51.2"]) {
+    const driver = withVersion(version);
+    const fresh = join(directory, `fresh-${version}.sqlite`);
+    const refusals = [
+      assertCode(() => openDatabase({ path, definition: authoritative, driver }), "UNSUPPORTED_CAPABILITY"),
+      assertCode(() => openDatabase({ path, definition: authoritative, driver, readOnly: true }), "UNSUPPORTED_CAPABILITY"),
+      await assertCodeAsync(migrateDatabase({ path, definition: notes(2), backupDirectory: directory, driver }), "UNSUPPORTED_CAPABILITY"),
+      await assertCodeAsync(migrateDatabase({ path: fresh, definition: authoritative, create: true, driver }), "UNSUPPORTED_CAPABILITY"),
+    ];
+    assert.deepEqual(refusals.map((error) => error.details.capability), refusals.map(() => "sqlite.walReset"));
+    assert.equal(existsSync(fresh), false, "nothing was created");
+    assert.deepEqual(readFileSync(path), before);
+
+    const index = join(directory, `index-${version}.sqlite`);
+    await migrateDatabase({ path: index, definition: rebuildable, create: true, driver });
+    const db = openDatabase({ path: index, definition: rebuildable, driver });
+    assert.equal(one(db, "SELECT count(*) FROM notes"), 1);
+    db.close();
+  }
+});
+
 test("loading the protocol or storage does not load SQLite", () => {
   const load = (path) => `await import(${JSON.stringify(fileURLToPath(new URL(path, import.meta.url)))})`;
   const loaded = "console.log(process.moduleLoadList.some((name) => /sqlite/i.test(name)));";

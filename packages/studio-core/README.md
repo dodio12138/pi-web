@@ -1,8 +1,8 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，以及 SQLite 数据库的打开、迁移、备份和检索。不认识任何宿主，不读配置，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，以及依赖求解。不认识任何宿主，不读配置，不访问网络。
 
-M0 阶段，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0013。
+M0 阶段，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015。
 
 ## 用法
 
@@ -57,16 +57,46 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `errors.ts` | SQLite 结果码到 `StudioError` |
 | `proof/` | **M0 验证用 schema**，不导出，不是正式数据库 |
 
+## 依赖求解（`src/resolver/`）
+
+单独的入口。约束由 `packages/studio-solver` 的 Rust 程序求解，这里准备候选、运行程序、核对结果。
+
+```ts
+import { processSolver, resolveProject } from "studio-core/resolver";
+
+const solver = processSolver({ command: "/绝对路径/studio-solver" });
+const result = await resolveProject({ schemaVersion: 1, snapshot, manifest, lock, mode: { type: "install" } }, { solver, signal });
+if (result.status === "resolved") result.lock;  // 草案，还没有写入任何地方
+else result.error, result.explanation;          // 可公开的错误；无解时说明是哪些根和范围
+```
+
+模式：`install`、`update`（指定 binding）、`updateAll`、`remove`、`frozen`。`frozen` 只核对，不需要求解程序。
+
+| 文件 | 内容 |
+|---|---|
+| `types.ts` | 请求、快照、策略、结果 |
+| `input.ts` | 读取请求、核对摘要、计算输入摘要 |
+| `domain.ts` | 候选、偏好顺序、约束；求解一侧唯一使用 node-semver 的地方 |
+| `wire.ts`、`process.ts` | 与求解程序的协议；启动程序（唯一可用 `child_process` 的文件） |
+| `draft.ts` | 锁草案、差异、提示、无解的解释 |
+| `verify.ts` | 独立校验器，不引用求解一侧的代码 |
+| `resolve.ts` | 从请求到结果 |
+
 ## 开发
 
 ```bash
 npm test          # 在本目录；根目录的 npm test 也会运行这些测试
+npm run test:solver  # 构建 Rust 求解程序，运行全部求解测试，不允许跳过；需要 cargo，可用 CARGO=<路径> 指定
+node --experimental-strip-types scripts/resolver-random.mjs [个数] [种子]  # 更多随机对照，默认约一分钟
+node --experimental-strip-types scripts/resolver-measure.mjs               # 规模测量
 node scripts/clean-checkout.mjs  # 只用 git 会收录的文件，在临时目录里跑测试
 npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 或 `#storage/<文件>.ts`，后者只能在 `storage/` 里用。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts` 或 `#resolver/<文件>.ts`，后两种只能在自己的目录里用。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 没有构建求解程序时，需要它的测试会跳过并写明原因。
+- `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。
 - `test/fixtures/sqlite/` 中检索语料的预期结果先于测量写定，不要按结果去改它。
 - `test/fixtures/canonical/digests.json` 是在包外算出的金标，不要用本包的输出去更新它。

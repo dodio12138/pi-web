@@ -12,7 +12,7 @@ import { damaged, sqliteCode } from "#storage/errors.ts";
 import { assertHandleStatement } from "#storage/sql-script.ts";
 
 export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
-/** The oldest SQLite these modules were tested with (Node 22.19.0). */
+/** The oldest SQLite these modules were tested with. An authoritative database needs more: see `assertSafeFor`. */
 const MINIMUM_SQLITE = "3.50.4";
 
 const unsupported = (capability: string, message?: string) => new StudioError("UNSUPPORTED_CAPABILITY", { capability }, { message });
@@ -55,7 +55,8 @@ export interface StorageRuntime {
   /**
    * SQLite before 3.51.3 can, very rarely, corrupt a WAL database when two
    * connections write and checkpoint at the same instant (fixed also in 3.44.6
-   * and 3.50.7; sqlite.org/wal.html, section 11). Node 22.19.0 has it.
+   * and 3.50.7; sqlite.org/wal.html, section 11). Node 22.22.3 is free of it;
+   * higher Node versions need not be: 23 and 24.0 to 24.14 have it.
    */
   walResetBug: boolean;
 }
@@ -69,6 +70,16 @@ function runtimeOf(connection: SqlConnection): StorageRuntime {
   if (semver.valid(version) === null || semver.lt(version, MINIMUM_SQLITE)) throw unsupported("storage.sqliteVersion", "This build's SQLite is too old.");
   if (!connection.get("SELECT 1 FROM pragma_module_list WHERE name = 'fts5'")) throw unsupported("storage.fts5", "This build's SQLite has no full-text search.");
   return { sqliteVersion: version, walResetBug: hasWalResetBug(version) };
+}
+
+/**
+ * What cannot be computed again is not entrusted to an SQLite that can corrupt
+ * it. The Node version does not decide: some that satisfy `engines` have the bug.
+ */
+export function assertSafeFor(definition: DatabaseDefinition, runtime: StorageRuntime): void {
+  if (definition.authority === "authoritative" && runtime.walResetBug) {
+    throw unsupported("sqlite.walReset", "This Node's SQLite can corrupt a database in rare cases. Use a Node with SQLite 3.51.3 or later, such as Node 22.22.3.");
+  }
 }
 
 /** Whether this Node can run Studio storage at all; opens no file. */
@@ -283,6 +294,7 @@ export function openDatabase({ path, definition, readOnly = false, busyTimeoutMs
   if (state === "empty") throw notCreatedYet();
   const connection = openConnection(driver, path, { readOnly, busyTimeoutMs });
   try {
+    assertSafeFor(definition, runtimeOf(connection));
     connection.exec("BEGIN");
     const found = inspectHistory(connection, definition);
     connection.exec("ROLLBACK");

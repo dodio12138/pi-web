@@ -1,6 +1,6 @@
 // M0-REG, ST-004B: the documents hold together and hold nothing private.
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,8 @@ import { temporaryDirectory } from "./support/databases.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const documents = filesBelow(join(ROOT, "docs/architecture"));
-const sources = filesBelow(join(ROOT, "packages/studio-core"));
+const solver = ["src", "tests", "README.md", "Cargo.toml", "Cargo.lock"].map((name) => join(ROOT, "packages/studio-solver", name));
+const sources = [...filesBelow(join(ROOT, "packages/studio-core")), ...solver.flatMap((path) => (statSync(path).isDirectory() ? filesBelow(path) : [path]))];
 
 test("M0-REG: every relative link in the Studio documents leads somewhere", () => {
   const markdown = [...documents, ...sources].filter((path) => path.endsWith(".md"));

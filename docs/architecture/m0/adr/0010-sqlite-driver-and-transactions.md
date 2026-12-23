@@ -2,7 +2,7 @@
 
 - 状态：Accepted（主管审计 2026-12-23；M0 验收时由用户最终确认）
 - 日期：2026-12-23
-- 适用版本：Studio V1.0 / M0；Node 22.19.0（SQLite 3.50.4）与 25.8.2（SQLite 3.54.1），macOS
+- 适用版本：Studio V1.0 / M0；最低 Node 22.22.3（SQLite 3.51.3），另测 25.8.2（SQLite 3.54.1），macOS。初次验证用的是当时的最低版本 22.19.0（SQLite 3.50.4）
 
 ## 问题
 
@@ -19,13 +19,15 @@
 1. 用 Node 自带的 `node:sqlite`，不增加依赖，没有原生模块的 ABI 问题。
 2. 只有 `driver.ts` 认识它，边界测试强制这一点。换驱动只需另写一个 `SqlDriver`（打开、执行、查询、备份）。
 3. 打开数据库时才加载 SQLite。只引用协议或存储模块不会加载它，Node 22 也就不打印 ExperimentalWarning。
-4. 稳定性：Node 22.19 中是实验功能，25.7 起是候选版（Stability 1.2），都不是正式稳定。
+4. 稳定性：Node 22 中是实验功能，25.7 起是候选版（Stability 1.2），都不是正式稳定。
 
 ### 已知缺陷：WAL reset
 
-SQLite 3.51.3 以前的版本有一个罕见的竞争：两个连接同时写入和做 checkpoint 时，可能损坏 WAL 数据库。3.44.6 和 3.50.7 也已修复。**Node 22.19.0 自带的 3.50.4 受影响**，25.8.2 不受影响。官方没有给出配置上的规避办法，只建议升级。
+SQLite 3.51.3 以前的版本有一个罕见的竞争：两个连接同时写入和做 checkpoint 时，可能损坏 WAL 数据库。3.44.6 和 3.50.7 也已修复。**Node 22.22.3 以前的 22、全部 23 和 24.0 至 24.14 受影响**，22.22.3 和 25.8.2 不受影响。官方没有给出配置上的规避办法，只建议升级。
 
-- `probeStorage()` 返回 `walResetBug`，目前只报告，不拒绝，因为 CI 固定在 22.19.0。
+- 用户已决定把最低版本提高到 **Node 22.22.3**，它是 Node 22 中第一个自带已修复 SQLite 的版本。
+- 只看 Node 版本不够：23 和 24.0 至 24.14 满足“不低于 22.22.3”，但仍有缺陷。所以看 SQLite 自己的版本。`probeStorage()` 返回 `walResetBug`；它为真时，`openDatabase` 和 `migrateDatabase` 拒绝 `authoritative` 数据库，返回 `UNSUPPORTED_CAPABILITY`（`sqlite.walReset`），只读打开也拒绝，也不会创建文件。
+- `rebuildable` 数据库仍可使用，损坏后可以重建。`backupDatabase` 和 `restoreDatabase` 没有加这项检查，好让用户在旧版本上也能把数据取出来。
 - SQLite 官方称它罕见，不属于紧急问题。
 - 各 Node 版本自带的 SQLite（主管核对了 Node 的发布标签）：
 
@@ -37,13 +39,13 @@ SQLite 3.51.3 以前的版本有一个罕见的竞争：两个连接同时写入
   | 24.14.0 | 3.51.2 | 否 |
   | 24.15.0 | 3.51.3 | 是 |
 
-- 建议：M1 存放权威数据之前，把最低版本定为 **Node 22.22.3**（使用 24 时为 24.15.0）。由用户在 M0 验收时决定。
+- 使用 Node 24 时，要 24.15.0 或更高。
 
 ### 连接
 
 1. 每个连接都设置并读回：外键开启、busy timeout、`recursive_triggers`、`secure_delete`；可写连接另有 WAL 和 `synchronous = FULL`。读回的值不对就返回 `UNSUPPORTED_CAPABILITY`。
    - 没有 `recursive_triggers`，`REPLACE` 删除旧行时不触发删除触发器。
-2. 需要 SQLite 不低于 3.50.4（测过的最低版本），并且有 FTS5。
+2. 需要 SQLite 不低于 3.50.4（测过的最低版本），并且有 FTS5；权威数据库另见上一节。
 3. 文件系统拒绝 WAL 时报 `storage.wal`，不退回其他模式。退回后读写互相阻塞，使用者却看不出来。
 4. 路径必须是绝对路径。SQLite 会把 `file:` 和 `:memory:` 当作别的意思。
 5. 打开时先确认文件是我们的（`application_id`），再做任何修改。不存在、为空、或只剩 `-wal` 的数据库都报错，不当成新库。

@@ -98,7 +98,8 @@ function checkVersion(documentType: DocumentType, value: unknown): void {
 
 const RULE_NAME = /^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/;
 
-function schemaIssues(errors: Iterable<{ keyword: string; instancePath: string; message: string }>): Issue[] {
+/** A validator's errors as public issues: where and which rule, never the value. */
+export function schemaIssues(errors: Iterable<{ keyword: string; instancePath: string; message: string }>): Issue[] {
   const issues = new Map<string, Issue>();
   for (const { keyword, instancePath: pointer, message } of errors) {
     // Its companion "boolean" error points at the unknown field itself.
