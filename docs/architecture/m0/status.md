@@ -173,7 +173,7 @@ macOS，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。没有读真实会话，�
 3. Rust：用户已同意，直接采用 Rust PubGrub（ADR-0014）。分发方式用户已决定：每个平台一个 npm 可选依赖包，在 M1 接入界面之前实现，现在不构建。**仍待决定**：支持哪些平台，包名用哪个 npm scope。
 4. 上游：用户已同意合并。已并入 `c1c21b8d`（Pi Web 0.24.1，Pi 1.11.0），宿主能力已在新版本上重新认证，见“上游合并”。
 5. 最低 Node 版本：用户已同意提高到 **22.22.3**，已改动（`a96c69e1`）。23 和 24.0 至 24.14 虽然更高，仍有 WAL 缺陷，权威数据库会被拒绝（ADR-0010）。
-6. CI：建议在 `ci.yml` 的 `push.branches` 中加入 `custom`；另加一个任务，安装 Rust 后在 `packages/studio-core` 运行 `npm run test:solver`，否则 CI 会跳过需要求解程序的测试。均未改动。
+6. CI：建议在 `ci.yml` 的 `push.branches` 中加入 `custom`；另加一个任务，安装 Rust 后在 `packages/studio-core` 运行 `npm run test:solver`，否则 CI 会跳过需要求解程序的测试。用户已同意，两项都已改；触发分支另含 `feat/**`。
 
 ## 上游合并
 
