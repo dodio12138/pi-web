@@ -90,9 +90,9 @@ async function runSingle(commandLine: string, cwd: string): Promise<ShellResult>
     case "date":
       return { output: new Date().toString(), exitCode: 0 };
     case "node":
-      return flags.includes("-v") || flags.includes("--version") ? { output: "v22.19.0", exitCode: 0 } : notAvailable(commandLine);
+      return flags.includes("-v") || flags.includes("--version") ? { output: "v22.22.3", exitCode: 0 } : notAvailable(commandLine);
     case "npm":
-      return flags.includes("-v") || flags.includes("--version") ? { output: "10.9.3", exitCode: 0 } : notAvailable(commandLine);
+      return flags.includes("-v") || flags.includes("--version") ? { output: "10.9.8", exitCode: 0 } : notAvailable(commandLine);
     case "pi-web":
       return { output: "pi-web 0.9.2 — you are looking at it. ✨", exitCode: 0 };
     case "help":

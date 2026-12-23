@@ -19,7 +19,7 @@
 
 ## クイックスタート
 
-Pi Web には Node.js 22.19.0 以降が必要です。`node --version` でバージョンを確認してから、次を実行します：
+Pi Web には Node.js 22.22.3 以降が必要です。`node --version` でバージョンを確認してから、次を実行します：
 
 ```bash
 npx @agegr/pi-web@latest

@@ -21,7 +21,7 @@ Local browser UI for the [pi coding agent](https://github.com/earendil-works/pi)
 
 ## Quick Start
 
-Pi Web requires Node.js 22.19.0 or newer. Check your version with `node --version`, then run:
+Pi Web requires Node.js 22.22.3 or newer. Check your version with `node --version`, then run:
 
 ```bash
 npx @agegr/pi-web@latest
