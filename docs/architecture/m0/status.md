@@ -19,7 +19,7 @@ PASS 表示主管已对照源码和日志审计；RUNNING 表示由执行者自�
 | ST-004B | PASS（主管审计） | 本批提交；`test/docs.test.mjs`、`test/boundary.test.mjs`、`scripts/clean-checkout.mjs`、`test/fixtures/seed.json` | 干净副本中 `node scripts/clean-checkout.mjs`：两个 Node 版本均为 0 | `ci.yml` 未改；它在 Node 22.19.0 上运行根目录 `npm test`，已包含新测试；推送 `custom` 仍不触发 CI；Linux NOT RUN | 已完成 |
 | ST-005 | PASS（主管审计） | 本批提交；[ADR-0014](adr/0014-rust-pubgrub-solver.md)、[0015](adr/0015-resolver-semantics.md)；`packages/studio-solver/`、`packages/studio-core/src/resolver/` | `npm run test:solver`（在 `packages/studio-core`）；命令与结果见“第四批” | 直接采用 Rust PubGrub 0.4.0；没有预编译程序，分发方式已定为 npm 可选依赖包，尚未构建；挂载冲突未检查；Linux、Windows NOT RUN | 已完成 |
 | ST-006 | PASS（主管审计） | 本批提交；[ADR-0016](adr/0016-read-only-session-import.md)、[0017](adr/0017-session-source-references.md)、[0018](adr/0018-session-events.md)、[0019](adr/0019-host-capabilities-and-observation.md)；`packages/studio-adapter-pi/`，`packages/studio-core/` 的 `events.ts`、`host.ts` | 命令与结果见“第五批” | 改了事件协议（`runId`、`projectId`、`branchId` 可选）；写入方停在改写中途时无法察觉；只对 Pi 1.5.0 成立 | 已完成 |
-| ST-007 | PASS（主管运行），等待用户验收 | 含本行的提交；[test-report.md](test-report.md)、[acceptance.md](acceptance.md) | 全量测试（两个 Node）、`tsc`、lint、干净副本、`test:solver` 均为 0 | 16 个验收编号全部通过；Linux、Windows、真实模型 NOT RUN | 用户确认后才开始 ST-101 |
+| ST-007 | PASS（用户 2026-12-23 接受） | 含本行的提交；[test-report.md](test-report.md)、[acceptance.md](acceptance.md) | 全量测试（两个 Node）、`tsc`、lint、干净副本、`test:solver` 均为 0 | 16 个验收编号全部通过；Linux、Windows、真实模型 NOT RUN | 合并上游，之后是 ST-101 |
 
 ### 第二批的运行结果
 
@@ -177,4 +177,4 @@ macOS，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。没有读真实会话，�
 
 ## 恢复入口
 
-M0 的任务已全部完成，停在验收。先读 [acceptance.md](acceptance.md)；用户明确同意后，从 ST-101 开始。先核对 `git status`、分支与 HEAD。
+M0 已由用户接受，见 [acceptance.md](acceptance.md)。M1 之前先合并上游并重新认定 Pi 能力。先核对 `git status`、分支与 HEAD。
