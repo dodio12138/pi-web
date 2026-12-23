@@ -34,7 +34,7 @@ const DETAILS = {
     direction: reason("older", "newer"),
   }),
   UNSUPPORTED_CAPABILITY: strict({ capability: TokenSchema }),
-  SOURCE_UNAVAILABLE: strict({ reason: reason("unreachable", "missingBlob", "missingContent") }),
+  SOURCE_UNAVAILABLE: strict({ reason: reason("unreachable", "missingBlob", "missingContent", "busy", "storageFull") }),
   SOURCE_INCOMPLETE: strict({ reason: reason("pagination", "timeout", "metadata") }),
   // Deliberately empty: saying more would reveal whether the object exists.
   NOT_FOUND_OR_DENIED: strict({}),

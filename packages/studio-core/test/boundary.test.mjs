@@ -1,5 +1,6 @@
 // M0-ADR-0001: core knows no host. Every import in src/ must be a Node built-in,
-// an approved package, or a file of the protocol module itself.
+// an approved package, or a file of studio-core itself. Inside, storage may use
+// the protocol and never the other way round (M0-ADR-0010).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -35,10 +36,14 @@ function references(fileName, text) {
   return found;
 }
 
-function isAllowed(specifier) {
+/** `from` is the importing file, relative to src/. */
+function isAllowed(specifier, from) {
   if (specifier === null) return false;
-  if (specifier.startsWith("#protocol/")) {
-    // Package imports resolve inside src/protocol; `..` would leave it.
+  if (specifier === "node:sqlite") return from === "storage/driver.ts";
+  // The proof schemas are for tests; nothing may come to depend on them.
+  if (specifier.startsWith("#storage/proof/") && !from.startsWith("storage/proof/")) return false;
+  if (specifier.startsWith("#protocol/") || (specifier.startsWith("#storage/") && from.startsWith("storage/"))) {
+    // Package imports resolve inside their directory; `..` would leave it.
     return specifier.endsWith(".ts") && !specifier.split("/").includes("..") && existsSync(join(SOURCE, specifier.slice(1)));
   }
   if (specifier.startsWith("node:")) return isBuiltin(specifier) && specifier !== "node:module";
@@ -48,25 +53,35 @@ function isAllowed(specifier) {
 test("studio-core imports nothing outside its boundary", () => {
   const files = readdirSync(SOURCE, { recursive: true }).filter((name) => /\.[cm]?[jt]sx?$/.test(name));
   assert.ok(files.length > 15, "the scan found the sources");
+  for (const directory of ["protocol/", "storage/", "storage/proof/"]) assert.ok(files.some((name) => name.startsWith(directory)), directory);
   let count = 0;
   for (const name of files) {
     const specifiers = references(name, readFileSync(join(SOURCE, name), "utf8"));
     count += specifiers.length;
-    assert.deepEqual(specifiers.filter((specifier) => !isAllowed(specifier)), [], name);
+    assert.deepEqual(specifiers.filter((specifier) => !isAllowed(specifier, name)), [], name);
   }
   assert.ok(count > 50, "the scan found the imports");
 });
 
 test("the scan catches every kind of forbidden import", () => {
   const expected = [...fixtureText("boundary/violations.ts.txt").matchAll(/\/\/ expect: (.+)$/gm)].map(([, name]) => (name === "unreadable" ? null : name));
-  const refused = references("violations.ts", fixtureText("boundary/violations.ts.txt")).filter((specifier) => !isAllowed(specifier));
+  const refused = references("violations.ts", fixtureText("boundary/violations.ts.txt")).filter((specifier) => !isAllowed(specifier, "protocol/violations.ts"));
   assert.ok(expected.length >= 15);
   assert.deepEqual(refused.map(String).sort(), expected.map(String).sort());
 });
 
-test("package.json maps only #protocol and declares only approved packages", () => {
+test("storage may use the protocol, but only its driver knows SQLite and only proof/ knows the proof schemas", () => {
+  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "storage/driver.ts", "storage/proof/a.ts"].filter((from) => isAllowed(specifier, from));
+  assert.deepEqual(allowed("#protocol/ids.ts").length, 5);
+  assert.deepEqual(allowed("#storage/driver.ts"), ["storage/a.ts", "storage/driver.ts", "storage/proof/a.ts"]);
+  assert.deepEqual(allowed("node:sqlite"), ["storage/driver.ts"]);
+  assert.deepEqual(allowed("#storage/proof/registry.ts"), ["storage/proof/a.ts"]);
+  for (const refused of ["next/server", "@/lib/paths", "../../lib/x.ts", "#storage/../../../lib/paths.ts", "#storage/not-there.ts", "better-sqlite3"]) assert.deepEqual(allowed(refused), [], refused);
+});
+
+test("package.json maps only #protocol and #storage and declares only approved packages", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts" });
+  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts" });
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), [...APPROVED_PACKAGES].sort());
   assert.equal(manifest.private, true);
 });

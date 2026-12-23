@@ -1,0 +1,30 @@
+{
+  "note": "Synthetic. Expected documents written before any tokenizer was run on it. symbolNames: names whose symbols are part of them; a document is expected when it contains the name exactly, ignoring case. plainWords: the same rule as search-corpus.json.",
+  "documents": [
+    {"docId": "s01", "title": "C 语言指针", "body": "C 的指针和数组。"},
+    {"docId": "s02", "title": "C++ 模板", "body": "C++ 模板在编译期展开。"},
+    {"docId": "s03", "title": "C# 脚本", "body": "Unity 用 C# 编写组件。"},
+    {"docId": "s04", "title": "F# 与 .NET", "body": "F# 运行在 .NET 上。"},
+    {"docId": "s05", "title": "网络同步", "body": "net 延迟与预测回滚。"},
+    {"docId": "s06", "title": "A* 寻路", "body": "A* 用启发函数估计代价。"},
+    {"docId": "s07", "title": "A 级素材清单", "body": "A 级素材先交付。"},
+    {"docId": "s08", "title": "命令行选项", "body": "git push --force 会覆盖远端。"},
+    {"docId": "s09", "title": "物理", "body": "force 的单位是牛顿。"},
+    {"docId": "s10", "title": "环境变量", "body": "$HOME 指向用户目录。"},
+    {"docId": "s11", "title": "Home 键", "body": "Home 键回到行首。"}
+  ],
+  "queries": [
+    {"group": "symbolNames", "query": "C++", "expected": ["s02"]},
+    {"group": "symbolNames", "query": "C#", "expected": ["s03"]},
+    {"group": "symbolNames", "query": "F#", "expected": ["s04"]},
+    {"group": "symbolNames", "query": ".NET", "expected": ["s04"]},
+    {"group": "symbolNames", "query": "A*", "expected": ["s06"]},
+    {"group": "symbolNames", "query": "--force", "expected": ["s08"]},
+    {"group": "symbolNames", "query": "$HOME", "expected": ["s10"]},
+    {"group": "plainWords", "query": "C 语言", "expected": ["s01"]},
+    {"group": "plainWords", "query": "force", "expected": ["s08", "s09"]},
+    {"group": "plainWords", "query": "net", "expected": ["s04", "s05"]},
+    {"group": "plainWords", "query": "home", "expected": ["s10", "s11"]},
+    {"group": "plainWords", "query": "模板", "expected": ["s02"]}
+  ]
+}

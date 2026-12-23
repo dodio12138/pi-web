@@ -1,0 +1,58 @@
+import { randomUUID } from "node:crypto";
+import { link, open, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { StudioError, invalid } from "#protocol/errors.ts";
+import { SIDECARS } from "#storage/connection.ts";
+
+/** A name in the same directory, so that publishing it stays within one file system. */
+export function temporaryPath(target: string): string {
+  return join(dirname(target), `.${basename(target)}.tmp-${randomUUID()}`);
+}
+
+export async function removeDatabaseFiles(path: string): Promise<void> {
+  for (const suffix of ["", ...SIDECARS]) await rm(`${path}${suffix}`, { force: true });
+}
+
+const targetExists = () => invalid([{ pointer: "", rule: "file.exists" }], "TargetPath");
+
+/** Refuses a target that exists, or whose old journal SQLite would apply to the new file. */
+export async function assertFreeTarget(target: string): Promise<void> {
+  for (const suffix of ["", ...SIDECARS]) {
+    const handle = await open(`${target}${suffix}`, "r").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw targetExists();
+    });
+    if (!handle) continue;
+    await handle.close();
+    throw targetExists();
+  }
+}
+
+async function sync(path: string): Promise<void> {
+  const handle = await open(path, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Gives a finished temporary file its real name in one step. Unlike rename, a link never replaces a file. */
+export async function publishFile(temporary: string, target: string): Promise<void> {
+  await sync(temporary);
+  try {
+    await link(temporary, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw targetExists();
+    throw fileError(error);
+  }
+  await rm(temporary);
+  await sync(dirname(target));
+}
+
+export function fileError(error: unknown): StudioError {
+  if (error instanceof StudioError) return error;
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const reason = code === "ENOENT" ? "missingContent" : code === "ENOSPC" || code === "EDQUOT" ? "storageFull" : "unreachable";
+  return new StudioError("SOURCE_UNAVAILABLE", { reason }, { cause: error });
+}

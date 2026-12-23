@@ -23,3 +23,6 @@ import { Type } from "typebox";
 import { Compile } from "typebox/compile";
 import { createHash } from "node:crypto";
 import { canonicalize } from "#protocol/canonical.ts";
+import { openDatabase } from "#storage/connection.ts"; // expect: #storage/connection.ts
+import { DatabaseSync } from "node:sqlite"; // expect: node:sqlite
+const builtin = process.getBuiltinModule("node:sqlite"); // expect: node:sqlite

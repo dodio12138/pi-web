@@ -1734,6 +1734,14 @@
                     {
                       "type": "string",
                       "const": "missingContent"
+                    },
+                    {
+                      "type": "string",
+                      "const": "busy"
+                    },
+                    {
+                      "type": "string",
+                      "const": "storageFull"
                     }
                   ]
                 }
