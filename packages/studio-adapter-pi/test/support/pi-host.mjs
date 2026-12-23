@@ -52,6 +52,9 @@ const server = http.createServer(async (request, response) => {
   }
   response.end("data: [DONE]\n\n");
 });
+// Never close an idle connection: after 5 s (a slow import between two tests) Pi would reuse
+// one just closed, get ECONNRESET and retry, which announces the reply twice.
+server.keepAliveTimeout = 0;
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { stub: {
   baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "synthetic", models: [{ id: "stub-1", contextWindow: 100000, maxTokens: 1000 }],
