@@ -1,0 +1,98 @@
+// M0-P07 on real session lines, ST-006 item 4.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createId, parseDocument, textBlockBytes } from "../../studio-core/src/index.ts";
+import { assertCode } from "../../studio-core/test/helpers.mjs";
+import { SEED, seededRandom } from "../../studio-core/test/support/random.mjs";
+import { importSession, locateQuote, quoteText, readReference, textBlocksOf } from "../src/index.ts";
+import { BRANCHY, bytes, entry, header, reply, text, user } from "./support/sessions.mjs";
+
+const SESSION = createId("session");
+const TEXT = "先用 Rust + ECS 👩🏽‍💻，再选 e\u0301。\n\t\"引号\"\\ \u0000\u2028 /路径/ é";
+const pick = (value, quote) => ({ start: value.indexOf(quote), end: value.indexOf(quote) + quote.length });
+const rawText = (cut, span) => Buffer.from(cut.snapshot.rawBytes(locateQuote(cut, span))).toString();
+
+/** The same JSON with every character of its string values escaped as \uXXXX. */
+const escapeAll = (json) => json.replace(/"(?:[^"\\]|\\.)*"(:?)/g, (token, colon) => (colon ? token : `"${JSON.parse(token).split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")}"`));
+
+test("M0-P07: a quote names the decoded text, and its raw bytes in the file decode to it", () => {
+  const line = user("a", null, TEXT);
+  for (const [form, lines] of Object.entries({ plain: [header(), line], escaped: [header(), escapeAll(JSON.stringify(line))] })) {
+    const cut = importSession(bytes(lines)).cut("a");
+    for (const quote of ["先", "Rust + ECS", "👩🏽‍💻", "👩", "e\u0301", "\u0301", "。\n\t\"引号\"\\", "\u0000\u2028", TEXT]) {
+      const reference = quoteText(cut, SESSION, { entryId: "a", blockIndex: 0, ...pick(TEXT, quote) });
+      assert.deepEqual(parseDocument("SourceSpan", reference.span), reference.span);
+      assert.equal(readReference(cut, reference), quote);
+      assert.equal(reference.span.endByte - reference.span.startByte, Buffer.byteLength(quote), "counts decoded bytes");
+      const raw = rawText(cut, reference.span);
+      assert.equal(JSON.parse(`"${raw}"`), quote);
+      if (form === "plain") assert.equal(raw, JSON.stringify(quote).slice(1, -1));
+      else assert.match(raw, /^(\\u[0-9a-f]{4})+$/);
+    }
+  }
+});
+
+test("M0-P07: the span is the same however the file spells the text", () => {
+  const line = user("a", null, TEXT);
+  const spans = [JSON.stringify(line), escapeAll(JSON.stringify(line))].map((form) => quoteText(importSession(bytes([header(), form])).cut("a"), SESSION, { entryId: "a", blockIndex: 0, ...pick(TEXT, "引号") }).span);
+  assert.deepEqual(spans[0], spans[1]);
+});
+
+test("M0-P07: only text blocks can be quoted, and other blocks still count", () => {
+  const content = [{ type: "thinking", thinking: "想" }, { type: "text", text: "甲" }, { type: "toolCall", id: "t", name: "x", arguments: { type: "text", text: "假" } }, null, 7, { type: "text", text: "乙" }];
+  const cut = importSession(bytes([
+    header(), reply("a", null, "", { content }), entry("message", "b", "a", { message: { role: "user", content: "整段" } }), entry("custom_message", "c", "b", { customType: "x", content: [{ type: "image" }, { type: "text", text: "注" }], display: true }),
+    entry("compaction", "d", "c", { summary: "摘要", firstKeptEntryId: "a", tokensBefore: 1 }), entry("message", "e", "d", { message: { role: "user" } }),
+  ])).cut("e");
+  assert.deepEqual(cut.entries.map((item) => textBlocksOf(item).map(({ blockIndex, text: said }) => [blockIndex, said])), [[[1, "甲"], [5, "乙"]], [[0, "整段"]], [[1, "注"]], [], []]);
+  const quote = (entryId, blockIndex) => quoteText(cut, SESSION, { entryId, blockIndex, start: 0, end: 1 });
+  for (const [entryId, blockIndex, raw] of [["a", 1, "甲"], ["a", 5, "乙"], ["b", 0, "整"], ["c", 1, "注"]]) assert.equal(rawText(cut, quote(entryId, blockIndex).span), raw);
+  for (const [entryId, blockIndex] of [["a", 0], ["a", 2], ["a", 3], ["a", 9], ["c", 0], ["d", 0], ["e", 0]]) assertCode(() => quote(entryId, blockIndex), "INVALID_SCHEMA", "span.notText");
+});
+
+test("ST-006: another branch can neither be quoted nor read back", () => {
+  const snapshot = importSession(bytes(BRANCHY));
+  const reference = quoteText(snapshot.cut("a2a"), SESSION, { entryId: "u2a", blockIndex: 0, start: 0, end: 2 });
+  assert.equal(readReference(snapshot.cut("a2a"), reference), "分支");
+  assertCode(() => readReference(snapshot.cut("u3b"), reference), "NOT_FOUND_OR_DENIED");
+  assertCode(() => quoteText(snapshot.cut("u3b"), SESSION, { entryId: "u2a", blockIndex: 0, start: 0, end: 2 }), "NOT_FOUND_OR_DENIED");
+});
+
+test("ST-006: a reference survives appends and turns stale with any earlier change", () => {
+  const snapshot = importSession(bytes(BRANCHY));
+  const reference = quoteText(snapshot.cut("u1"), SESSION, { entryId: "u1", blockIndex: 0, ...pick("根：引擎用 Rust 🦀", "Rust") });
+  const read = (content) => readReference(importSession(bytes(content)).cut("u1"), reference);
+  assert.equal(read(text([...BRANCHY, user("next", "u3b")])), "Rust");
+  // The quoted entry is untouched in each of these.
+  for (const changed of [text(BRANCHY).replace("压缩后", "压缩前"), text(BRANCHY).slice(0, -1), text(BRANCHY, { newline: "\r\n" }), `\ufeff${text(BRANCHY)}`, text(BRANCHY).replace("/tmp/project", "/tmp/moved")]) {
+    assert.equal(assertCode(() => read(changed), "INTEGRITY_FAILED").details.reason, "sourceRevisionMismatch");
+  }
+  const forged = { ...reference, span: { ...reference.span, startByte: reference.span.startByte + 1 } };
+  assert.equal(assertCode(() => readReference(snapshot.cut("u1"), forged), "INTEGRITY_FAILED").details.reason, "quoteHashMismatch");
+  for (const byteLength of [-1, 0.5, NaN, 0, 1]) assertCode(() => readReference(snapshot.cut("u1"), { ...reference, revision: { ...reference.revision, byteLength } }), "INTEGRITY_FAILED");
+});
+
+test("ST-006: text with a lone surrogate stays readable but cannot be quoted", () => {
+  const cut = importSession(bytes([header(), user("a", null, "x\ud83d")])).cut("a");
+  assert.equal(textBlocksOf(cut.entries[0])[0].text, "x\ud83d");
+  assertCode(() => quoteText(cut, SESSION, { entryId: "a", blockIndex: 0, start: 0, end: 1 }), "INVALID_SCHEMA", "input.invalidUnicode");
+});
+
+test(`M0-P07: random text and ranges, plain and escaped (seed ${SEED})`, () => {
+  const random = seededRandom();
+  const alphabet = ["a", "\"", "\\", "/", "\n", "\u0001", "é", "e\u0301", "中", "文", "\u2028", "👋", "👩🏽‍💻", "\ufeff", "{\"text\":\"", "\\u4e2d"];
+  for (let round = 0; round < 300; round++) {
+    const blocks = Array.from({ length: 1 + random.below(3) }, () => Array.from({ length: 1 + random.below(20) }, () => random.pick(alphabet)));
+    const json = JSON.stringify(reply("a", null, "", { content: blocks.map((parts) => ({ type: "text", text: parts.join("") })) }));
+    const cut = importSession(bytes([header(), round % 2 ? json : escapeAll(json)])).cut("a");
+    const blockIndex = random.below(blocks.length);
+    const parts = blocks[blockIndex];
+    const from = random.below(parts.length);
+    const quote = parts.slice(from, from + 1 + random.below(parts.length - from)).join("");
+    const start = parts.slice(0, from).join("").length;
+    const reference = quoteText(cut, SESSION, { entryId: "a", blockIndex, start, end: start + quote.length });
+    assert.equal(readReference(cut, reference), quote);
+    assert.equal(Buffer.from(textBlockBytes(parts.join(""))).subarray(reference.span.startByte, reference.span.endByte).toString(), quote);
+    assert.equal(JSON.parse(`"${rawText(cut, reference.span)}"`), quote);
+  }
+});

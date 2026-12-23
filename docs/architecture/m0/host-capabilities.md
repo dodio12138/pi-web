@@ -36,7 +36,7 @@ SDK 路径简写：`sdk/` = `node_modules/@earendil-works/pi-coding-agent/dist/c
 | T-trust | `lib/project-trust` | 25/25 |
 | T-atlas | `packages/pi-book-atlas/test/*` | 81/81 |
 
-**一次性探针** P-H01 至 P-H07 与探针 3：前者在临时目录里构造合成会话，用真实 SDK 连接只监听 127.0.0.1 的假模型服务（`openai-completions` 协议）。脚本在仓库外的 `scratchpad/probe/`（`probe.mjs`、`probe2.mjs`、`probe3.mjs`），没有入库。ST-006 应把需要长期保留的断言写成正式 fixture。
+**一次性探针** P-H01 至 P-H07 与探针 3：前者在临时目录里构造合成会话，用真实 SDK 连接只监听 127.0.0.1 的假模型服务（`openai-completions` 协议）。脚本没有入库。ST-006 已把其中的断言写成正式测试：历史与只读在 `packages/studio-adapter-pi/test/` 的 `import`、`read-only`、`sdk-parity`，P-H02 至 P-H07 在 `pi-host.test.mjs`（用真实 SDK）。P-H05 中约 0.2 秒的耗时没有断言。
 
 ## 2. 会话历史与分支
 
@@ -147,7 +147,7 @@ SDK 路径简写：`sdk/` = `node_modules/@earendil-works/pi-coding-agent/dist/c
 
 ## 10. 对应规范第 13 章 `HostCapabilities`
 
-“M0 值”是 Studio adapter 在 M0 应返回的值：它只读文件，不启动会话，也不注册扩展。
+“M0 值”是 Studio adapter 在 M0 返回的值（`packages/studio-adapter-pi/src/capabilities.ts`，见 [ADR-0019](adr/0019-host-capabilities-and-observation.md)）：它只读文件，不启动会话，也不向运行中的 Pi Web 注册扩展。
 
 | 字段 | 宿主上限（1.5.0） | M0 值 | 理由 |
 |---|---|---|---|

@@ -26,14 +26,20 @@ const EventTypeSchema = withRule(
   (type) => isCoreEventType(type) || (type.includes("/") && EXTENSION_EVENT.test(type)),
 );
 
-export const RuntimeEventSchema = strictObject({
+/** Events that exist only because Studio ran something. An imported history has no such run, so it can hold none of them. */
+const needsRun = (type: string) => isCoreEventType(type) && (type.startsWith("run.") || type === "tool.approved");
+
+const RuntimeEventFieldsSchema = strictObject({
   schemaVersion: SchemaVersionSchema,
   eventId: EventIdSchema,
-  runId: RunIdSchema,
-  projectId: ProjectIdSchema,
+  /** The Studio run that produced the event. Absent for history a host recorded on its own. */
+  runId: Type.Optional(RunIdSchema),
+  /** Absent until the user assigns the session to a project. It then belongs to no project, not to the current one. */
+  projectId: Type.Optional(ProjectIdSchema),
   sessionId: SessionIdSchema,
-  branchId: BranchIdSchema,
-  /** Strictly increasing within a run. Times never decide the order. */
+  /** Absent only for `session.created`, which comes before every branch. */
+  branchId: Type.Optional(BranchIdSchema),
+  /** Strictly increasing within the run, or within the session when there is no run. Times never decide the order. */
   seq: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   occurredAt: UtcTimestampSchema,
   recordedAt: UtcTimestampSchema,
@@ -44,4 +50,10 @@ export const RuntimeEventSchema = strictObject({
   payloadRef: Type.Optional(BlobDigestSchema),
   payload: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 });
+
+export const RuntimeEventSchema = withRule(
+  withRule(RuntimeEventFieldsSchema, "event.runMissing", (event) => event.runId !== undefined || !needsRun(event.type)),
+  "event.branchMissing",
+  (event) => event.branchId !== undefined || event.type === "session.created",
+);
 export type RuntimeEvent = Static<typeof RuntimeEventSchema>;

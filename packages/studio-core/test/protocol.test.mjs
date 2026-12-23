@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Compile as CompileJsonSchema } from "typebox/schema";
 import {
-  CORE_EVENT_TYPES, DOCUMENT_SCHEMAS, ERROR_CODES, ID_PREFIXES, SPEC_ERROR_NAMES, StudioError, assessSchemaVersion, createId,
+  CORE_EVENT_TYPES, DOCUMENT_SCHEMAS, ERROR_CODES, ID_PREFIXES, NO_HOST_CAPABILITIES, SPEC_ERROR_NAMES, StudioError, assessSchemaVersion, createId,
   formatResourceKey, idKind, isCoreEventType, isId, parseDocument, parseJsonDocument, parseResourceKey, parseYamlDocument, toStudioError,
 } from "../src/index.ts";
 import { GENERATED_SCHEMA_URL, generateJsonSchema } from "../src/protocol/schema/generate.ts";
@@ -196,12 +196,38 @@ test("event types: core ones drive state, extension ones are only recorded, othe
 });
 
 test("events require the common envelope", () => {
-  for (const key of ["eventId", "runId", "projectId", "sessionId", "branchId", "seq", "occurredAt", "recordedAt", "type"]) {
+  for (const key of ["eventId", "sessionId", "seq", "occurredAt", "recordedAt", "type"]) {
     const { [key]: removed, ...rest } = records.RuntimeEvent;
     assertCode(() => parseDocument("RuntimeEvent", rest), "INVALID_SCHEMA", "schema.required");
     assert.notEqual(removed, undefined);
   }
   assertCode(() => parseDocument("RuntimeEvent", { ...records.RuntimeEvent, seq: -1 }), "INVALID_SCHEMA");
+});
+
+test("events: a host's own history needs neither a run nor a project, but nothing may pass for a Studio run", () => {
+  const { runId, projectId, branchId, ...history } = records.RuntimeEvent;
+  const parse = (event) => () => parseDocument("RuntimeEvent", event);
+  assert.equal("projectId" in parse({ ...history, branchId })(), false, "unassigned stays visible as such");
+  for (const type of CORE_EVENT_TYPES) {
+    const mustHaveRun = /^run\.|^tool\.approved$/.test(type);
+    if (mustHaveRun) assertCode(parse({ ...history, projectId, branchId, type }), "INVALID_SCHEMA", "event.runMissing");
+    else parse({ ...history, branchId, type })();
+    // A run may still be unassigned, as its scope may (M0-ADR-0009).
+    parse({ ...history, runId, branchId, type })();
+    if (type === "session.created") parse({ ...history, type })();
+    else assertCode(parse({ ...history, runId, projectId, type }), "INVALID_SCHEMA", "event.branchMissing");
+  }
+  for (const [key, value] of [["runId", null], ["projectId", null], ["projectId", ""], ["branchId", null]]) assertCode(parse({ ...records.RuntimeEvent, [key]: value }), "INVALID_SCHEMA");
+});
+
+test("host capabilities: an unnamed or unknown level is refused, and the default promises nothing", () => {
+  assert.deepEqual(parseDocument("HostCapabilities", { ...NO_HOST_CAPABILITIES }), NO_HOST_CAPABILITIES);
+  assert.ok(Object.values(NO_HOST_CAPABILITIES).every((value) => value === "none" || value === false));
+  for (const key of Object.keys(NO_HOST_CAPABILITIES)) {
+    const { [key]: removed, ...rest } = NO_HOST_CAPABILITIES;
+    assertCode(() => parseDocument("HostCapabilities", rest), "INVALID_SCHEMA", "schema.required");
+    for (const value of [null, "exact", typeof removed === "string" ? true : "none"]) assertCode(() => parseDocument("HostCapabilities", { ...rest, [key]: value }), "INVALID_SCHEMA");
+  }
 });
 
 test("mounts: agent-only has no path, managed-asset needs one, seed may have one", () => {

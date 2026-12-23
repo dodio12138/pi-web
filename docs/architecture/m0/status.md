@@ -1,7 +1,7 @@
 # Studio M0 状态
 
 更新：2026-12-23。分支 `feat/studio-m0`，基于 `56b6f5b3`。第一批（ST-001A、ST-001B、ST-002）已提交为 `76624f89`。第二批（ST-003A 至 D）经一次退回修正后通过主管审计。
-第三批（ST-004A、ST-004B）经审计退回四处，修正后通过复审：主管在 Node 25.8.2 与 22.19.0 上各重跑全量（3563 项、3562 通过、1 跳过），`tsc` 与 lint 退出码 0，另以仓库外脚本做了绕过句柄限制和随机强制结束的测试。第四批（ST-005）通过审计：主管在 Node 25.8.2 与 22.22.3 上各重跑全量（3604 项、3603 通过、1 跳过），`tsc`、lint 与 `npm run test:solver`（39 通过、0 跳过）退出码 0；另用仓库外自写的穷举程序对照 4,541 次求解和 11,034 次锁校验，没有不一致。
+第三批（ST-004A、ST-004B）经审计退回四处，修正后通过复审：主管在 Node 25.8.2 与 22.19.0 上各重跑全量（3563 项、3562 通过、1 跳过），`tsc` 与 lint 退出码 0，另以仓库外脚本做了绕过句柄限制和随机强制结束的测试。第四批（ST-005）通过审计：主管在 Node 25.8.2 与 22.22.3 上各重跑全量（3604 项、3603 通过、1 跳过），`tsc`、lint 与 `npm run test:solver`（39 通过、0 跳过）退出码 0；另用仓库外自写的穷举程序对照 4,541 次求解和 11,034 次锁校验，没有不一致。第五批（ST-006）通过审计：主管在 Node 25.8.2 与 22.22.3 上各重跑全量（3691 项、3690 通过、1 跳过），`tsc` 与 lint 退出码 0；另用仓库外自写的程序随机损坏会话文件，在 38 万次读取分支中历史要么与原来一致、要么报错，引用、事件去重、边写边读也没有发现错误。
 PASS 表示主管已对照源码和日志审计；RUNNING 表示由执行者自测。第一批审计重跑了会话历史与 SSE 两组测试（149/149），另补充一项实测：会话中间行损坏会让祖先静默消失。全量基线采用执行者的日志，未重跑。第二批审计退回三处（非纯数字写法的大整数、硬链接、双向控制符），修正后主管在 Node 25.8.2 与 22.19.0 上各重跑全量测试：均为 3494 项、3493 通过、1 跳过；`tsc` 与 lint 退出码 0。
 
 ## 任务
@@ -14,11 +14,11 @@ PASS 表示主管已对照源码和日志审计；RUNNING 表示由执行者自�
 | ST-003A | PASS（主管审计） | 本批提交；[ADR-0004](adr/0004-schema-source-and-ids.md)、[0005](adr/0005-schema-version-and-errors.md)；`packages/studio-core/` | `test/protocol.test.mjs`、`access.test.mjs`（开关）、`boundary.test.mjs`；命令与结果见下 | 迁移只有判定规则，没有迁移器；包内引用用 `#protocol/*.ts`，原因见 ADR-0004 | 已完成 |
 | ST-003B | PASS（主管审计） | 本批提交；[ADR-0006](adr/0006-canonical-form-and-digests.md) | `test/digest.test.mjs`；命令与结果见下 | RFC 8785 样例与附录 B 全部通过，摘要与包外 Python 金标一致；没有跑一亿数值测试集 | 已完成 |
 | ST-003C | PASS（主管审计） | 本批提交；[ADR-0007](adr/0007-safe-paths-and-strict-decoding.md)、[0008](adr/0008-source-span.md) | `test/path.test.mjs`、`decode.test.mjs`、`spans.test.mjs`；命令与结果见下 | 只在 macOS 上运行；Linux NOT RUN，Windows 直接返回不支持；检查与写入之间的时间差留给 M2；硬链接默认可读，M1 导入须打开 `refuseHardLinks` | 已完成 |
-| ST-003D | PASS（主管审计） | 本批提交；[ADR-0009](adr/0009-resources-locks-scopes-events.md) | `test/lock.test.mjs`、`access.test.mjs`、`protocol.test.mjs`；命令与结果见下 | 事件必须有 `runId` 和 `projectId`，未归类会话尚无法表示（ST-006） | 已完成 |
+| ST-003D | PASS（主管审计） | 本批提交；[ADR-0009](adr/0009-resources-locks-scopes-events.md) | `test/lock.test.mjs`、`access.test.mjs`、`protocol.test.mjs`；命令与结果见下 | 事件的 `runId`、`projectId` 后来改为可选，见 ADR-0018 | 已完成 |
 | ST-004A | PASS（主管审计） | 本批提交；[ADR-0010](adr/0010-sqlite-driver-and-transactions.md)、[0011](adr/0011-migrations-backup-and-rebuild.md)、[0012](adr/0012-chinese-full-text-search.md)、[0013](adr/0013-dependency-primary-key.md)；`packages/studio-core/src/storage/` | `test/storage-connection.test.mjs`、`storage-migration`、`storage-transaction`、`storage-backup`、`storage-search`；命令与结果见“第三批” | Node 22.19.0 自带的 SQLite 有罕见的 WAL 损坏缺陷；只在 macOS 上运行；断电、网络盘、真实写满磁盘 NOT RUN | 已完成 |
 | ST-004B | PASS（主管审计） | 本批提交；`test/docs.test.mjs`、`test/boundary.test.mjs`、`scripts/clean-checkout.mjs`、`test/fixtures/seed.json` | 干净副本中 `node scripts/clean-checkout.mjs`：两个 Node 版本均为 0 | `ci.yml` 未改；它在 Node 22.19.0 上运行根目录 `npm test`，已包含新测试；推送 `custom` 仍不触发 CI；Linux NOT RUN | 已完成 |
-| ST-005 | PASS（主管审计） | 本批提交；[ADR-0014](adr/0014-rust-pubgrub-solver.md)、[0015](adr/0015-resolver-semantics.md)；`packages/studio-solver/`、`packages/studio-core/src/resolver/` | `npm run test:solver`（在 `packages/studio-core`）；命令与结果见“第四批” | 直接采用 Rust PubGrub 0.4.0；没有预编译程序，分发方式待用户决定；挂载冲突未检查；Linux、Windows NOT RUN | 已完成 |
-| ST-006 | TODO | — | NOT RUN | 须把探针断言写成正式 fixture | 可在 ST-002 后开始 |
+| ST-005 | PASS（主管审计） | 本批提交；[ADR-0014](adr/0014-rust-pubgrub-solver.md)、[0015](adr/0015-resolver-semantics.md)；`packages/studio-solver/`、`packages/studio-core/src/resolver/` | `npm run test:solver`（在 `packages/studio-core`）；命令与结果见“第四批” | 直接采用 Rust PubGrub 0.4.0；没有预编译程序，分发方式已定为 npm 可选依赖包，尚未构建；挂载冲突未检查；Linux、Windows NOT RUN | 已完成 |
+| ST-006 | PASS（主管审计） | 本批提交；[ADR-0016](adr/0016-read-only-session-import.md)、[0017](adr/0017-session-source-references.md)、[0018](adr/0018-session-events.md)、[0019](adr/0019-host-capabilities-and-observation.md)；`packages/studio-adapter-pi/`，`packages/studio-core/` 的 `events.ts`、`host.ts` | 命令与结果见“第五批” | 改了事件协议（`runId`、`projectId`、`branchId` 可选）；写入方停在改写中途时无法察觉；只对 Pi 1.5.0 成立 | 已完成 |
 | ST-007 | TODO | — | NOT RUN | — | 其余任务全部完成后 |
 
 ### 第二批的运行结果
@@ -99,16 +99,42 @@ macOS，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。最低 Node 已由主管�
 - 过程中发现并修正：只有被排除的发布才需要、而且没读完的库，曾被说成“没有匹配的版本”，错误码因此是 `UNSATISFIABLE`。现在报真正的原因，不对没读完的库下结论。
 - 逐一破坏实现：TypeScript 45 处，最初 9 处没有被发现，其中 7 处补充测试后已能发现；剩下 2 处不影响结果（更新目标同时被保留、解释中同层条目的先后）。Rust 15 处，14 处被发现；剩下 1 处（不去掉根到达不了的包）是多一层保险，没有找到会触发它的输入。
 
+### 第五批的运行结果
+
+macOS，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。没有读真实会话，没有真实凭据。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| 根目录全量测试（并发 7） | 22.22.3 | 0 | 3691 项：3690 通过，0 失败，1 跳过；283 秒 |
+| 根目录全量测试，与上一行、`tsc`、lint 同时运行 | 25.8.2 | **1** | 3691 项：3689 通过，**1 失败**，1 跳过；见下 |
+| 根目录全量测试，同一份代码单独重跑 | 25.8.2 | 0 | 3691 项：3690 通过，0 失败，1 跳过；148 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | 0 | 无输出 |
+| `node_modules/.bin/eslint .` | 25.8.2 | 0 | 无警告、无错误 |
+| `node packages/studio-core/scripts/clean-checkout.mjs`（两个包） | 22.22.3、25.8.2 | 0 | 各 276 项：256 通过，20 跳过（没有求解程序） |
+
+- 失败的一项是 `lib/model-runtime.integration.test.mjs` 的“a build stuck in an extension factory…”，本批没有改动它和它测试的代码。它给扩展 200 毫秒加载时间，当时系统负载很高，推测是没加载完就删了文件；原因未证实。单独运行该文件 3 次都通过。
+- 之前一次全量在 Node 22 上卡住，是本批测试自己的缺陷：写入线程停在 `Atomics.wait`，`terminate()` 没能结束它。已改为线程自行退出，两个版本在负载下各重跑 12 次，均通过。
+- 逐一破坏实现 33 处，31 处立即被发现；另外 2 处（损坏的子条目是否占用分支、是否读两遍）补充测试后已能发现。
+
+**模拟与真实分开**
+
+| 类别 | 内容 | 结果 |
+|---|---|---|
+| 合成数据 | 导入、损坏、只读、引用、事件、能力表；与 SDK 自己写出的随机会话对照 | 通过 |
+| 真实 Pi SDK 1.5.0，本机假模型服务 | `pi-host.test.mjs` 的 8 项 `ACTUAL`：导入刚写出的会话、SSE 断开重连、观察器开关前后请求逐字节相同、P-H03 至 P-H07 | 通过 |
+| 真实模型、真实凭据、真实会话 | — | NOT RUN，任务禁止 |
+| `openai-completions` 以外的协议、自动压缩、Linux、Windows | — | NOT RUN |
+
 ## 待决问题
 
 | ID | 当前状态 | 已知 | 还缺 |
 |---|---|---|---|
 | Q-01 schema、YAML、ID、摘要、SourceSpan | 已决 | ADR-0004 至 0008（Accepted），已有实现、金标与反例 | — |
 | Q-02 SQLite | 已决 | 用 `node:sqlite`；两个 Node 版本都实测了 WAL、并发、迁移、备份恢复和中文检索（ADR-0010 至 0012）；最低版本已定为 22.22.3，有 WAL 缺陷的 SQLite 拒绝权威数据库 | Linux、网络盘、断电 |
-| Q-03 求解器 | 已决 | Rust PubGrub 0.4.0 能正确表示全部约束，含 conflict 和环；结果与穷举一致（ADR-0014、0015） | 程序怎样分发给没有 Rust 的用户；Linux、Windows |
-| Q-04 Pi 钩子、来源 ID、取消、请求观察 | 大部分已答 | 见 [host-capabilities.md](host-capabilities.md) 第 2 至 8 节 | 其他模型协议、自动压缩、Pi 新版本；ST-006 正式 fixture |
+| Q-03 求解器 | 已决，含分发方式 | Rust PubGrub 0.4.0 能正确表示全部约束，含 conflict 和环；结果与穷举一致（ADR-0014、0015） | 用户已决定用各平台的 npm 可选依赖包分发，在 M1 接入界面之前实现（ADR-0014）；待定：平台清单、包名的 npm scope；Linux、Windows |
+| Q-04 Pi 钩子、来源 ID、取消、请求观察 | 大部分已答 | 见 [host-capabilities.md](host-capabilities.md) 第 2 至 8 节 | 其他模型协议、自动压缩、Pi 新版本。探针断言已成为正式测试（ST-006） |
 | Q-05 Atlas 复用与归属 | 方案已接受 | Atlas 保持权威，Studio 只存引用（ADR-0002） | 映射的实现与测试 |
-| Q-06 项目与会话的稳定身份 | 方案已接受 | 现有 `projectKey` 由路径得出；改用显式映射，否则未归类（ADR-0002） | 映射的存储格式（M1） |
+| Q-06 项目与会话的稳定身份 | 方案已接受 | 现有 `projectKey` 由路径得出；改用显式映射，否则未归类（ADR-0002） | 映射的存储格式（M1）；未归类的会话现在可以表示（ADR-0018） |
 | Q-07 平台与隔离 | 部分 | 本机 macOS Intel；宿主只能算 Trusted Local；安全路径检查只对 macOS、Linux 开放（ADR-0007） | Linux、Windows；沙箱属后续阶段 |
 | Q-08 性能与研究对照 | 部分 | 500 资源、2,000 发布的求解约 0.6 秒，一半以上在准备和校验（ADR-0015）；一组小型中文检索对照和一次索引大小的粗测（ADR-0012）。都不是性能基线 | 10,000 节点测试；真实目录；ST-006 的 fixture |
 
@@ -120,12 +146,12 @@ macOS，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。最低 Node 已由主管�
 |---|---|---|
 | C-01 | 规范 ID 前缀为 `studio_`，示例写 `stu_levy`；正式 ID 要 UUID，示例是短 ID | ADR-0004：用 `studio_`，`stu_` 与短 ID 无效 |
 | C-02 | 第 5.3 节的 Span 用 `sourceVersion` 加 `quoteHash`，第 15 章接口用 `sourceRevision` 且没有 `quoteHash` | ADR-0008：合为一种结构 |
-| C-03 | ContextScope 文档用 UTF-16 偏移，规范用 UTF-8 字节，Atlas 只定位到消息 | ADR-0008：统一用解码后文本的 UTF-8 字节，并提供 UTF-16 转换；Atlas 映射留给 ST-006 |
+| C-03 | ContextScope 文档用 UTF-16 偏移，规范用 UTF-8 字节，Atlas 只定位到消息 | ADR-0008：统一用解码后文本的 UTF-8 字节，并提供 UTF-16 转换；会话部分已由 ADR-0017 实现，Atlas 映射仍未做 |
 | C-04 | 错误码与状态名不一致：第 5.4 节 `UNSATISFIABLE`、`RECONCILIATION_REQUIRED`，第 9.3 节 `VERSION_UNSAT`，第 20 章 `NEEDS_RECONCILIATION` | ADR-0005：全部名字对应到一张表 |
 | C-05 | `dependencies` 表的主键在第 8.3 节是 `dependency_id`，在第 23.1 节是 `releaseId + ord` | ADR-0013：用 `(from_revision, ord)`，`ord` 按规范化顺序 |
-| C-06 | 第 13.1 节假设有 `hostEventId` 且可续传，Pi Web 的 SSE 两者都没有 | ST-006；ADR-0002 已提方案 |
-| C-07 | `HostCapabilities` 每项只有一个值，实际能力随会话类型、扩展与请求种类变化 | ST-006 或修订规范 |
-| C-08 | 要求只读导入，而宿主现有的打开与订阅路径都可能写文件 | ST-006；ADR-0002 已提方案 |
+| C-06 | 第 13.1 节假设有 `hostEventId` 且可续传，Pi Web 的 SSE 两者都没有 | ADR-0018：事件只来自会话文件，SSE 只作重新读取的信号 |
+| C-07 | `HostCapabilities` 每项只有一个值，实际能力随会话类型、扩展与请求种类变化 | ADR-0019：取各种情形中最保守的值，并附原因 |
+| C-08 | 要求只读导入，而宿主现有的打开与订阅路径都可能写文件 | ADR-0016：自己读字节，不用宿主的打开与订阅 |
 | C-09 | 规范的多包布局与计划的单包不一致 | ADR-0001 已提方案 |
 | C-10 | 规范把 ADR 放 `docs/adr`，计划放 `m0/adr`；前者已被上游编号占用 | ADR-0001 已提方案 |
 | C-11 | 计划以 Node 22.19 为准，本机只有 25.8.2 | 用户已同意；22.19.0 放在仓库外的临时目录 |
@@ -135,16 +161,20 @@ macOS，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。最低 Node 已由主管�
 | C-15 | 发布的 `environment` 与项目的 `environment` 怎样比较没有定义 | ADR-0015：相等，或完整 SemVer 落在范围内；缺少变量就是不符合 |
 | C-16 | 第 9.2 节要求“筛掉预发布”，而范围以 node-semver 为准，`^1.0.0-rc.1` 会匹配预发布 | ADR-0015：是否匹配由 node-semver 决定，匹配后稳定版优先 |
 | C-17 | `feature` 可以写在任何依赖上，但规范只说明它对 optional 的作用 | ADR-0015：对 required 和 conflict 不起作用 |
+| C-18 | 第 13.1 节要求事件必有 `runId`、`projectId`，而宿主自己的历史没有 Studio 运行，未归类会话没有项目 | ADR-0018：改为可选；`run.*`、`tool.approved` 仍必须有 `runId` |
+| C-19 | ADR-0002 把 `branchId` 对应到叶子条目，而叶子随每次追加改变 | ADR-0016：分支以第一个条目命名，叶子只用来指定一段历史 |
+| C-20 | ADR-0002 说用公开解析器，又要求发现它静默跳过的行 | ADR-0016：自行逐行解析 |
+| C-21 | 第 13.1 节有 `tool.requested`，Pi 的工具调用只是助手消息的一部分，没有自己的条目 ID | ADR-0018：不产生该事件 |
 
 ## 需要用户或主管决定
 
-1. ADR-0001 至 0003 已由主管接受，M0 验收时由用户最终确认；ADR-0010 至 0013 已通过审计；ADR-0014、0015 待主管审计。
+1. ADR-0001 至 0003 已由主管接受，M0 验收时由用户最终确认；ADR-0010 至 0013 已通过审计；ADR-0014 至 0019 已通过审计。
 2. 是否允许下载 Node 22.19（影响 ST-004A）：用户已同意，已下载。
-3. Rust：用户已同意，直接采用 Rust PubGrub（ADR-0014）。**请决定怎样分发求解程序**：建议每个平台一个 npm 可选依赖包，内含编译好的程序，在 M1 接入界面之前做；需要增加 CI 构建。
+3. Rust：用户已同意，直接采用 Rust PubGrub（ADR-0014）。分发方式用户已决定：每个平台一个 npm 可选依赖包，在 M1 接入界面之前实现，现在不构建。**仍待决定**：支持哪些平台，包名用哪个 npm scope。
 4. 上游：主管暂定 M0 期间不合并，结论只适用于 Pi 1.5.0；用户可改变。
 5. 最低 Node 版本：用户已同意提高到 **22.22.3**，已改动（`a96c69e1`）。23 和 24.0 至 24.14 虽然更高，仍有 WAL 缺陷，权威数据库会被拒绝（ADR-0010）。
 6. CI：建议在 `ci.yml` 的 `push.branches` 中加入 `custom`；另加一个任务，安装 Rust 后在 `packages/studio-core` 运行 `npm run test:solver`，否则 CI 会跳过需要求解程序的测试。均未改动。
 
 ## 恢复入口
 
-先核对 `git status`、分支与 HEAD，再看本表第一个未通过的任务。之后是 ST-006。
+先核对 `git status`、分支与 HEAD，再看本表第一个未通过的任务。ST-001 至 ST-006 已通过审计，下一项是 ST-007。

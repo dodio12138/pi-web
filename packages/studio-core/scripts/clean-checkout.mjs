@@ -21,7 +21,7 @@ try {
   }
   symlinkSync(join(root, "node_modules"), join(checkout, "node_modules"));
   mkdirSync(join(work, "home"));
-  const tests = process.argv.length > 2 ? process.argv.slice(2) : ["packages/studio-core/test/*.test.mjs"];
+  const tests = process.argv.length > 2 ? process.argv.slice(2) : ["packages/studio-core/test/*.test.mjs", "packages/studio-adapter-pi/test/*.test.mjs"];
   const env = { ...process.env, HOME: join(work, "home") };
   delete env.NODE_USE_SYSTEM_CA;
   delete env.NODE_TEST_CONTEXT;

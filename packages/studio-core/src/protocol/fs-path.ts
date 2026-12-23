@@ -4,7 +4,7 @@
 // root is refused, even one that points back inside.
 
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { assertRelativePath } from "#protocol/path.ts";
@@ -90,10 +90,13 @@ export interface ReadFileOptions {
   refuseHardLinks?: boolean;
 }
 
-/** Reads a regular file below `root`, checking that what was opened is what was resolved. */
-export async function readFileInsideRoot(
-  root: string, relativePath: string, maxBytes: number, options: ReadFileOptions = {},
-): Promise<Uint8Array> {
+/**
+ * Opens a regular file below `root` for reading, checks that what was opened is
+ * what was resolved, and closes it once `read` is done. The handle cannot write.
+ */
+export async function withFileInsideRoot<T>(
+  root: string, relativePath: string, options: ReadFileOptions, read: (handle: FileHandle, opened: BigIntStats) => Promise<T>,
+): Promise<T> {
   const target = await resolveInsideRoot(root, relativePath);
   if (target.type !== "file") throw notFound();
   let handle;
@@ -113,18 +116,33 @@ export async function readFileInsideRoot(
     const again = await resolveInsideRoot(root, relativePath);
     const now = await statOrNull(again.absolutePath);
     if (!now || now.dev !== opened.dev || now.ino !== opened.ino) throw escape();
+    return await read(handle, opened);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Fills `buffer` from the start of the file and says how many bytes there were. */
+export async function readFromStart(handle: FileHandle, buffer: Uint8Array): Promise<number> {
+  let length = 0;
+  while (length < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+    if (bytesRead === 0) break;
+    length += bytesRead;
+  }
+  return length;
+}
+
+/** Reads a whole regular file below `root`. One that grows meanwhile is refused. */
+export async function readFileInsideRoot(
+  root: string, relativePath: string, maxBytes: number, options: ReadFileOptions = {},
+): Promise<Uint8Array> {
+  return withFileInsideRoot(root, relativePath, options, async (handle, opened) => {
     const buffer = Buffer.alloc(Math.min(Number(opened.size), maxBytes) + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
+    const length = await readFromStart(handle, buffer);
     if (length > maxBytes) throw invalid([{ pointer: "", rule: "input.tooLarge" }]);
     // It grew while being read: neither the old nor the new content.
     if (BigInt(length) !== opened.size) throw new StudioError("SOURCE_UNAVAILABLE", { reason: "missingContent" });
     return new Uint8Array(buffer.buffer, buffer.byteOffset, length);
-  } finally {
-    await handle.close();
-  }
+  });
 }

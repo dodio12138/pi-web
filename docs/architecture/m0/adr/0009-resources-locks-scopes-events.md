@@ -36,7 +36,7 @@
 
 ## 后果
 
-- 规范的 RuntimeEvent 必须有 `runId`、`projectId`，所以会话创建事件和未归类的会话暂时无法表示，留给 ST-006。
+- 规范的 RuntimeEvent 必须有 `runId`、`projectId`，所以会话创建事件和未归类的会话暂时无法表示，留给 ST-006。已由 [ADR-0018](0018-session-events.md)（Proposed）改为可选。
 - 没有 `feature` 的 optional 依赖目前合法，但没有开关能启用它，留给 ST-005。
 - Scope、Grant 按规范没有 `schemaVersion`，由存放它们的容器负责版本。
 

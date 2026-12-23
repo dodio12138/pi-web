@@ -71,5 +71,15 @@
     "startByte": 3,
     "endByte": 10,
     "quoteHash": "sha256:fc206c8ac3a38d19c5c843781c6d5005ea3021c070d90ef8a2876191a5a60dff"
+  },
+  "HostCapabilities": {
+    "history": "tree",
+    "requestObservation": "none",
+    "compaction": "observe",
+    "contextInjection": "none",
+    "toolInterception": "none",
+    "sessionResume": false,
+    "branch": true,
+    "cancellation": "none"
   }
 }

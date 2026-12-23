@@ -2,7 +2,7 @@
 
 Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，以及依赖求解。不认识任何宿主，不读配置，不访问网络。
 
-M0 阶段，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015。
+M0 阶段，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
 ## 用法
 
@@ -29,6 +29,7 @@ lockDigest(lock);                                     // sha256:…
 | `spans.ts` | SourceSpan |
 | `manifest.ts`、`project.ts`、`lock.ts` | 资源与发布、项目与锁、闭包检查 |
 | `scope.ts`、`access.ts`、`events.ts` | 作用域与授权、事件 |
+| `host.ts` | 宿主能力的结构与最保守的默认值 |
 | `schema/` | 公共字段与生成的 JSON Schema |
 
 ## 存储（`src/storage/`）
@@ -89,7 +90,7 @@ npm test          # 在本目录；根目录的 npm test 也会运行这些测�
 npm run test:solver  # 构建 Rust 求解程序，运行全部求解测试，不允许跳过；需要 cargo，可用 CARGO=<路径> 指定
 node --experimental-strip-types scripts/resolver-random.mjs [个数] [种子]  # 更多随机对照，默认约一分钟
 node --experimental-strip-types scripts/resolver-measure.mjs               # 规模测量
-node scripts/clean-checkout.mjs  # 只用 git 会收录的文件，在临时目录里跑测试
+node scripts/clean-checkout.mjs  # 只用 git 会收录的文件，在临时目录里跑两个包的测试
 npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 

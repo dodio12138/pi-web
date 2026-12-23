@@ -1,0 +1,25 @@
+{
+  "name": "studio-adapter-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reads Pi sessions for Studio without ever writing them: branches, source references, events, and what this Pi version can be trusted to do.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host.ts"
+  },
+  "imports": {
+    "#core": "./src/core.ts",
+    "#adapter/*.ts": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.0"
+  },
+  "engines": {
+    "node": ">=22.22.3"
+  }
+}

@@ -7,6 +7,7 @@ import { assertJsonValue } from "#protocol/canonical.ts";
 import { decodeJson, decodeYaml, type DecodeLimits } from "#protocol/decode.ts";
 import { StudioError, invalid, MAX_ISSUES, type Issue } from "#protocol/errors.ts";
 import { RuntimeEventSchema } from "#protocol/events.ts";
+import { HostCapabilitiesSchema } from "#protocol/host.ts";
 import { DependencySpecSchema, ExactReleaseRefSchema, ReleaseRecordSchema, ResourceManifestSchema, TreeManifestSchema } from "#protocol/manifest.ts";
 import { BindingSchema, ProjectLockSchema, ProjectManifestSchema } from "#protocol/project.ts";
 import { GrantSchema, ScopeSchema } from "#protocol/scope.ts";
@@ -27,6 +28,7 @@ export const DOCUMENT_SCHEMAS = {
   Scope: ScopeSchema,
   Grant: GrantSchema,
   SourceSpan: SourceSpanSchema,
+  HostCapabilities: HostCapabilitiesSchema,
 } as const;
 export type DocumentType = keyof typeof DOCUMENT_SCHEMAS;
 export type DocumentOf<T extends DocumentType> = Static<(typeof DOCUMENT_SCHEMAS)[T]>;

@@ -857,10 +857,7 @@
       "required": [
         "schemaVersion",
         "eventId",
-        "runId",
-        "projectId",
         "sessionId",
-        "branchId",
         "seq",
         "occurredAt",
         "recordedAt",
@@ -941,7 +938,11 @@
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "x-studio-rules": [
+        "event.runMissing",
+        "event.branchMissing"
+      ]
     },
     "ExactReleaseRef": {
       "type": "object",
@@ -1368,6 +1369,124 @@
       "x-studio-rules": [
         "span.emptyOrReversed"
       ]
+    },
+    "HostCapabilities": {
+      "type": "object",
+      "required": [
+        "history",
+        "requestObservation",
+        "compaction",
+        "contextInjection",
+        "toolInterception",
+        "sessionResume",
+        "branch",
+        "cancellation"
+      ],
+      "properties": {
+        "history": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "events"
+            },
+            {
+              "type": "string",
+              "const": "tree"
+            }
+          ]
+        },
+        "requestObservation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "estimated"
+            },
+            {
+              "type": "string",
+              "const": "exact-client-request"
+            }
+          ]
+        },
+        "compaction": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "observe"
+            },
+            {
+              "type": "string",
+              "const": "replace"
+            }
+          ]
+        },
+        "contextInjection": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "append"
+            },
+            {
+              "type": "string",
+              "const": "replace-visible"
+            }
+          ]
+        },
+        "toolInterception": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "observe"
+            },
+            {
+              "type": "string",
+              "const": "enforce"
+            }
+          ]
+        },
+        "sessionResume": {
+          "type": "boolean"
+        },
+        "branch": {
+          "type": "boolean"
+        },
+        "cancellation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "request"
+            },
+            {
+              "type": "string",
+              "const": "confirmed"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "PublicError": {
       "anyOf": [

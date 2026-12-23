@@ -10,7 +10,7 @@ import { temporaryDirectory } from "./support/databases.mjs";
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const documents = filesBelow(join(ROOT, "docs/architecture"));
 const solver = ["src", "tests", "README.md", "Cargo.toml", "Cargo.lock"].map((name) => join(ROOT, "packages/studio-solver", name));
-const sources = [...filesBelow(join(ROOT, "packages/studio-core")), ...solver.flatMap((path) => (statSync(path).isDirectory() ? filesBelow(path) : [path]))];
+const sources = [...["studio-core", "studio-adapter-pi"].flatMap((name) => filesBelow(join(ROOT, "packages", name))), ...solver.flatMap((path) => (statSync(path).isDirectory() ? filesBelow(path) : [path]))];
 
 test("M0-REG: every relative link in the Studio documents leads somewhere", () => {
   const markdown = [...documents, ...sources].filter((path) => path.endsWith(".md"));
