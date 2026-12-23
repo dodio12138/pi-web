@@ -1,0 +1,23 @@
+{
+  "note": "Computed outside this package, with Python json and hashlib.",
+  "blob": {
+    "empty": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "中文🎮": "sha256:0009a41ba50d94717221dd24c27b30d6d38a6a3b09188ab371e06e3f013b4666"
+  },
+  "tree": {
+    "skill-v1": "sha256:62185a888c509d995c246bf7a58e94561701c5de27168b11f2b2976753bb636a",
+    "skill-v2": "sha256:ba77c53792757ace517a461b67d20e544626c37c2b667a1ed45af16fe349539d",
+    "skill-other-library": "sha256:deaf390b9d235a501df60eee347abaf79b042299cc3900ab502f4982271e5d0b",
+    "standards": "sha256:eea81f4190ebf1c78ac7797c9310c9caf4f6e5fa81dcc5c084f7b5aac307b02d"
+  },
+  "revision": {
+    "standards": "sha256:d2a9d3f05486eb262c7f0142da754dffb873f979b313c0512c59904ea6140801",
+    "skill-v1": "sha256:0abc0ddd24caac5c5cebb3c90e88b9797ff66af92a93a1d0d0d44c0bb8302052",
+    "skill-v2": "sha256:108b9f85e348e0cfb650632b34dbc23869d0f907d33c062fb3a5dd85353d4911",
+    "skill-other-library": "sha256:26db115d7d841c4296e91113221322b527cbec17a24d6fc5e083a34b2972f532"
+  },
+  "lock": {
+    "a": "sha256:c28429640f0eac9fd76f26e4c7a468a65f5df9b4521f5b7fb69def5af3c44700",
+    "b": "sha256:b4968edf11ff7785ddcedefdc100468828bce2386d7ece17069976c27c9b4e3d"
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "skill-v1": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "type": "file",
+        "path": "SKILL.md",
+        "blobDigest": "sha256:efcce72fdd55998f9d81b97b5bff3a7d3cfe7ced31a8930413b221f9221fb7fe",
+        "sizeBytes": 12,
+        "executable": false
+      },
+      {
+        "type": "file",
+        "path": "scripts/run.sh",
+        "blobDigest": "sha256:a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+        "sizeBytes": 10,
+        "executable": true
+      }
+    ]
+  },
+  "skill-v2": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "type": "file",
+        "path": "SKILL.md",
+        "blobDigest": "sha256:c10f711a9764605b9d0ec03460ac19de7382a4501203179027a46f3b054a893b",
+        "sizeBytes": 12,
+        "executable": false
+      },
+      {
+        "type": "file",
+        "path": "scripts/run.sh",
+        "blobDigest": "sha256:a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+        "sizeBytes": 10,
+        "executable": true
+      }
+    ]
+  },
+  "skill-other-library": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "type": "file",
+        "path": "SKILL.md",
+        "blobDigest": "sha256:b5b79e2b70a4030a0d207081f0982cccc59a5d906d506d1975b1dfc91cb4bc0c",
+        "sizeBytes": 8,
+        "executable": false
+      }
+    ]
+  },
+  "standards": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "type": "file",
+        "path": "index.md",
+        "blobDigest": "sha256:a2f74a56d550741351a0ef940f9a1991c00f74f813f02fd55f3d03f146c2dae9",
+        "sizeBytes": 12,
+        "executable": false
+      }
+    ]
+  }
+}

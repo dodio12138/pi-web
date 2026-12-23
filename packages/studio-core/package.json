@@ -1,0 +1,27 @@
+{
+  "name": "studio-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Studio protocol: schemas, IDs, canonical digests, safe paths, strict decoding and source spans. Knows no host.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol.schema.json": "./src/protocol/schema/protocol.v1.schema.json"
+  },
+  "imports": {
+    "#protocol/*.ts": "./src/protocol/*.ts"
+  },
+  "scripts": {
+    "generate": "node --experimental-strip-types scripts/generate-schema.mjs",
+    "test": "node --experimental-strip-types --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "js-yaml": "^5.2.3",
+    "semver": "7.8.5",
+    "typebox": "1.3.27"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

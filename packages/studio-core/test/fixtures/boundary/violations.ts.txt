@@ -1,0 +1,25 @@
+// Deliberately breaks M0-ADR-0001. Not a .ts file, so tsc and eslint skip it.
+import { NextResponse } from "next/server"; // expect: next/server
+import React from "react"; // expect: react
+import type { Session } from "@earendil-works/pi-coding-agent"; // expect: @earendil-works/pi-coding-agent
+import "@/lib/paths"; // expect: @/lib/paths
+import { atlas } from "../../pi-book-atlas/src/core/index.ts"; // expect: ../../pi-book-atlas/src/core/index.ts
+import legacy = require("undici"); // expect: undici
+import { escape } from "#protocol/../../../lib/paths.ts"; // expect: #protocol/../../../lib/paths.ts
+import { missing } from "#protocol/not-there.ts"; // expect: #protocol/not-there.ts
+import almost from "typebox-other"; // expect: typebox-other
+export { useState } from "react-dom"; // expect: react-dom
+export * from "pi-book-atlas/core"; // expect: pi-book-atlas/core
+export type { Model } from "@earendil-works/pi-ai"; // expect: @earendil-works/pi-ai
+type Inline = import("@earendil-works/pi-tui").Component; // expect: @earendil-works/pi-tui
+const lazy = await import("next/headers"); // expect: next/headers
+const template = await import(`studio-adapter-pi`); // expect: studio-adapter-pi
+const name = "react";
+const computed = await import(name); // expect: unreadable
+const required = require("proper-lockfile"); // expect: proper-lockfile
+import { createRequire } from "node:module"; // expect: node:module
+const hidden = createRequire(import.meta.url); // expect: unreadable
+import { Type } from "typebox";
+import { Compile } from "typebox/compile";
+import { createHash } from "node:crypto";
+import { canonicalize } from "#protocol/canonical.ts";

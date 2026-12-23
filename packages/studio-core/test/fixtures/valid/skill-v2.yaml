@@ -1,0 +1,29 @@
+# ResourceManifest, synthetic
+schemaVersion: 1
+identity:
+  libraryId: lib_1aea95be-4263-427f-8a21-d76cbf0057f2
+  resourceId: res_4324472b-939e-4e7f-8170-ed97509bd1a1
+  slug: godot-development
+kind: skill
+version: "2.0.0"
+metadata:
+  name: "Godot Development"
+  description: "Godot 工程工作流 🎮"
+  tags:
+    - game-development
+    - godot
+entrypoints:
+  skill: SKILL.md
+treeDigest: "sha256:ba77c53792757ace517a461b67d20e544626c37c2b667a1ed45af16fe349539d"
+dependencies:
+  - type: required
+    target:
+      libraryId: lib_1aea95be-4263-427f-8a21-d76cbf0057f2
+      resourceId: res_37ec91e1-ddf2-4e00-8e45-d3ea5ce9bf8d
+    range: "^2.1.0"
+permissionsRequested:
+  - process.execute
+  - project.read
+license:
+  expression: MIT
+  status: declared

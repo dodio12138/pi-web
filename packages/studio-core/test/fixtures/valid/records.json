@@ -1,0 +1,75 @@
+{
+  "Scope": {
+    "scopeId": "scope_04a85d55-f76a-439f-894e-a4f51512d1c4",
+    "kind": "project",
+    "ownerId": "act_717a2911-2743-4022-8b92-18ec30a18084",
+    "studioId": "studio_505989e1-0345-4dbc-8212-57f64facbc88",
+    "projectId": "prj_0f09b8a2-faa9-4408-8d06-7248fb4e76fe"
+  },
+  "Grant": {
+    "grantId": "grant_c902531c-190f-4daa-8f7d-63a698ed9e48",
+    "subjectId": "act_717a2911-2743-4022-8b92-18ec30a18084",
+    "scopeId": "scope_04a85d55-f76a-439f-894e-a4f51512d1c4",
+    "permissions": [
+      "project.read",
+      "future.capability"
+    ],
+    "expiresAt": "2027-01-01T00:00:00Z",
+    "sourcePolicyDigest": "sha256:9c9294a5d4b5a5fb0f72c1c80083707547f16ddca0a317cde0f96260462a73cd"
+  },
+  "RuntimeEvent": {
+    "schemaVersion": 1,
+    "eventId": "evt_cf9d2310-32d9-48d2-8eb1-8818eb8c33f4",
+    "runId": "run_cf9d2310-32d9-48d2-8eb1-8818eb8c33f4",
+    "projectId": "prj_0f09b8a2-faa9-4408-8d06-7248fb4e76fe",
+    "sessionId": "ses_cf9d2310-32d9-48d2-8eb1-8818eb8c33f4",
+    "branchId": "branch_cf9d2310-32d9-48d2-8eb1-8818eb8c33f4",
+    "seq": 0,
+    "occurredAt": "2026-12-23T10:00:00.123Z",
+    "recordedAt": "2026-12-23T10:00:01Z",
+    "type": "message.completed",
+    "payload": {
+      "text": "你好 👋"
+    }
+  },
+  "ExactReleaseRef": {
+    "libraryId": "lib_1aea95be-4263-427f-8a21-d76cbf0057f2",
+    "resourceId": "res_4324472b-939e-4e7f-8170-ed97509bd1a1",
+    "version": "1.4.0",
+    "revisionDigest": "sha256:0abc0ddd24caac5c5cebb3c90e88b9797ff66af92a93a1d0d0d44c0bb8302052"
+  },
+  "DependencySpec": {
+    "target": {
+      "libraryId": "lib_1aea95be-4263-427f-8a21-d76cbf0057f2",
+      "resourceId": "res_37ec91e1-ddf2-4e00-8e45-d3ea5ce9bf8d"
+    },
+    "range": ">=2.1.0 <3",
+    "type": "optional",
+    "feature": "standards"
+  },
+  "Binding": {
+    "bindingId": "bind_462c065d-22fe-4b75-81a4-38c0ad332f42",
+    "target": {
+      "libraryId": "lib_1aea95be-4263-427f-8a21-d76cbf0057f2",
+      "resourceId": "res_4324472b-939e-4e7f-8170-ed97509bd1a1"
+    },
+    "range": "^1.4.0",
+    "features": [],
+    "updateMode": "manual",
+    "mount": {
+      "mode": "agent-only"
+    }
+  },
+  "SourceSpan": {
+    "target": {
+      "kind": "sessionText",
+      "sessionId": "ses_cf9d2310-32d9-48d2-8eb1-8818eb8c33f4",
+      "entryId": "a1b2c3d4",
+      "blockIndex": 0
+    },
+    "sourceRevision": "sha256:c92119cde1a3807bcda3ab7d3fb52f08dc5a0e7968e09d4b18f9ecb4d381a107",
+    "startByte": 3,
+    "endByte": 10,
+    "quoteHash": "sha256:fc206c8ac3a38d19c5c843781c6d5005ea3021c070d90ef8a2876191a5a60dff"
+  }
+}

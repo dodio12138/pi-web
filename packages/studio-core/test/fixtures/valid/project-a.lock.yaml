@@ -1,0 +1,35 @@
+# ProjectLock, synthetic
+schemaVersion: 1
+projectId: prj_0f09b8a2-faa9-4408-8d06-7248fb4e76fe
+inputDigest: "sha256:fbdd223592d01d3b7880bdaba92d01f00c316b2e49b6ade2c129c603e0571222"
+resolverVersion: "0.1.0"
+resolutionEnvironment:
+  godot: "4.4.1"
+  platform: macos
+instances:
+  - libraryId: lib_1aea95be-4263-427f-8a21-d76cbf0057f2
+    resourceId: res_37ec91e1-ddf2-4e00-8e45-d3ea5ce9bf8d
+    version: "2.1.3"
+    revisionDigest: "sha256:d2a9d3f05486eb262c7f0142da754dffb873f979b313c0512c59904ea6140801"
+    instanceId: "sha256:cafa588056adc2f05cec0fd77f230b1ce8c3fac8b5e36b1b2218f1633db22c21"
+    dependencies: []
+  - libraryId: lib_ce72be22-f087-4585-8ea5-4cbb394d722f
+    resourceId: res_75ac6723-9af6-4c58-8e8a-8c74bd45802e
+    version: "1.4.0"
+    revisionDigest: "sha256:26db115d7d841c4296e91113221322b527cbec17a24d6fc5e083a34b2972f532"
+    instanceId: "sha256:f5610772cc1e25940010b9a80279332dbe8dc099b635a080cae3ecc349d77c99"
+    dependencies: []
+  - libraryId: lib_1aea95be-4263-427f-8a21-d76cbf0057f2
+    resourceId: res_4324472b-939e-4e7f-8170-ed97509bd1a1
+    version: "1.4.0"
+    revisionDigest: "sha256:0abc0ddd24caac5c5cebb3c90e88b9797ff66af92a93a1d0d0d44c0bb8302052"
+    instanceId: "sha256:01b8732a62609eb14ff3a1a4634f9ea32117b8e0f5f7e665115bc25be6cbf2a3"
+    dependencies:
+      - targetInstanceId: "sha256:cafa588056adc2f05cec0fd77f230b1ce8c3fac8b5e36b1b2218f1633db22c21"
+        range: "^2.1.0"
+        type: required
+roots:
+  - bindingId: bind_462c065d-22fe-4b75-81a4-38c0ad332f42
+    instanceId: "sha256:01b8732a62609eb14ff3a1a4634f9ea32117b8e0f5f7e665115bc25be6cbf2a3"
+  - bindingId: bind_5c2c5ad8-9c04-4d7e-8272-d2dc6d7f8347
+    instanceId: "sha256:f5610772cc1e25940010b9a80279332dbe8dc099b635a080cae3ecc349d77c99"

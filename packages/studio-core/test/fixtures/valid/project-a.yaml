@@ -1,0 +1,30 @@
+# ProjectManifest, synthetic
+schemaVersion: 1
+projectId: prj_0f09b8a2-faa9-4408-8d06-7248fb4e76fe
+studioId: studio_505989e1-0345-4dbc-8212-57f64facbc88
+name: "项目 A"
+bindings:
+  - bindingId: bind_462c065d-22fe-4b75-81a4-38c0ad332f42
+    target:
+      libraryId: lib_1aea95be-4263-427f-8a21-d76cbf0057f2
+      resourceId: res_4324472b-939e-4e7f-8170-ed97509bd1a1
+    range: "^1.4.0"
+    features: []
+    updateMode: manual
+    mount:
+      mode: agent-only
+  - bindingId: bind_5c2c5ad8-9c04-4d7e-8272-d2dc6d7f8347
+    target:
+      libraryId: lib_ce72be22-f087-4585-8ea5-4cbb394d722f
+      resourceId: res_75ac6723-9af6-4c58-8e8a-8c74bd45802e
+    range: "~1.4.0"
+    features: []
+    updateMode: pinned
+    mount:
+      mode: managed-asset
+      path: assets/studio/other
+environment:
+  godot: "4.4.1"
+  platform: macos
+policyRef: default-project
+runtimeProfileRef: pi-local

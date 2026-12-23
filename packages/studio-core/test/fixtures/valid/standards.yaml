@@ -1,0 +1,24 @@
+# ResourceManifest, synthetic
+schemaVersion: 1
+identity:
+  libraryId: lib_1aea95be-4263-427f-8a21-d76cbf0057f2
+  resourceId: res_37ec91e1-ddf2-4e00-8e45-d3ea5ce9bf8d
+  slug: standards
+kind: knowledge
+version: "2.1.3"
+metadata:
+  name: Standards
+  description: "Godot 工程工作流 🎮"
+  tags:
+    - game-development
+    - godot
+entrypoints:
+  index: index.md
+treeDigest: "sha256:eea81f4190ebf1c78ac7797c9310c9caf4f6e5fa81dcc5c084f7b5aac307b02d"
+dependencies: []
+permissionsRequested:
+  - process.execute
+  - project.read
+license:
+  expression: MIT
+  status: declared
