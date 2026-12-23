@@ -7,7 +7,9 @@ import {
 import {
   isApiRequestAllowed,
   isApiRequestHostAllowed,
+  isHtmlPreviewRequest,
 } from "@/lib/request-security";
+import { pageFramingHeaders } from "@/lib/frame-ancestors";
 import {
   isValidWebSessionToken,
   isValidBasicAuthorization,
@@ -25,9 +27,30 @@ function tooManyAttempts(retryAfterMs: number): NextResponse {
   });
 }
 
+function isApiPath(pathname: string): boolean {
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+
 export function proxy(request: NextRequest) {
-  const isApiRequest = request.nextUrl.pathname === "/api"
-    || request.nextUrl.pathname.startsWith("/api/");
+  const response = routeRequest(request);
+  // Every page answer, the redirects and refusals included, says who may
+  // frame it; see lib/frame-ancestors.ts. API answers are not pages.
+  if (!isApiPath(request.nextUrl.pathname)) {
+    for (const [key, value] of pageFramingHeaders()) response.headers.set(key, value);
+  }
+  return response;
+}
+
+function routeRequest(request: NextRequest): NextResponse {
+  // The HTML preview's page and files: its token, not the origin or the
+  // cookie, authorizes them. The Host check still guards against rebinding.
+  if (isHtmlPreviewRequest(request)) {
+    return isApiRequestHostAllowed(request)
+      ? NextResponse.next()
+      : NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
+  }
+
+  const isApiRequest = isApiPath(request.nextUrl.pathname);
   const isTrustedRequest = isApiRequest
     ? isApiRequestAllowed(request)
     : isApiRequestHostAllowed(request);

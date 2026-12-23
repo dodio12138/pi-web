@@ -1,30 +1,50 @@
 "use client";
 
-import React, { memo, useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
+import type { MessageKey } from "@/lib/i18n/types";
+import React, {
+  memo,
+  useRef,
+  useState,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useImperativeHandle,
+  forwardRef,
+  KeyboardEvent,
+} from "react";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import type { SkillsResponse } from "@/lib/api-types";
-import type { TextContent, UserMessage } from "@/lib/types";
+import type { SessionInfo, UserMessage } from "@/lib/types";
 import {
   clearDraft,
   getDraft,
+  holdStoredDraft,
   mergeRestoredSubmissionDraft,
   mergeRestoredSubmissionText,
   rekeyDraft as rekeyStoredDraft,
   setDraft,
   type ChatDraftImage,
 } from "@/lib/draft-store";
+import { MAX_ATTACHED_IMAGE_BYTES, MAX_ATTACHED_IMAGES } from "@/lib/image-attachments";
 import {
-  MAX_ATTACHED_IMAGE_BYTES,
-  MAX_ATTACHED_IMAGES,
-  isBase64ImageWithinLimits,
-} from "@/lib/image-attachments";
-import {
-  buildEntriesFromFiles, buildAtInsertText, extractAtQuery, filterFileEntries,
-  type AtQueryMatch, type FileIndexEntry,
+  AT_RESULT_LIMIT,
+  buildEntriesFromFiles,
+  buildAtInsertText,
+  nextAtQuery,
+  filterFileEntries,
+  narrowPathListing,
+  type AtQueryMatch,
+  type FileIndexEntry,
+  type PathListingResponse,
 } from "@/lib/file-fuzzy";
-import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
+import { isOutsideCwdPathQuery, lastPathSeparator } from "@/lib/at-path";
+import { useDebouncedQuery } from "@/hooks/useDebouncedQuery";
+import { extractHashQuery, filterSessionEntries, HASH_RESULT_LIMIT, type HashQueryMatch } from "@/lib/session-fuzzy";
+import { canAddSessionReference, referenceTitle, withSessionReferences, type SessionReferenceTarget } from "@/lib/session-reference-target";
+import { formatShortRelativeTime } from "@/lib/i18n/format";
+import { getMarkdownListContinuation, getMarkdownListIndentEdit } from "@/lib/markdown-list-continuation";
 import { quoteSeparator } from "@/lib/quoted-selection";
-import { isBareMcpCommand, isBuiltinMcpCommand } from "@/lib/mcp-command";
+import { formatCompactCount } from "@/lib/session-stats-format";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { ImagePreview } from "./ImagePreview";
 import { DismissButton } from "./DismissButton";
@@ -39,13 +59,43 @@ import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 import { useSkin } from "@/hooks/useSkin";
 import { PixelCaret } from "./PixelCaret";
 
+import { showCompletionMenu, subscribeUpwardMenuMaxHeight } from "@/lib/composer-menus";
+import { composerKeyAction } from "@/lib/composer-keys";
+import { pasteIntoComposer } from "@/lib/composer-paste";
+import { builtinCommandFocusEffect, queueDraft, runLockedBuiltinCommand, sendDraft } from "@/lib/composer-send";
+import { useTokenMenu } from "@/hooks/useTokenMenu";
+import {
+  argumentCompletionSnapshotKey,
+  argumentCompletionSnapshotIsCurrent,
+  argumentCompletionIsSuppressed,
+  ownsArgumentCompletionRequest,
+  argumentCompletionOwnsEscape,
+  getArgumentCompletionTarget,
+  replaceArgumentCompletion,
+} from "@/lib/composer-argument-completion";
+import { replaceTextareaRange, autoGrowTextarea, scrollTextareaCaretIntoView, COMPOSER_MAX_HEIGHT } from "@/lib/composer-textarea";
+import {
+  SlashCommandPaletteItem,
+  BUILTIN_SLASH_COMMANDS,
+  SLASH_SOURCE_GROUP_LABEL_KEYS,
+  getSlashDescription,
+  filterSlashCommands,
+  isDormantSkillCommand,
+  buildSlashCommandLayout,
+} from "@/lib/composer-slash-commands";
+import {
+  attachPickedFiles,
+  readImageFile,
+  imageToDraftImage,
+  draftImagesToAttachedImages,
+  canRestoreUserMessage,
+  getUserMessageText,
+  getUserMessageDraftImages,
+  revokeImagePreview,
+} from "@/lib/composer-images";
+import type { AttachedImage } from "@/lib/composer-images";
+export type { AttachedImage };
 export { filterModelOptions } from "./ModelSelector";
-
-export interface AttachedImage {
-  data: string;   // base64, no prefix
-  mimeType: string;
-  previewUrl: string; // object URL for display
-}
 
 interface Props {
   onSend: (message: string, images?: AttachedImage[]) => void;
@@ -65,6 +115,8 @@ interface Props {
   modelError?: string | null;
   /** The session's folder, when it no longer exists (moved or renamed): said instead of a model error (#1422). */
   missingCwd?: string | null;
+  /** Fork the session into another folder: offered while `missingCwd` is shown and the session can be forked. */
+  onForkMissingCwd?: () => void;
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   modelScopeWarnings?: string[];
   /** Every available model, once loaded for the selector's "all" scope. */
@@ -101,7 +153,20 @@ interface Props {
   onRecallQueue?: () => void;
   slashCommands?: SlashCommandInfo[];
   slashCommandsLoading?: boolean;
+  /**
+   * An extension's dialog or panel is open over the chat. Its layer sits under the composer's
+   * menus, so the history, `/` and `@` menus hide meanwhile and come back once it closes: typing
+   * `/` in a fresh composer is what shows a dialog session_start asks (#1678).
+   */
+  extensionUiOpen?: boolean;
+  /**
+   * An extension's dialog, panel or claimed web card waits on the person. Esc does not stop the
+   * run meanwhile: as in pi's TUI, where the extension's UI holds the keys, Esc is that UI's. A
+   * waiting card sits in the transcript, so unlike `extensionUiOpen` it leaves the menus alone.
+   */
+  extensionUiWaiting?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
+  onGetArgumentCompletions?: (name: string, prefix: string, signal: AbortSignal) => Promise<Array<{ value: string; label: string; description?: string }> | null>;
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
   soundEnabled?: boolean;
   onSoundToggle?: () => void;
@@ -115,6 +180,12 @@ interface Props {
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
+  /** Add a quoted session's chip: the sidebar's "Insert into chat", a dragged row, or the picker. */
+  addSessionReference: (reference: SessionReferenceTarget) => void;
+  /** An extension's `setEditorText()`: the draft becomes `text`, as pi's editor `setText()` does (undoable). */
+  setText: (text: string) => void;
+  /** An extension's `pasteToEditor()`: `text` at the caret as typed, like a paste. */
+  pasteText: (text: string) => void;
   /** Insert at the caret as a paragraph of its own: a blockquote must start a line. */
   insertQuote: (text: string) => void;
   insertIfEmpty: (text: string) => void;
@@ -138,233 +209,11 @@ const TOOL_PRESET_MAP: Record<ToolPresetLabel, ToolPreset> = {
   default: "default",
   full: "full",
 };
-const COMPOSITION_END_ENTER_GRACE_MS = 100;
-const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const ANCHORED_MENU_GAP = 8;
-
-export function getUpwardMenuMaxHeight(menuBottom: number, visibleTop: number, gap = ANCHORED_MENU_GAP): number {
-  return Math.max(0, Math.floor(menuBottom - visibleTop - gap));
-}
-
-export function cycleListIndex(index: number, length: number, delta: number): number {
-  if (length <= 0) return 0;
-  return ((index + delta) % length + length) % length;
-}
-
-// Plain replacement for when execCommand is unavailable or refuses: no undo
-// entry, but the mention still lands and React's onChange still fires.
-function setTextareaRange(textarea: HTMLTextAreaElement, start: number, end: number, text: string): void {
-  textarea.setRangeText(text, start, end, "end");
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-// Replace [start, end) with `text` as native edits so the textarea's own
-// undo/redo history records them. With a collapsed caret inside the range the
-// typed prefix is deleted and the tail forward-deleted, so undo returns to
-// what the user had typed.
-export function replaceTextareaRange(
-  textarea: HTMLTextAreaElement,
-  start: number,
-  end: number,
-  text: string,
-  cursorOffset = text.length,
-): void {
-  const selectionStart = textarea.selectionStart;
-  const selectionEnd = textarea.selectionEnd;
-  textarea.focus();
-
-  if (selectionStart === selectionEnd && start <= selectionStart && end >= selectionEnd) {
-    const finalLength = textarea.value.length - (end - start) + text.length;
-    for (let edits = selectionStart - start; edits > 0 && textarea.selectionStart > start; edits--) {
-      if (!document.execCommand("delete")) break;
-    }
-    if (document.execCommand("insertText", false, text)) {
-      for (let edits = end - selectionEnd; edits > 0 && textarea.value.length > finalLength; edits--) {
-        if (!document.execCommand("forwardDelete")) break;
-      }
-    } else {
-      // Whatever prefix the deletes left is still in [start, caret); the tail is untouched.
-      setTextareaRange(textarea, start, textarea.selectionStart + (end - selectionEnd), text);
-    }
-  } else {
-    textarea.setSelectionRange(start, end);
-    if (!document.execCommand("insertText", false, text)) setTextareaRange(textarea, start, end, text);
-  }
-
-  if (cursorOffset !== text.length) {
-    textarea.setSelectionRange(start + cursorOffset, start + cursorOffset);
-  }
-}
-
-export function replaceLinksWithMarkdown(
-  text: string,
-  links: Iterable<{ label: string; href: string; occurrence: number }>,
-): string | null {
-  let result = "";
-  let searchFrom = 0;
-  let replaced = false;
-
-  for (const { label, href, occurrence } of links) {
-    if (!label || !href) continue;
-    let index = 0;
-    for (let match = 0; match <= occurrence; match++) {
-      index = text.indexOf(label, match ? index + label.length : 0);
-      if (index < 0) break;
-    }
-    if (index < searchFrom) continue;
-    const escapedLabel = label.replace(/([\\[\]])/g, "\\$1");
-    const escapedHref = href.replace(/([\\()])/g, "\\$1");
-    result += `${text.slice(searchFrom, index)}[${escapedLabel}](${escapedHref})`;
-    searchFrom = index + label.length;
-    replaced = true;
-  }
-
-  return replaced ? result + text.slice(searchFrom) : null;
-}
-
-/**
- * The composer's auto-grow step: fit the text to 200 px, then let a scrollbar
- * appear only when the text is still taller than the box.
- *
- * The height comes from the value, not from scrollHeight: a wrapped
- * placeholder counts toward scrollHeight too, so an empty box would grow to
- * its own hint's lines. Only typed text scrolls, so a placeholder that
- * overflows the box stays cut off instead of showing a scrollbar.
- */
-export function autoGrowTextarea(ta: HTMLTextAreaElement): void {
-  ta.style.height = "auto";
-  ta.style.height = `${ta.value ? Math.min(ta.scrollHeight, 200) : ta.clientHeight}px`;
-  ta.style.overflowY = ta.value && ta.scrollHeight > ta.clientHeight ? "auto" : "hidden";
-}
-
-function getVisibleTopBoundary(element: HTMLElement): number {
-  let visibleTop = window.visualViewport?.offsetTop ?? 0;
-
-  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-    const overflowY = window.getComputedStyle(parent).overflowY;
-    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "hidden" || overflowY === "clip") {
-      visibleTop = Math.max(visibleTop, parent.getBoundingClientRect().top + parent.clientTop);
-    }
-  }
-
-  return visibleTop;
-}
-
-function subscribeUpwardMenuMaxHeight(
-  menu: HTMLElement,
-  onChange: (height: number) => void,
-): () => void {
-  let frameId: number | null = null;
-  const update = () => {
-    frameId = null;
-    onChange(getUpwardMenuMaxHeight(
-      menu.getBoundingClientRect().bottom,
-      getVisibleTopBoundary(menu),
-    ));
-  };
-  const scheduleUpdate = () => {
-    if (frameId !== null) cancelAnimationFrame(frameId);
-    frameId = requestAnimationFrame(update);
-  };
-
-  update();
-  const parent = menu.parentElement;
-  const layoutContainer = parent?.parentElement;
-  const anchorObserver = typeof ResizeObserver === "undefined" || !parent
-    ? null
-    : new ResizeObserver(scheduleUpdate);
-  if (parent) anchorObserver?.observe(parent);
-  if (layoutContainer) anchorObserver?.observe(layoutContainer);
-  const viewport = window.visualViewport;
-  viewport?.addEventListener("resize", scheduleUpdate);
-  viewport?.addEventListener("scroll", scheduleUpdate);
-  window.addEventListener("resize", scheduleUpdate);
-  window.addEventListener("scroll", scheduleUpdate, true);
-
-  return () => {
-    anchorObserver?.disconnect();
-    viewport?.removeEventListener("resize", scheduleUpdate);
-    viewport?.removeEventListener("scroll", scheduleUpdate);
-    window.removeEventListener("resize", scheduleUpdate);
-    window.removeEventListener("scroll", scheduleUpdate, true);
-    if (frameId !== null) cancelAnimationFrame(frameId);
-  };
-}
-
 const THINKING_LEVELS = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-const THINKING_LEVEL_DESC_KEYS: Record<typeof THINKING_LEVELS[number], string> = {
+const THINKING_LEVEL_DESC_KEYS: Record<typeof THINKING_LEVELS[number], MessageKey> = {
   auto: "chat.thinkingUseDefault", off: "chat.thinkingOff", minimal: "chat.thinkingMinimal", low: "chat.thinkingLow",
   medium: "chat.thinkingMedium", high: "chat.thinkingHigh", xhigh: "chat.thinkingXhigh", max: "chat.thinkingMax",
 };
-
-function formatTokenCount(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
-  return tokens.toLocaleString();
-}
-
-type BuiltinSlashCommand = {
-  name: string;
-  description: string;
-  source: "builtin";
-  availableWhileStreaming?: boolean;
-};
-
-type SlashCommandPaletteItem = SlashCommandInfo | BuiltinSlashCommand;
-
-type SlashCommandSource = SlashCommandPaletteItem["source"];
-
-const BUILTIN_SLASH_COMMANDS: BuiltinSlashCommand[] = [
-  { name: "compact", description: "chat.commandCompact", source: "builtin" },
-  { name: "auto-compact", description: "chat.commandAutoCompact", source: "builtin" },
-  { name: "reload", description: "chat.commandReload", source: "builtin" },
-  { name: "name", description: "chat.commandName", source: "builtin" },
-  { name: "session", description: "chat.commandSession", source: "builtin", availableWhileStreaming: true },
-  { name: "copy", description: "chat.commandCopy", source: "builtin", availableWhileStreaming: true },
-  { name: "clone", description: "chat.commandClone", source: "builtin" },
-  // A side chat forks the session while it runs (ADR 0007): the primary use
-  // case is a side question during a long parent run, so it must be offered
-  // mid-stream. The fork is file-level, never touching the running agent.
-  { name: "side", description: "chat.commandSide", source: "builtin", availableWhileStreaming: true },
-];
-
-function getBuiltinSlashCommand(message: string): BuiltinSlashCommand | undefined {
-  const match = message.trim().match(/^\/([^\s]+)(?:\s|$)/);
-  if (!match) return undefined;
-  return BUILTIN_SLASH_COMMANDS.find((command) => command.name === match[1]);
-}
-
-export function canRunBuiltinSlashCommandWhileStreaming(message: string): boolean {
-  return getBuiltinSlashCommand(message)?.availableWhileStreaming === true;
-}
-
-/**
- * Whether a message sent while a run streams goes to the built-in handler
- * first: a built-in that may run then, or a bare `/mcp`, which opens
- * Settings › MCP when pi's built-in MCP extension owns it (useAgentSession)
- * and is otherwise sent as before.
- */
-export function offersBuiltinSlashCommandWhileStreaming(message: string): boolean {
-  return canRunBuiltinSlashCommandWhileStreaming(message) || isBareMcpCommand(message);
-}
-
-export function isExactSlashCommand(message: string, command: SlashCommandPaletteItem): boolean {
-  return command.source === "builtin" && message.trim() === `/${command.name}`;
-}
-
-/**
- * Whether Enter on the highlighted palette entry submits the message rather
- * than completing it to "/name ": a built-in typed in full (while a run
- * streams, only one that may run then), or a bare `/mcp` on pi's built-in
- * `/mcp`, which opens Settings › MCP at once, as it does before the command
- * list has loaded. Every other extension command still takes a second Enter.
- */
-export function submitsSlashCommandOnEnter(message: string, command: SlashCommandPaletteItem, isStreaming: boolean): boolean {
-  if (command.source === "builtin") {
-    return isExactSlashCommand(message, command) && (!isStreaming || command.availableWhileStreaming === true);
-  }
-  return isBuiltinMcpCommand(command) && isBareMcpCommand(message);
-}
 
 export const RUN_END_CLICK_GUARD_MS = 600;
 
@@ -378,10 +227,6 @@ export function isRunEndStrayClick(detail: number, msSinceRunEnd: number): boole
   return detail > 0 && msSinceRunEnd < RUN_END_CLICK_GUARD_MS;
 }
 
-export function canClearBuiltinCommandInput(message: string, imageCount: number, submittedMessage: string): boolean {
-  return imageCount === 0 && message.trim() === submittedMessage;
-}
-
 /**
  * Whether the composer box stacks its draft above its buttons instead of sitting
  * them side by side. A phone has no room for the steer and follow-up buttons next
@@ -392,169 +237,6 @@ export function canClearBuiltinCommandInput(message: string, imageCount: number,
  */
 export function stacksComposerLayout(compact: boolean, isMobile: boolean, isStreaming: boolean): boolean {
   return compact || (isMobile && isStreaming);
-}
-
-const SLASH_SOURCES: SlashCommandSource[] = ["builtin", "extension", "prompt", "skill"];
-
-const SLASH_SOURCE_GROUP_LABEL_KEYS: Record<SlashCommandSource, string> = {
-  builtin: "chat.builtIn",
-  extension: "chat.extensions",
-  prompt: "chat.prompts",
-  skill: "chat.skills",
-};
-
-const SLASH_SOURCE_ORDER: Record<SlashCommandSource, number> = {
-  builtin: 0,
-  extension: 1,
-  prompt: 2,
-  skill: 3,
-};
-
-// pi's TUI matches a skill by its bare name (pi-tui's
-// CombinedAutocompleteProvider), so `/copy` finds `skill:copy-text` by prefix;
-// the full `skill:<name>` still matches a query that spells the prefix.
-function slashMatchRank(command: SlashCommandPaletteItem, query: string): number {
-  const name = command.name.toLowerCase();
-  const bareName = command.source === "skill" && name.startsWith("skill:") ? name.slice("skill:".length) : name;
-  if (bareName === query || name === query) return 0;
-  if (bareName.startsWith(query) || name.startsWith(query)) return 1;
-  if (name.includes(query)) return 2;
-  return 3;
-}
-
-function getSlashDescription(command: SlashCommandPaletteItem, t: (key: string) => string): string {
-  return command.source === "builtin" ? t(command.description) : command.description ?? "";
-}
-
-/**
- * The palette's matches for a lower-cased query. pi's TUI matches names only;
- * the palette searches descriptions too, but only when no name matches, so
- * `/copy` lists the built-in, not every skill whose description says "copy".
- */
-export function filterSlashCommands(
-  commands: SlashCommandPaletteItem[],
-  query: string,
-  t: (key: string) => string,
-): SlashCommandPaletteItem[] {
-  const ranked = commands.map((command) => ({ command, rank: slashMatchRank(command, query) }));
-  const byName = ranked.filter(({ rank }) => rank < 3);
-  const matches = byName.length > 0
-    ? byName
-    : ranked.filter(({ command }) => getSlashDescription(command, t).toLowerCase().includes(query));
-  return matches
-    .sort((a, b) => a.rank - b.rank
-      || SLASH_SOURCE_ORDER[a.command.source] - SLASH_SOURCE_ORDER[b.command.source]
-      || TEXT_COLLATOR.compare(a.command.name, b.command.name))
-    .map(({ command }) => command);
-}
-
-// Skill slash commands are named "skill:<skillName>"; look the skill up in the
-// dormancy map fetched from /api/skills. Unknown skills are treated as active.
-function isDormantSkillCommand(command: SlashCommandPaletteItem, dormancy: Record<string, boolean>): boolean {
-  if (command.source !== "skill" || !command.name.startsWith("skill:")) return false;
-  return dormancy[command.name.slice("skill:".length)] === true;
-}
-
-export function buildSlashCommandLayout(
-  commands: SlashCommandPaletteItem[],
-  dormancy: Record<string, boolean>,
-  query = "",
-) {
-  let index = 0;
-  const groups = SLASH_SOURCES
-    .map((source) => {
-      const sourceCommands = commands.filter((command) => command.source === source);
-      const orderedCommands = source === "skill" && !query
-        ? [
-            ...sourceCommands.filter((command) => !isDormantSkillCommand(command, dormancy)),
-            ...sourceCommands.filter((command) => isDormantSkillCommand(command, dormancy)),
-          ]
-        : sourceCommands;
-      return {
-        source,
-        items: orderedCommands.map((command) => ({ command, index: index++ })),
-      };
-    })
-    .filter((group) => group.items.length > 0);
-
-  return {
-    commands: groups.flatMap((group) => group.items.map(({ command }) => command)),
-    groups,
-  };
-}
-
-// Attached images go to pi as they are: pi resizes prompt images itself, following
-// images.autoResize and the model's inputLimits.images.resize.
-export function readImageFile(file: Blob, mimeType: string): Promise<{ data: string; mimeType: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const data = typeof reader.result === "string" ? reader.result.split(",")[1] : undefined;
-      if (!data) {
-        reject(new Error("Failed to read image"));
-        return;
-      }
-      resolve({ data, mimeType });
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-function imageToDraftImage(image: AttachedImage): ChatDraftImage {
-  return { data: image.data, mimeType: image.mimeType };
-}
-
-function draftImageToAttachedImage(image: ChatDraftImage): AttachedImage {
-  return {
-    ...image,
-    previewUrl: `data:${image.mimeType};base64,${image.data}`,
-  };
-}
-
-function draftImagesToAttachedImages(images: ChatDraftImage[] | undefined): AttachedImage[] {
-  return (images ?? [])
-    .filter(isBase64ImageWithinLimits)
-    .slice(0, MAX_ATTACHED_IMAGES)
-    .map(draftImageToAttachedImage);
-}
-
-export function canRestoreUserMessage(
-  value: string,
-  attachedImageCount: number,
-  pendingImageCount: number,
-): boolean {
-  return !value.trim() && attachedImageCount === 0 && pendingImageCount === 0;
-}
-
-export function getUserMessageText(message: UserMessage): string {
-  if (typeof message.content === "string") return message.content;
-  return message.content
-    .filter((block): block is TextContent => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
-}
-
-export function getUserMessageDraftImages(message: UserMessage): ChatDraftImage[] {
-  if (typeof message.content === "string") return [];
-  return message.content.flatMap((block) => {
-    if (block.type !== "image") return [];
-
-    // Support both the current nested image format and older flat pi-ai entries.
-    const flat = block as unknown as { data?: unknown; mimeType?: unknown };
-    const data = block.source?.type === "base64" ? block.source.data : flat.data;
-    const mimeType = block.source?.type === "base64" ? block.source.media_type : flat.mimeType;
-    if (typeof data !== "string" || typeof mimeType !== "string") return [];
-
-    const image = { data, mimeType };
-    return isBase64ImageWithinLimits(image) ? [image] : [];
-  });
-}
-
-function revokeImagePreview(image: AttachedImage): void {
-  if (image.previewUrl.startsWith("blob:")) {
-    URL.revokeObjectURL(image.previewUrl);
-  }
 }
 
 function QueuedMessageRow({ kind, text }: { kind: "steer" | "follow-up"; text: string }) {
@@ -584,14 +266,15 @@ function QueuedMessageRow({ kind, text }: { kind: "steer" | "follow-up"; text: s
       >
         {kind}
       </span>
-      <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</span>
+      <span dir="auto" style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</span>
     </div>
   );
 }
 
-function ModelNoticeBanner({ tone, title, body, onClose }: { tone: "error" | "warning"; title: string; body: string; onClose?: () => void }) {
+function ModelNoticeBanner({ tone, title, body, onClose, children }: { tone: "error" | "warning"; title: string; body: string; onClose?: () => void; children?: React.ReactNode }) {
   const { t } = useI18n();
   const color = tone === "error" ? "239,68,68" : "234,179,8";
+  const textColor = tone === "error" ? "var(--danger)" : "var(--warning)";
   return (
     <div
       role="alert"
@@ -606,7 +289,7 @@ function ModelNoticeBanner({ tone, title, body, onClose }: { tone: "error" | "wa
         border: `1px solid rgba(${color},0.3)`,
         borderRadius: 6,
         background: `rgba(${color},0.07)`,
-        color: `rgb(${color})`,
+        color: textColor,
         fontSize: 11,
         lineHeight: 1.45,
       }}
@@ -630,6 +313,7 @@ function ModelNoticeBanner({ tone, title, body, onClose }: { tone: "error" | "wa
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ fontWeight: 600 }}>{title}</div>
         <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{body}</div>
+        {children}
       </div>
       {onClose && (
         <button
@@ -655,11 +339,36 @@ function ModelNoticeBanner({ tone, title, body, onClose }: { tone: "error" | "wa
   );
 }
 
-/** The session's folder no longer exists: nothing was sent, and no model was asked (#1422). */
-export function MissingCwdBanner({ cwd }: { cwd?: string | null }) {
+/**
+ * The session's folder no longer exists: nothing was sent, and no model was asked (#1422).
+ * `onFork` offers pi's Fork (pi 1.5.2): the session copied into a folder that exists.
+ */
+export function MissingCwdBanner({ cwd, onFork }: { cwd?: string | null; onFork?: () => void }) {
   const { t } = useI18n();
   if (!cwd) return null;
-  return <ModelNoticeBanner tone="error" title={t("chat.cwdMissingTitle")} body={t("chat.cwdMissingBody", { cwd })} />;
+  return (
+    <ModelNoticeBanner tone="error" title={t("chat.cwdMissingTitle")} body={t("chat.cwdMissingBody", { cwd })}>
+      {onFork && (
+        <button
+          type="button"
+          onClick={onFork}
+          style={{
+            display: "block",
+            marginTop: 6,
+            padding: "2px 8px",
+            border: "1px solid currentColor",
+            borderRadius: 5,
+            background: "transparent",
+            color: "inherit",
+            cursor: "pointer",
+            font: "inherit",
+          }}
+        >
+          {t("chat.cwdMissingFork")}
+        </button>
+      )}
+    </ModelNoticeBanner>
+  );
 }
 
 export function ModelErrorBanner({ error }: { error?: string | null }) {
@@ -692,16 +401,71 @@ export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
   );
 }
 
+// Keep the slash and argument-completion palettes visually consistent.
+function paletteShellStyle(maxHeight: string): React.CSSProperties {
+  return {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: "calc(100% + 8px)",
+    zIndex: 120,
+    background: "var(--bg)",
+    border: "1px solid var(--border)",
+    borderRadius: 8,
+    boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
+    overflow: "hidden",
+    boxSizing: "border-box",
+    display: "flex",
+    flexDirection: "column",
+    maxHeight,
+  };
+}
+
+function paletteHeaderStyle(): React.CSSProperties {
+  return {
+    padding: "8px 10px",
+    borderBottom: "1px solid var(--border)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    fontSize: 11,
+    color: "var(--text-dim)",
+    flexShrink: 0,
+  };
+}
+
+function paletteCardStyle(active: boolean): React.CSSProperties {
+  return {
+    width: "100%",
+    minWidth: 0,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: 4,
+    justifyContent: "center",
+    padding: "8px 10px",
+    border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
+    borderRadius: 7,
+    background: active ? "var(--bg-selected)" : "var(--bg-panel)",
+    color: "var(--text)",
+    cursor: "pointer",
+    textAlign: "left",
+    boxShadow: active ? "0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent)" : "none",
+  };
+}
+
 // Memoized: its props hold still while a reply streams or a tool runs, and the
 // chat around it re-renders through both.
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingCwd, modelScopeWarnings, allModelList, onLoadAllModels, onModelChange, modelSwitching,
+  onSend, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, allModelList, onLoadAllModels, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   savedDefaultThinkingLevel, onSetDefaultThinkingLevel,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
-  slashCommands, slashCommandsLoading, onLoadSlashCommands,
+  slashCommands, slashCommandsLoading, onLoadSlashCommands, onGetArgumentCompletions,
+  extensionUiOpen = false, extensionUiWaiting = false,
   onBuiltinCommand,
   soundEnabled, onSoundToggle, onAudioUnlock,
   onPromptWithStreamingBehavior,
@@ -710,7 +474,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onAttachFiles,
   compact = false,
 }: Props, ref) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { fontSize } = useChatAppearance();
   const { ui: uiFontFamily, uiWeight } = useFontPreferences();
   const isMobile = useIsMobile();
@@ -724,24 +488,40 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>(() => (
     draftKey ? draftImagesToAttachedImages(getDraft(draftKey)?.images) : []
   ));
+  // Quoted sessions show as chips beside the images; their `[title](#session:id)`
+  // tokens are written into the message only when it is sent (#1716).
+  const [attachedReferences, setAttachedReferences] = useState<SessionReferenceTarget[]>(() => (
+    draftKey ? getDraft(draftKey)?.references ?? [] : []
+  ));
   const trimmedValue = value.trimStart();
-  const bashMode = attachedImages.length === 0 && trimmedValue.startsWith("!");
+  const bashMode = attachedImages.length === 0 && attachedReferences.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
-  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
-  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+  const [argumentCompletions, setArgumentCompletions] = useState<Array<{ value: string; label: string; description?: string }>>([]);
+  const argumentCompletionsRef = useRef(argumentCompletions);
+  argumentCompletionsRef.current = argumentCompletions;
+  const [argumentCompletionIndex, setArgumentCompletionIndex] = useState(0);
+  const [argumentCompletionMaxHeight, setArgumentCompletionMaxHeight] = useState<number | null>(null);
+  const [argumentCaretRevision, setArgumentCaretRevision] = useState(0);
   const [slashMenuMaxHeight, setSlashMenuMaxHeight] = useState<number | null>(null);
   const [atQuery, setAtQuery] = useState<AtQueryMatch | null>(null);
-  const [atMenuOpen, setAtMenuOpen] = useState(false);
+  /** The file the @ menu just inserted, until the next edit: a backspace into it reopens the menu, as in the TUI. */
+  const pickedFileRef = useRef<AtQueryMatch["folder"]>(undefined);
   const [atMenuMaxHeight, setAtMenuMaxHeight] = useState<number | null>(null);
-  const [atActiveIndex, setAtActiveIndex] = useState(0);
+  // # session autocomplete: like @ for files, but the completion inserts a
+  // reference token whose transcript the server quotes at send time
+  // (lib/session-reference.ts).
+  const [hashQuery, setHashQuery] = useState<HashQueryMatch | null>(null);
+  const [hashMenuMaxHeight, setHashMenuMaxHeight] = useState<number | null>(null);
+  const [hashSessions, setHashSessions] = useState<SessionInfo[] | null>(null);
+  const [hashLoading, setHashLoading] = useState(false);
   const [imageWarningDismissed, setImageWarningDismissed] = useState(false);
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
   const [historyActiveIndex, setHistoryActiveIndex] = useState(0);
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
   const builtinCommandPendingRef = useRef(false);
+  const builtinCommandFocusRef = useRef<HTMLTextAreaElement | null>(null);
   const [fileIndex, setFileIndex] = useState<{ cwd: string; entries: FileIndexEntry[]; truncated: boolean } | null>(null);
   const [fileIndexLoading, setFileIndexLoading] = useState(false);
-  const [atServerResult, setAtServerResult] = useState<{ cwd: string; query: string; matches: FileIndexEntry[] } | null>(null);
   const [skillDormancyState, setSkillDormancyState] = useState<{
     cwd: string;
     values: Record<string, boolean>;
@@ -761,19 +541,57 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const lastCompositionEndAtRef = useRef(0);
   const pendingPasteRef = useRef<object | null>(null);
   const slashCommandsRequestedRef = useRef(false);
+  const argumentCompletionRequestRef = useRef(0);
+  const argumentCompletionAbortRef = useRef<AbortController | null>(null);
+  const argumentCompletionSnapshotRef = useRef<string | null>(null);
+  const argumentCompletionRequestSnapshotRef = useRef<string | null>(null);
+  const argumentCompletionSuppressedRef = useRef<string | null>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const argumentCompletionItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const argumentCompletionMenuRef = useRef<HTMLDivElement>(null);
   const atMenuRef = useRef<HTMLDivElement>(null);
   const atItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const hashMenuRef = useRef<HTMLDivElement>(null);
+  const hashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const hashFetchingRef = useRef(false);
   const historyItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fileIndexMetaRef = useRef<{ cwd: string; fetchedAt: number } | null>(null);
   const fileIndexFetchingRef = useRef<string | null>(null);
   const draftKeyRef = useRef(draftKey);
   const valueRef = useRef(value);
   const attachedImagesRef = useRef(attachedImages);
+  const attachedReferencesRef = useRef(attachedReferences);
   const pendingImageCountRef = useRef(0);
   valueRef.current = value;
   attachedImagesRef.current = attachedImages;
+  attachedReferencesRef.current = attachedReferences;
+  const argumentCompletionVisible = !extensionUiOpen && !isComposingRef.current && argumentCompletions.length > 0
+    && argumentCompletionSnapshotIsCurrent(argumentCompletionSnapshotRef.current, argumentCompletionSnapshotKey(
+      textareaRef.current?.value ?? value,
+      textareaRef.current?.selectionStart ?? 0,
+      textareaRef.current?.selectionEnd ?? 0,
+      draftKey,
+    ));
+
+  // A referenced session joins the composer as a chip: its text never enters the
+  // textarea, so the draft stays the user's own words and the token is built
+  // when the message is sent (lib/session-reference-target.ts).
+  const addSessionReference = useCallback((reference: SessionReferenceTarget) => {
+    const current = attachedReferencesRef.current;
+    const next = canAddSessionReference(current, reference.id) ? [...current, reference] : current;
+    if (next !== current) {
+      attachedReferencesRef.current = next;
+      setAttachedReferences(next);
+    }
+    setHashQuery(null);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      autoGrowTextarea(ta);
+    });
+  }, []);
 
   useImperativeHandle(ref, () => ({
     sendText(text: string) {
@@ -782,6 +600,35 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       onSend(text.trim());
       return true;
     },
+    addSessionReference,
+    setText(text: string) {
+      const ta = textareaRef.current;
+      if (!ta) {
+        valueRef.current = text;
+        setValue(text);
+        return;
+      }
+      // Selected whole, the draft goes in one undoable insert; a collapsed caret
+      // would delete it character by character.
+      ta.setSelectionRange(0, ta.value.length);
+      replaceTextareaRange(ta, 0, ta.value.length, text);
+      setAtQuery(null);
+      setHashQuery(null);
+      requestAnimationFrame(() => autoGrowTextarea(ta));
+    },
+    pasteText(text: string) {
+      // An empty paste inserts nothing, as in the TUI; over a selection it would delete it.
+      if (!text) return;
+      const ta = textareaRef.current;
+      if (!ta) {
+        setValue((v) => v + text);
+        return;
+      }
+      replaceTextareaRange(ta, ta.selectionStart ?? ta.value.length, ta.selectionEnd ?? ta.value.length, text);
+      setAtQuery(null);
+      setHashQuery(null);
+      requestAnimationFrame(() => autoGrowTextarea(ta));
+    },
     insertIfEmpty(text: string) {
       const ta = textareaRef.current;
       const current = ta ? ta.value : value;
@@ -789,10 +636,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       valueRef.current = text;
       setValue(text);
       setAtQuery(null);
+      setHashQuery(null);
       requestAnimationFrame(() => {
         if (!ta) return;
         ta.focus();
         autoGrowTextarea(ta);
+        scrollTextareaCaretIntoView(ta);
       });
     },
     replaceMessage(message: UserMessage) {
@@ -806,6 +655,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       attachedImagesRef.current = restoredImages;
       setValue(restoredText);
       setAtQuery(null);
+      setHashQuery(null);
       setHistoryMenuOpen(false);
       setAttachedImages((prev) => {
         prev.forEach(revokeImagePreview);
@@ -815,6 +665,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         if (!ta) return;
         ta.focus();
         autoGrowTextarea(ta);
+        scrollTextareaCaretIntoView(ta);
       });
     },
     prependText(text: string) {
@@ -827,11 +678,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       valueRef.current = combined;
       setValue(combined);
       setAtQuery(null);
+      setHashQuery(null);
       requestAnimationFrame(() => {
         if (!ta) return;
         ta.focus();
         ta.setSelectionRange(combined.length, combined.length);
         autoGrowTextarea(ta);
+        scrollTextareaCaretIntoView(ta);
       });
     },
     rekeyDraft(previousKey: string, nextKey: string) {
@@ -864,6 +717,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return movedImages;
       });
       setAtQuery(null);
+      setHashQuery(null);
       setHistoryMenuOpen(false);
     },
     restoreSubmission(text: string, images?: ChatDraftImage[], targetDraftKey?: string) {
@@ -910,6 +764,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return restored;
       });
       setAtQuery(null);
+      setHashQuery(null);
       setHistoryMenuOpen(false);
       if (images?.length) {
         setAttachedImages((current) => {
@@ -927,6 +782,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         ta.focus();
         ta.setSelectionRange(ta.value.length, ta.value.length);
         autoGrowTextarea(ta);
+        scrollTextareaCaretIntoView(ta);
       });
     },
     // The caret goes after a draft that came back, so typing continues it.
@@ -948,6 +804,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       const sep = before.length > 0 && !before.endsWith(" ") ? " " : "";
       replaceTextareaRange(ta, start, end, sep + text);
       setAtQuery(null);
+      setHashQuery(null);
     },
     insertQuote(text: string) {
       const ta = textareaRef.current;
@@ -959,6 +816,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       const end = ta.selectionEnd ?? ta.value.length;
       replaceTextareaRange(ta, start, end, quoteSeparator(ta.value.slice(0, start)) + text);
       setAtQuery(null);
+      setHashQuery(null);
     },
     addImages(files: File[]) {
       processImageFiles(files);
@@ -996,11 +854,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [compact]);
 
   const handleFilePick = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    // Clearing the value lets the same file be picked again.
-    e.target.value = "";
-    if (onAttachFiles) onAttachFiles(files);
-    else processImageFiles(files);
+    attachPickedFiles(e.target, onAttachFiles, processImageFiles);
   }, [onAttachFiles, processImageFiles]);
 
   const removeImage = useCallback((index: number) => {
@@ -1013,6 +867,24 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     });
   }, []);
 
+  const removeSessionReference = useCallback((id: string) => {
+    setAttachedReferences((prev) => {
+      const next = prev.filter((reference) => reference.id !== id);
+      attachedReferencesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  // A chip's tooltip: the project folder and when the session last changed,
+  // the two facts a title alone does not tell.
+  const referenceTooltip = useCallback((reference: SessionReferenceTarget) => {
+    const project = reference.cwd ? reference.cwd.split(/[\\/]/).pop() ?? "" : "";
+    const updated = reference.modified
+      ? formatShortRelativeTime(reference.modified, locale, new Date())
+      : "";
+    return [project, updated].filter(Boolean).join(" · ") || referenceTitle(reference);
+  }, [locale]);
+
   const clearImages = useCallback(() => {
     attachedImagesRef.current = [];
     setAttachedImages((prev) => {
@@ -1022,13 +894,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, []);
 
   const clearInput = useCallback(() => {
+    argumentCompletionRequestRef.current += 1;
+    argumentCompletionAbortRef.current?.abort();
+    argumentCompletionAbortRef.current = null;
+    argumentCompletionRequestSnapshotRef.current = null;
+    argumentCompletionSnapshotRef.current = null;
+    argumentCompletionSuppressedRef.current = null;
+    setArgumentCompletions([]);
     valueRef.current = "";
     setValue("");
     setAtQuery(null);
+    setHashQuery(null);
     setHistoryMenuOpen(false);
     if (draftKey) clearDraft(draftKey);
     if (draftKeyRef.current && draftKeyRef.current !== draftKey) clearDraft(draftKeyRef.current);
     clearImages();
+    attachedReferencesRef.current = [];
+    setAttachedReferences([]);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
@@ -1039,8 +921,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setDraft(draftKey, {
       value,
       images: attachedImages.map(imageToDraftImage),
+      references: attachedReferences,
     });
-  }, [attachedImages, draftKey, value]);
+  }, [attachedImages, attachedReferences, draftKey, value]);
 
   useEffect(() => {
     const previousDraftKey = draftKeyRef.current;
@@ -1055,12 +938,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
     const draft = draftKey ? getDraft(draftKey) : null;
     draftKeyRef.current = draftKey;
+    argumentCompletionRequestRef.current += 1;
+    argumentCompletionAbortRef.current?.abort();
+    argumentCompletionAbortRef.current = null;
+    argumentCompletionRequestSnapshotRef.current = null;
+    argumentCompletionSnapshotRef.current = null;
+    argumentCompletionSuppressedRef.current = null;
+    setArgumentCompletions([]);
     const nextValue = draft?.value ?? "";
     const nextImages = draftImagesToAttachedImages(draft?.images);
+    const nextReferences = draft?.references ?? [];
     valueRef.current = nextValue;
     attachedImagesRef.current = nextImages;
+    attachedReferencesRef.current = nextReferences;
     setValue(nextValue);
+    setAttachedReferences(nextReferences);
     setAtQuery(null);
+    setHashQuery(null);
     setHistoryMenuOpen(false);
     setAttachedImages((prev) => {
       prev.forEach(revokeImagePreview);
@@ -1071,9 +965,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const resizeTextarea = useCallback(() => {
     const ta = textareaRef.current;
     if (!ta) return;
-    ta.style.height = "auto";
     if (ta.value) autoGrowTextarea(ta);
-    else ta.style.overflowY = "hidden";
+    else {
+      ta.style.height = "auto";
+      ta.style.overflowY = "hidden";
+    }
   }, []);
 
   useLayoutEffect(resizeTextarea, [value, fontSize, uiFontFamily, uiWeight, resizeTextarea]);
@@ -1083,13 +979,22 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (!ta) return;
     let previousWidth = -1;
     const observer = new ResizeObserver(([entry]) => {
-      // Height updates also notify the observer; only remeasure on width changes.
-      if (entry.contentRect.width === previousWidth) return;
+      // Height updates also notify the observer; remeasure on width changes,
+      // and when a lower cap (a shorter viewport, a phone keyboard) clipped
+      // text the last fit had shown without a scrollbar.
+      const clipped = Boolean(ta.value) && ta.style.overflowY === "hidden" && ta.scrollHeight > ta.clientHeight;
+      if (entry.contentRect.width === previousWidth && !clipped) return;
       previousWidth = entry.contentRect.width;
       resizeTextarea();
     });
     observer.observe(ta);
-    return () => observer.disconnect();
+    // The cap follows the viewport's height, so a taller window lets a capped
+    // draft grow again.
+    window.addEventListener("resize", resizeTextarea);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", resizeTextarea);
+    };
   }, [resizeTextarea]);
 
   useEffect(() => {
@@ -1097,15 +1002,20 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (!ta) return;
     // Shift+Enter on desktop, Enter on mobile keyboards: every newline the
     // textarea inserts arrives here, while IME confirmations and sends do not.
+    // The new item and the numbers it shifts further down are one undoable edit.
     const continueList = (event: InputEvent) => {
-      if (event.inputType !== "insertLineBreak" || event.isComposing) return;
-      const edit = getMarkdownListContinuation(ta.value, ta.selectionStart, ta.selectionEnd);
+      if (event.inputType !== "insertLineBreak" || !event.cancelable || event.defaultPrevented) return;
+      if (event.isComposing || isComposingRef.current) return;
+      const { selectionStart, selectionEnd } = ta;
+      const edit = getMarkdownListContinuation(ta.value, selectionStart, selectionEnd);
       if (!edit) return;
-      event.preventDefault();
       ta.setSelectionRange(edit.start, edit.end);
-      // insertText keeps the edit on the native undo stack and fires the input
-      // event that updates the controlled value.
-      document.execCommand(edit.text ? "insertText" : "delete", false, edit.text);
+      if (!document.execCommand(edit.text ? "insertText" : "delete", false, edit.text)) {
+        ta.setSelectionRange(selectionStart, selectionEnd);
+        return; // The browser can still perform the original edit.
+      }
+      event.preventDefault();
+      ta.setSelectionRange(edit.caret, edit.caret);
     };
     ta.addEventListener("beforeinput", continueList);
     return () => ta.removeEventListener("beforeinput", continueList);
@@ -1117,34 +1027,35 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     };
   }, []);
 
-  const runBuiltinCommand = useCallback(async (msg: string): Promise<boolean> => {
-    if (attachedImages.length || !msg.startsWith("/") || !onBuiltinCommand) return false;
-    if (builtinCommandPendingRef.current) return true;
-    builtinCommandPendingRef.current = true;
-    setBuiltinCommandPending(true);
-    try {
-      const result = await onBuiltinCommand(msg);
-      if (!result.handled) return false;
-      if (!result.error && canClearBuiltinCommandInput(valueRef.current, attachedImagesRef.current.length, msg)) clearInput();
-      return true;
-    } finally {
-      builtinCommandPendingRef.current = false;
-      setBuiltinCommandPending(false);
-    }
-  }, [attachedImages.length, clearInput, onBuiltinCommand]);
+  useLayoutEffect(() => builtinCommandFocusEffect(builtinCommandPending, builtinCommandFocusRef), [builtinCommandPending]);
 
-  const handleSend = useCallback(async () => {
-    const msg = value.trim();
-    if (!msg && !attachedImages.length) return;
-    onAudioUnlock?.();
-    const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
-    if (builtinAllowed && await runBuiltinCommand(msg)) return;
-    if (isStreaming) return;
-    clearInput();
-    onSend(msg, attachedImages.length ? attachedImages : undefined);
-  }, [value, attachedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  const runBuiltinCommand = useCallback((msg: string): Promise<boolean> => runLockedBuiltinCommand(msg, {
+    attachedImageCount: attachedImages.length,
+    onBuiltinCommand,
+    builtinCommandPendingRef,
+    setBuiltinCommandPending,
+    builtinCommandFocusRef,
+    textareaRef,
+    draftKeyRef,
+    valueRef,
+    attachedImagesRef,
+    clearInput,
+    holdStoredDraft,
+  }), [attachedImages.length, clearInput, onBuiltinCommand]);
 
-  const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
+  const handleSend = useCallback(() => sendDraft({
+    value,
+    attachedImages,
+    attachedReferencesRef,
+    onAudioUnlock,
+    isStreaming,
+    runBuiltinCommand,
+    clearInput,
+    onSend,
+  }), [value, attachedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+
+  // `/Users/` from the @ menu starts the draft with a slash while that menu goes on inside it.
+  const slashQuery = !compact && !atQuery?.folder && value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
     : null;
 
@@ -1161,12 +1072,16 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     commands: displayedSlashCommands,
     groups: groupedSlashCommands,
   } = buildSlashCommandLayout(filteredSlashCommands, skillDormancy, slashQuery ?? "");
+  const {
+    open: slashTokenOpen, index: slashActiveIndex, select: setSlashActiveIndex, close: closeSlashMenu,
+  } = useTokenMenu(slashQuery, displayedSlashCommands.length);
+  const slashMenuOpen = slashTokenOpen && showCompletionMenu(slashQuery, displayedSlashCommands.length, slashCommandsLoading);
 
   const slashCommandCountLabel = filteredSlashCommands.length === 1
     ? t(slashQuery ? "chat.match" : "chat.command")
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
   const hasInputText = Boolean(value.trim());
-  const canQueueStreamingMessage = hasInputText || attachedImages.length > 0;
+  const canQueueStreamingMessage = hasInputText || attachedImages.length > 0 || attachedReferences.length > 0;
   const stackedComposer = stacksComposerLayout(compact, isMobile, isStreaming);
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
@@ -1188,64 +1103,91 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       return;
     }
     const pos = cursor ?? text.length;
-    setAtQuery(extractAtQuery(text.slice(0, pos)));
+    const picked = pickedFileRef.current;
+    if (picked && text.slice(0, pos) === `${picked.before}${picked.inserted} `) {
+      setAtQuery(null);
+      return;
+    }
+    pickedFileRef.current = undefined;
+    setAtQuery((previous) => nextAtQuery(
+      picked ? { start: picked.before.length, query: "", quoted: false, folder: picked } : previous, text, pos,
+    ));
   }, [cwd]);
 
+  const updateHashQuery = useCallback((text: string, cursor: number | null) => {
+    const pos = cursor ?? text.length;
+    setHashQuery(extractHashQuery(text.slice(0, pos)));
+  }, []);
+
   const atQueryText = atQuery?.query ?? null;
+  // A token naming a directory as the filesystem has it (`../`, `./`, `~/`,
+  // absolute) lists that directory on demand (app/api/file-index/browse)
+  // instead of filtering the project index.
+  const atPathQuery = atQueryText !== null && isOutsideCwdPathQuery(atQueryText) ? atQueryText : null;
   const atLocalMatches: FileIndexEntry[] = React.useMemo(() => (
-    atQueryText !== null && fileIndex && fileIndex.cwd === cwd
+    atQueryText !== null && atPathQuery === null && fileIndex && fileIndex.cwd === cwd
       ? filterFileEntries(fileIndex.entries, atQueryText)
       : []
-  ), [atQueryText, fileIndex, cwd]);
+  ), [atQueryText, atPathQuery, fileIndex, cwd]);
 
   // When the client index is truncated (repo larger than the index cap),
   // local filtering cannot see deep files, so queries are also ranked
   // server-side against the full listing. Local matches render immediately
   // and are replaced when the (debounced) server result for the current
   // query arrives; stale responses are ignored via the query/cwd tag.
-  const needsServerSearch = Boolean(atQueryText && fileIndex?.truncated && fileIndex.cwd === cwd);
-  useEffect(() => {
-    if (!needsServerSearch || !cwd || !atQueryText) return;
-    const fetchCwd = cwd;
-    const query = atQueryText;
-    const timer = setTimeout(() => {
-      fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&q=${encodeURIComponent(query)}`)
-        .then((res) => {
-          if (!res.ok) throw new Error(`file search failed: ${res.status}`);
-          return res.json() as Promise<{ matches?: FileIndexEntry[] }>;
-        })
-        .then((data) => setAtServerResult({ cwd: fetchCwd, query, matches: data.matches ?? [] }))
-        .catch(() => {
-          // Keep showing local matches; the next keystroke retries.
-        });
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [needsServerSearch, atQueryText, cwd]);
+  const needsServerSearch = Boolean(atPathQuery === null && atQueryText && fileIndex?.truncated && fileIndex.cwd === cwd);
+  // A failed search leaves the local matches up; the next keystroke retries.
+  const indexSearch = useDebouncedQuery<{ matches?: FileIndexEntry[] }>(
+    needsServerSearch && cwd && atQueryText
+      ? `/api/file-index?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(atQueryText)}`
+      : null,
+  );
+  const serverResultInUse = indexSearch.data !== null;
 
-  const serverResultInUse = needsServerSearch
-    && atServerResult !== null
-    && atServerResult.cwd === cwd
-    && atServerResult.query === atQueryText;
-  const atMatches: FileIndexEntry[] = serverResultInUse ? atServerResult.matches : atLocalMatches;
-
-  // Open/reset the menu whenever the @token appears or changes (mirrors the
-  // slash menu: Escape closes it, the next keystroke re-opens it).
-  const atTokenKey = atQuery === null ? null : `${atQuery.start}:${atQuery.quoted ? 1 : 0}:${atQuery.query}`;
+  // Debounced like the index search: one request per paused prefix, under the
+  // prefix as typed. While the next one is in flight, the previous listing
+  // narrows by the segment begun when it listed the same directory, so typing
+  // on inside a directory never blanks the menu.
+  const pathListing = useDebouncedQuery<PathListingResponse>(
+    atPathQuery !== null && cwd
+      ? `/api/file-index/browse?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(atPathQuery)}`
+      : null,
+  );
+  const pathListingData = pathListing.data;
+  const lastPathListing = useRef<{ cwd: string; query: string; data: PathListingResponse } | null>(null);
   useEffect(() => {
-    if (atTokenKey === null) {
-      setAtMenuOpen(false);
-      setAtActiveIndex(0);
-      return;
+    if (pathListingData && atPathQuery !== null && cwd) lastPathListing.current = { cwd, query: atPathQuery, data: pathListingData };
+  }, [pathListingData, atPathQuery, cwd]);
+
+  // The menu shows AT_RESULT_LIMIT rows like the index does; a listing with
+  // more keeps its count for the label.
+  const atMatches: FileIndexEntry[] = React.useMemo(() => {
+    if (atPathQuery !== null) {
+      // Another session's `../` is another folder: only this cwd's listing narrows.
+      const last = lastPathListing.current?.cwd === cwd ? lastPathListing.current : null;
+      const entries = pathListingData?.entries ?? narrowPathListing(atPathQuery, last);
+      return entries.slice(0, AT_RESULT_LIMIT);
     }
-    setAtMenuOpen(true);
-    setAtActiveIndex(0);
-  }, [atTokenKey]);
+    return serverResultInUse && indexSearch.data ? indexSearch.data.matches ?? [] : atLocalMatches;
+  }, [atPathQuery, pathListingData, serverResultInUse, indexSearch.data, atLocalMatches, cwd]);
+  const atMatchCount = atPathQuery !== null && pathListingData ? pathListingData.entries?.length ?? 0 : atMatches.length;
+  // A listing's own answer counts every match, not just the rows the menu
+  // shows; only the server's cap makes that count a lower bound.
+  const atMatchCountCapped = atPathQuery !== null && Boolean(pathListingData?.truncated);
+
+  // Open/reset the menu whenever the @token appears or changes (as the slash
+  // menu does: Escape closes it, the next keystroke re-opens it).
+  const atTokenKey = atQuery === null ? null : `${atQuery.start}:${atQuery.quoted ? 1 : 0}:${atQuery.query}`;
+  const {
+    open: atMenuOpen, index: atActiveIndex, select: setAtActiveIndex, close: closeAtMenu,
+  } = useTokenMenu(atTokenKey, atMatches.length);
 
   // Fetch the file index when the menu opens. The server caches per cwd for
   // ~10s, so re-opening refreshes cheaply; while typing nothing refetches.
-  const atTokenActive = atQuery !== null;
+  // A path query never reads it: the index holds only the cwd's files.
+  const atIndexTokenActive = atQuery !== null && atPathQuery === null;
   useEffect(() => {
-    if (!atTokenActive || !cwd) return;
+    if (!atIndexTokenActive || !cwd) return;
     const meta = fileIndexMetaRef.current;
     if (meta && meta.cwd === cwd && Date.now() - meta.fetchedAt < 10_000) return;
     if (fileIndexFetchingRef.current === cwd) return;
@@ -1269,14 +1211,99 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         fileIndexFetchingRef.current = null;
         setFileIndexLoading(false);
       });
-  }, [atTokenActive, cwd]);
+  }, [atIndexTokenActive, cwd]);
+
+  // ── # session autocomplete ──────────────────────────────────────────────
+  // The composer's project root (from the catalogue) ranks that project's
+  // sessions first, as OpenCode ranks its @ session search.
+  const currentProjectRoot = React.useMemo(() => {
+    if (!cwd || !hashSessions) return undefined;
+    return hashSessions.find((s) => s.cwd === cwd)?.projectRoot ?? undefined;
+  }, [cwd, hashSessions]);
+
+  const hashMatches: SessionInfo[] = React.useMemo(() => (
+    hashQuery !== null && hashSessions
+      ? filterSessionEntries(hashSessions, hashQuery.query, HASH_RESULT_LIMIT, currentProjectRoot)
+      : []
+  ), [hashQuery, hashSessions, currentProjectRoot]);
+
+  const hashTokenKey = hashQuery === null ? null : `${hashQuery.start}:${hashQuery.query}`;
+  const {
+    open: hashTokenOpen, index: hashActiveIndex, select: setHashActiveIndex, close: closeHashMenu,
+  } = useTokenMenu(hashTokenKey, hashMatches.length);
+  const hashMenuOpen = hashTokenOpen && showCompletionMenu(hashQuery?.query ?? null, hashMatches.length, hashLoading);
+
+  // Load from the token, not the visible rows: a pasted #query needs the
+  // catalogue before it can have a match. Esc still dismisses that token.
+  useEffect(() => {
+    if (!hashTokenOpen || hashSessions !== null || hashFetchingRef.current) return;
+    hashFetchingRef.current = true;
+    setHashLoading(true);
+    fetch("/api/sessions")
+      .then((res) => {
+        if (!res.ok) throw new Error(`sessions fetch failed: ${res.status}`);
+        return res.json() as Promise<{ sessions?: SessionInfo[] }>;
+      })
+      .then((data) => setHashSessions(data.sessions ?? []))
+      .catch(() => {
+        // Leave the menu empty; the next open retries.
+      })
+      .finally(() => {
+        hashFetchingRef.current = false;
+        setHashLoading(false);
+      });
+  }, [hashTokenOpen, hashSessions]);
+
+  const applyHashCompletion = useCallback((session: SessionInfo) => {
+    if (!hashQuery) return;
+    const ta = textareaRef.current;
+    const caret = ta?.selectionStart ?? value.length;
+    // The query leaves the draft by state, not by typing it out: the chip takes
+    // its place, and a native edit here raced the controlled value (the text
+    // came back on the next render).
+    const next = `${value.slice(0, hashQuery.start)}${value.slice(caret)}`;
+    valueRef.current = next;
+    setValue(next);
+    if (ta) {
+      ta.value = next;
+      ta.setSelectionRange(hashQuery.start, hashQuery.start);
+    }
+    closeHashMenu();
+    addSessionReference({
+      id: session.id,
+      title: session.name || session.firstMessage || session.id,
+      cwd: session.cwd,
+      modified: session.modified,
+    });
+  }, [hashQuery, addSessionReference, value, closeHashMenu]);
+
+  useEffect(() => {
+    hashItemRefs.current.length = hashMatches.length;
+  }, [hashMatches.length]);
+
+  useEffect(() => {
+    if (!hashMenuOpen || extensionUiOpen) return;
+    hashItemRefs.current[hashActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [hashActiveIndex, hashMenuOpen, extensionUiOpen]);
+
+  useLayoutEffect(() => {
+    if (!hashMenuOpen || hashQuery === null || extensionUiOpen) {
+      setHashMenuMaxHeight(null);
+      return;
+    }
+    const menu = hashMenuRef.current;
+    if (!menu) return;
+    return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
+      setHashMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
+    });
+  }, [hashMenuOpen, hashQuery, extensionUiOpen]);
 
   const applyAtCompletion = useCallback((entry: FileIndexEntry) => {
     if (!atQuery) return;
     const ta = textareaRef.current;
     if (!ta) return;
     const cursor = ta.selectionStart ?? ta.value.length;
-    // Completing inside a quoted token (@"my dir/… with the caret before the
+    // Completing inside a quoted token ("my dir/… with the caret before the
     // closing quote): replace that old quote too, since the insertion has one.
     const replaceEnd = cursor + (atQuery.quoted && ta.value[cursor] === '"' ? 1 : 0);
     const insert = buildAtInsertText(entry.path, entry.isDir, atQuery.quoted);
@@ -1284,18 +1311,29 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     replaceTextareaRange(ta, atQuery.start, replaceEnd, insert.text, insert.cursorOffset);
     // The native input event updates the controlled value. Re-derive using the
     // adjusted caret because quoted directories place it before the last quote.
-    setAtQuery(extractAtQuery(ta.value.slice(0, newPos)));
+    const before = ta.value.slice(0, atQuery.start);
+    pickedFileRef.current = entry.isDir ? undefined : { before, inserted: insert.text.trimEnd() };
+    const folder = entry.isDir ? { before, inserted: insert.text.slice(0, insert.cursorOffset) } : undefined;
+    setAtQuery(nextAtQuery(folder ? { ...atQuery, folder } : null, ta.value, newPos));
   }, [atQuery]);
-
-  useEffect(() => {
-    if (atActiveIndex >= atMatches.length) {
-      setAtActiveIndex(Math.max(0, atMatches.length - 1));
-    }
-  }, [atMatches.length, atActiveIndex]);
 
   useEffect(() => {
     atItemRefs.current.length = atMatches.length;
   }, [atMatches.length]);
+
+  useLayoutEffect(() => {
+    if (!argumentCompletionVisible || extensionUiOpen) {
+      setArgumentCompletionMaxHeight(null);
+      return;
+    }
+    const menu = argumentCompletionMenuRef.current;
+    if (!menu) return;
+    return subscribeUpwardMenuMaxHeight(menu, (height) => setArgumentCompletionMaxHeight((current) => current === height ? current : height));
+  }, [argumentCompletionVisible, extensionUiOpen]);
+
+  useEffect(() => {
+    if (argumentCompletionVisible) argumentCompletionItemRefs.current[argumentCompletionIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [argumentCompletionIndex, argumentCompletionVisible]);
 
   useEffect(() => {
     if (!atMenuOpen) return;
@@ -1313,29 +1351,122 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [inputHistory.length]);
 
   useEffect(() => {
-    if (!historyMenuOpen) return;
+    if (!historyMenuOpen || extensionUiOpen) return;
     historyItemRefs.current[historyActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [historyActiveIndex, historyMenuOpen]);
+  }, [historyActiveIndex, historyMenuOpen, extensionUiOpen]);
+
+  const invalidateArgumentCompletion = useCallback(() => {
+    argumentCompletionRequestRef.current += 1;
+    argumentCompletionAbortRef.current?.abort();
+    argumentCompletionAbortRef.current = null;
+    argumentCompletionRequestSnapshotRef.current = null;
+    argumentCompletionSnapshotRef.current = null;
+    setArgumentCompletions([]);
+    setArgumentCaretRevision((revision) => revision + 1);
+  }, []);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    // Runs after every keystroke. Set state only when there is something to
+    // clear: a new [] each time queues a normal-priority render that fast key
+    // events never let finish, and after 50 keystroke commits with it waiting
+    // React throws "Maximum update depth exceeded" from the next onChange,
+    // which loses that keystroke's character.
+    if (argumentCompletionsRef.current.length > 0) setArgumentCompletions([]);
+    argumentCompletionSnapshotRef.current = null;
+    argumentCompletionAbortRef.current?.abort();
+    argumentCompletionAbortRef.current = null;
+    argumentCompletionRequestSnapshotRef.current = null;
+    if (!onGetArgumentCompletions || !draftKey || extensionUiOpen || isComposingRef.current || !textarea) return;
+    const snapshot = argumentCompletionSnapshotKey(value, textarea.selectionStart, textarea.selectionEnd, draftKey);
+    if (argumentCompletionIsSuppressed(snapshot, argumentCompletionSuppressedRef.current) || textarea.selectionStart !== textarea.selectionEnd) return;
+    const target = getArgumentCompletionTarget(value, textarea.selectionStart);
+    if (!target || !slashCommands?.some((command) => command.name === target.commandName && command.source === "extension")) return;
+    const requestId = ++argumentCompletionRequestRef.current;
+    const controller = new AbortController();
+    argumentCompletionAbortRef.current = controller;
+    argumentCompletionRequestSnapshotRef.current = snapshot;
+    const timer = window.setTimeout(() => {
+      onGetArgumentCompletions(target.commandName, target.prefix, controller.signal).then((items) => {
+        const current = textareaRef.current;
+        const currentSnapshot = current && argumentCompletionSnapshotKey(current.value, current.selectionStart, current.selectionEnd, draftKeyRef.current);
+        const isCurrentRequest = ownsArgumentCompletionRequest(
+          requestId,
+          argumentCompletionRequestRef.current,
+          controller,
+          argumentCompletionAbortRef.current,
+        );
+        if (isCurrentRequest) {
+          argumentCompletionRequestSnapshotRef.current = null;
+          argumentCompletionAbortRef.current = null;
+        }
+        if (!isCurrentRequest || controller.signal.aborted || isComposingRef.current || currentSnapshot !== snapshot) return;
+        argumentCompletionSnapshotRef.current = snapshot;
+        setArgumentCompletions(items ?? []);
+        setArgumentCompletionIndex(0);
+      }).catch(() => {
+        const isCurrentRequest = ownsArgumentCompletionRequest(
+          requestId,
+          argumentCompletionRequestRef.current,
+          controller,
+          argumentCompletionAbortRef.current,
+        );
+        if (isCurrentRequest) {
+          argumentCompletionRequestSnapshotRef.current = null;
+          argumentCompletionAbortRef.current = null;
+        }
+        if (isCurrentRequest && !controller.signal.aborted) setArgumentCompletions([]);
+      });
+    }, 100);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      if (argumentCompletionAbortRef.current === controller) {
+        argumentCompletionAbortRef.current = null;
+        argumentCompletionRequestSnapshotRef.current = null;
+      }
+    };
+  }, [value, draftKey, slashCommands, onGetArgumentCompletions, extensionUiOpen, argumentCaretRevision]);
+
+  const applyArgumentCompletion = useCallback((item: { value: string; label: string; description?: string }) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const caret = textarea.selectionStart;
+    const snapshot = argumentCompletionSnapshotKey(textarea.value, caret, textarea.selectionEnd, draftKeyRef.current);
+    if (argumentCompletionSnapshotRef.current !== snapshot || caret !== textarea.selectionEnd) return;
+    const target = getArgumentCompletionTarget(textarea.value, caret);
+    if (!target) return;
+    replaceArgumentCompletion(textarea, target, item.value, draftKeyRef.current, (snapshot) => {
+      argumentCompletionSuppressedRef.current = snapshot;
+    });
+    setValue(textarea.value);
+    setArgumentCompletions([]);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      autoGrowTextarea(textarea);
+    });
+  }, []);
 
   const applyHistoryInput = useCallback((text: string) => {
     setValue(text);
     setHistoryMenuOpen(false);
     setHistoryActiveIndex(0);
     setAtQuery(null);
+    setHashQuery(null);
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
       if (!ta) return;
       ta.focus();
       ta.setSelectionRange(text.length, text.length);
       autoGrowTextarea(ta);
+      scrollTextareaCaretIntoView(ta);
     });
   }, []);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     const nextValue = `/${command.name} `;
     setValue(nextValue);
-    setSlashMenuOpen(false);
-    setSlashActiveIndex(0);
+    closeSlashMenu();
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
       if (!ta) return;
@@ -1343,48 +1474,28 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       ta.setSelectionRange(nextValue.length, nextValue.length);
       autoGrowTextarea(ta);
     });
-  }, []);
+  }, [closeSlashMenu]);
 
   const sendToSideChat = useCallback(() => {
-    const msg = value.trim();
-    if (!msg || attachedImages.length || !onSideChat) return;
+    const text = value.trim();
+    if (!text || attachedImages.length || !onSideChat) return;
     clearInput();
-    onSideChat(msg);
+    onSideChat(withSessionReferences(text, attachedReferencesRef.current));
   }, [value, attachedImages, onSideChat, clearInput]);
 
-  const sendQueued = useCallback((mode: "steer" | "followup") => {
-    const msg = value.trim();
-    if (!msg && !attachedImages.length) return;
-    onAudioUnlock?.();
-    const images = attachedImages.length ? attachedImages : undefined;
-    const queue = () => {
-      const streamingBehavior = mode === "steer" ? "steer" : "followUp";
-      if (msg.startsWith("/") && onPromptWithStreamingBehavior) {
-        clearInput();
-        onPromptWithStreamingBehavior(msg, streamingBehavior, images);
-        return;
-      }
-      clearInput();
-      if (mode === "steer" && onSteer) {
-        onSteer(msg, images);
-      } else if (mode === "followup" && onFollowUp) {
-        onFollowUp(msg, images);
-      }
-    };
-    if (!attachedImages.length && onBuiltinCommand && canRunBuiltinSlashCommandWhileStreaming(msg)) {
-      void runBuiltinCommand(msg);
-      return;
-    }
-    if (!attachedImages.length && onBuiltinCommand && isBareMcpCommand(msg)) {
-      // Settings › MCP opens when pi's built-in MCP extension owns /mcp; another
-      // extension's /mcp is queued as before. The composer is disabled meanwhile.
-      void runBuiltinCommand(msg).then((handled) => {
-        if (!handled) queue();
-      }, () => queue());
-      return;
-    }
-    queue();
-  }, [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand]);
+  const sendQueued = useCallback((mode: "steer" | "followup") => queueDraft(mode, {
+    value,
+    attachedImages,
+    attachedReferencesRef,
+    onAudioUnlock,
+    runBuiltinCommand,
+    clearInput,
+    handleSend,
+    onBuiltinCommand,
+    onPromptWithStreamingBehavior,
+    onSteer,
+    onFollowUp,
+  }), [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand, handleSend]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = displayedSlashCommands.length - 1;
@@ -1432,143 +1543,148 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
       const nativeEvent = e.nativeEvent;
-      const enterKey = e.key === "Enter" && !e.shiftKey;
-      const sendShortcut = isMobile || enterSendMode === "ctrlEnter"
-        ? enterKey && (e.ctrlKey || e.metaKey)
-        : enterKey;
-      // Popup menus and the IME guard take plain Enter in either send mode on a
-      // desktop keyboard. Mobile keyboards insert a line break on Enter, so they
-      // keep using the send shortcut there.
-      const acceptShortcut = isMobile ? sendShortcut : enterKey;
-      const recentlyComposed = Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
-      const isComposing =
-        isComposingRef.current ||
-        nativeEvent.isComposing ||
-        nativeEvent.keyCode === 229;
-
-      if (acceptShortcut && (isComposing || recentlyComposed)) {
-        if (recentlyComposed) e.preventDefault();
+      const textarea = textareaRef.current;
+      // The argument completion's snapshot of the draft and caret: whether the results shown
+      // are for where the caret is now, and what Esc suppresses.
+      const argumentSnapshot = () => textarea
+        && argumentCompletionSnapshotKey(textarea.value, textarea.selectionStart, textarea.selectionEnd, draftKeyRef.current);
+      const currentArgumentSnapshot = argumentSnapshot();
+      const action = composerKeyAction({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        isComposing: isComposingRef.current || nativeEvent.isComposing || nativeEvent.keyCode === 229,
+      }, {
+        now: Date.now(),
+        lastCompositionEndAt: lastCompositionEndAtRef.current,
+        isMobile,
+        enterSendMode,
+        isStreaming,
+        extensionUiOpen,
+        extensionUiWaiting,
+        canSteer: Boolean(onSteer),
+        canFollowUp: Boolean(onFollowUp),
+        canAbort: Boolean(onAbort),
+        argumentCompletionOwnsEscape: () => {
+          const target = textarea && getArgumentCompletionTarget(textarea.value, textarea.selectionStart);
+          const commandHasCompleter = target && onGetArgumentCompletions
+            && slashCommands?.some((command) => command.name === target.commandName && command.source === "extension");
+          const snapshot = currentArgumentSnapshot;
+          return argumentCompletionOwnsEscape({
+            visibleResults: Boolean(snapshot && argumentCompletionSnapshotRef.current === snapshot && argumentCompletions.length > 0),
+            pendingRequest: Boolean(commandHasCompleter && argumentCompletionRequestSnapshotRef.current === snapshot && argumentCompletionAbortRef.current),
+            snapshot,
+            suppressedSnapshot: argumentCompletionSuppressedRef.current,
+          });
+        },
+        argumentCompletions: {
+          open: true,
+          index: argumentCompletionIndex,
+          items: currentArgumentSnapshot && argumentCompletionSnapshotRef.current === currentArgumentSnapshot ? argumentCompletions : [],
+        },
+        history: { open: historyMenuOpen, index: historyActiveIndex, items: inputHistory },
+        slash: { open: slashMenuOpen && slashQuery !== null, selected: displayedSlashCommands[slashActiveIndex] },
+        at: { open: atMenuOpen && atQuery !== null, index: atActiveIndex, items: atMatches },
+        hash: { open: hashMenuOpen && hashQuery !== null, index: hashActiveIndex, items: hashMatches },
+        value,
+      });
+      if (action.type === "native") {
+        // Tab nests the Markdown list items the selection touches; anywhere
+        // else the key keeps its native focus move. Shift+Tab moves them back
+        // out one level. The menus above have already taken their keys.
+        const composingNow = isComposingRef.current || nativeEvent.isComposing || nativeEvent.keyCode === 229;
+        if (e.key === "Tab" && !composingNow && !extensionUiOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const ta = e.currentTarget;
+          const indentEdit = getMarkdownListIndentEdit(
+            ta.value,
+            ta.selectionStart,
+            ta.selectionEnd,
+            e.shiftKey ? "outdent" : "indent",
+          );
+          if (indentEdit) {
+            e.preventDefault();
+            replaceTextareaRange(ta, indentEdit.start, indentEdit.end, indentEdit.text);
+            ta.setSelectionRange(indentEdit.selectionStart, indentEdit.selectionEnd);
+            scrollTextareaCaretIntoView(ta);
+          }
+        }
         return;
       }
-
-      if (historyMenuOpen && !isComposing) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setHistoryActiveIndex((i) => Math.min(Math.max(0, inputHistory.length - 1), i + 1));
+      e.preventDefault();
+      switch (action.type) {
+        case "prevent":
           return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setHistoryActiveIndex((i) => Math.max(0, i - 1));
+        case "dismissArgumentCompletion":
+          if (currentArgumentSnapshot) argumentCompletionSuppressedRef.current = currentArgumentSnapshot;
+          invalidateArgumentCompletion();
           return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
+        case "selectArgumentCompletion":
+          setArgumentCompletionIndex(action.index);
+          return;
+        case "applyArgumentCompletion":
+          applyArgumentCompletion(argumentCompletions[action.index]);
+          return;
+        case "selectHistory":
+          setHistoryActiveIndex(action.index);
+          return;
+        case "closeHistory":
           setHistoryMenuOpen(false);
           return;
-        }
-        if ((e.key === "Tab" || acceptShortcut) && inputHistory[historyActiveIndex]) {
-          e.preventDefault();
-          applyHistoryInput(inputHistory[historyActiveIndex]);
+        case "applyHistory":
+          applyHistoryInput(inputHistory[action.index]);
           return;
-        }
-      }
-
-      if (slashMenuOpen && slashQuery !== null) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("down"));
+        case "openHistory":
+          closeSlashMenu();
+          closeAtMenu();
+          closeHashMenu();
+          setHistoryActiveIndex(inputHistory.length - 1);
+          setHistoryMenuOpen(true);
           return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("up"));
+        case "moveSlash":
+          setSlashActiveIndex(getNextSlashIndex(action.direction));
           return;
-        }
-        if (e.key === "ArrowRight") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("right"));
+        case "closeSlash":
+          closeSlashMenu();
           return;
-        }
-        if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("left"));
+        case "applySlash":
+          applySlashCommand(displayedSlashCommands[slashActiveIndex]);
           return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          setSlashMenuOpen(false);
+        case "sendSlash":
+          closeSlashMenu();
+          void handleSend();
           return;
-        }
-        const selectedCommand = displayedSlashCommands[slashActiveIndex];
-        if (e.key === "Tab" && selectedCommand) {
-          e.preventDefault();
-          applySlashCommand(selectedCommand);
+        case "selectAt":
+          setAtActiveIndex(action.index);
           return;
-        }
-        if (acceptShortcut && selectedCommand) {
-          e.preventDefault();
-          if (sendShortcut && submitsSlashCommandOnEnter(value, selectedCommand, isStreaming)) {
-            setSlashMenuOpen(false);
-            void handleSend();
-          } else {
-            applySlashCommand(selectedCommand);
-          }
+        case "closeAt":
+          closeAtMenu();
           return;
-        }
-      }
-
-      // @ file menu — skip while composing so IME candidate navigation
-      // (arrows/Enter/Tab) is never intercepted.
-      if (atMenuOpen && atQuery !== null && !isComposing) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setAtActiveIndex((i) => cycleListIndex(i, atMatches.length, 1));
+        case "applyAt":
+          applyAtCompletion(atMatches[action.index]);
           return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setAtActiveIndex((i) => cycleListIndex(i, atMatches.length, -1));
+        case "selectHash":
+          setHashActiveIndex(action.index);
           return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          setAtMenuOpen(false);
+        case "closeHash":
+          closeHashMenu();
           return;
-        }
-        if ((e.key === "Tab" || acceptShortcut) && atMatches[atActiveIndex]) {
-          e.preventDefault();
-          applyAtCompletion(atMatches[atActiveIndex]);
+        case "applyHash":
+          void applyHashCompletion(hashMatches[action.index]);
           return;
-        }
-      }
-
-      if (e.key === "ArrowUp" && !isComposing && !isStreaming && inputHistory.length > 0 && value.trim().length === 0) {
-        e.preventDefault();
-        setSlashMenuOpen(false);
-        setAtMenuOpen(false);
-        setHistoryActiveIndex(inputHistory.length - 1);
-        setHistoryMenuOpen(true);
-        return;
-      }
-
-      // Esc stops the agent when no slash/@/history menu or IME composition is active.
-      if (e.key === "Escape" && !isComposing && isStreaming && onAbort) {
-        e.preventDefault();
-        onAbort();
-        return;
-      }
-
-      if (sendShortcut) {
-        e.preventDefault();
-        if (isStreaming && (onSteer || onFollowUp)) {
-          sendQueued((e.altKey && onFollowUp) || !onSteer ? "followup" : "steer");
-        } else {
-          handleSend();
-        }
+        case "abort":
+          onAbort?.();
+          return;
+        case "queue":
+          sendQueued(action.mode);
+          return;
+        case "send":
+          void handleSend();
+          return;
       }
     },
-    [isMobile, enterSendMode, isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value]
+    [isMobile, enterSendMode, isStreaming, onSteer, onFollowUp, onAbort, extensionUiOpen, extensionUiWaiting, argumentCompletions, argumentCompletionIndex, applyArgumentCompletion, onGetArgumentCompletions, slashCommands, invalidateArgumentCompletion, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, hashMenuOpen, hashQuery, hashMatches, hashActiveIndex, applyHashCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, closeSlashMenu, closeAtMenu, closeHashMenu, setSlashActiveIndex, setAtActiveIndex, setHashActiveIndex]
   );
 
   const handleInput = useCallback(() => {
@@ -1578,73 +1694,22 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     autoGrowTextarea(ta);
   }, []);
 
-  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItems = items.filter((item) => item.type.startsWith("image/"));
-    if (!compact && imageItems.length) {
-      e.preventDefault();
-      const files = imageItems.map((item) => item.getAsFile()).filter((f): f is File => f !== null);
-      processImageFiles(files);
-      return;
-    }
-
-    const html = e.clipboardData.getData("text/html");
-    const text = e.clipboardData.getData("text/plain");
-    if (text) {
-      // A dictation tool that pastes and then restores the clipboard can write
-      // it during this event; Chrome then drops its own insertion (#1513). When
-      // no input followed the paste, insert the text the event delivered.
-      const ta = e.currentTarget;
-      const native = e.nativeEvent;
-      const start = ta.selectionStart;
-      const end = ta.selectionEnd;
-      const paste = {};
-      pendingPasteRef.current = paste;
-      setTimeout(() => {
-        if (pendingPasteRef.current !== paste) return;
-        pendingPasteRef.current = null;
-        if (!native.defaultPrevented && ta.isConnected) replaceTextareaRange(ta, start, end, text);
-      }, 0);
-    }
-    if (!html || !text) return;
-    const document = new DOMParser().parseFromString(html, "text/html");
-    const links = Array.from(document.querySelectorAll("a[href]"), (link) => {
-      const label = link.textContent ?? "";
-      const range = document.createRange();
-      range.setStart(document.body, 0);
-      range.setEndBefore(link);
-      return {
-        label,
-        href: link.getAttribute("href")?.trim() ?? "",
-        occurrence: label ? range.toString().split(label).length - 1 : 0,
-      };
-    });
-    const markdown = replaceLinksWithMarkdown(text, links);
-    if (markdown === null) return;
-
-    const ta = e.currentTarget;
-    const start = ta.selectionStart;
-    const nextValue = ta.value.slice(0, start) + markdown + ta.value.slice(ta.selectionEnd);
-    e.preventDefault();
-    valueRef.current = nextValue;
-    setValue(nextValue);
-    setHistoryMenuOpen(false);
-    updateAtQuery(nextValue, start + markdown.length);
-    requestAnimationFrame(() => {
-      ta.focus();
-      ta.setSelectionRange(start + markdown.length, start + markdown.length);
-    });
-  }, [compact, processImageFiles, updateAtQuery]);
+  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => pasteIntoComposer(e, {
+    compact,
+    processImageFiles,
+    pendingPasteRef,
+    valueRef,
+    setValue,
+    setHistoryMenuOpen,
+    updateAtQuery,
+    updateHashQuery,
+  }), [compact, processImageFiles, updateAtQuery, updateHashQuery]);
 
   useEffect(() => {
     if (slashQuery === null) {
-      setSlashMenuOpen(false);
-      setSlashActiveIndex(0);
       slashCommandsRequestedRef.current = false;
       return;
     }
-    setSlashMenuOpen(true);
-    setSlashActiveIndex(0);
     if (!slashCommandsRequestedRef.current && onLoadSlashCommands) {
       slashCommandsRequestedRef.current = true;
       Promise.resolve(onLoadSlashCommands()).catch(() => {
@@ -1657,7 +1722,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // palette opens, so toggles made in the skills panel are reflected on the
   // next open. Failures degrade silently to the unannotated palette.
   useEffect(() => {
-    if (!slashMenuOpen || !cwd) return;
+    if (!slashTokenOpen || !cwd) return;
     const requestCwd = cwd;
     let cancelled = false;
     setSkillDormancyState({ cwd: requestCwd, values: {} });
@@ -1678,25 +1743,20 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return () => {
       cancelled = true;
     };
-  }, [slashMenuOpen, cwd]);
-
-  useEffect(() => {
-    if (slashActiveIndex >= displayedSlashCommands.length) {
-      setSlashActiveIndex(Math.max(0, displayedSlashCommands.length - 1));
-    }
-  }, [displayedSlashCommands.length, slashActiveIndex]);
+  }, [slashTokenOpen, cwd]);
 
   useEffect(() => {
     slashItemRefs.current.length = displayedSlashCommands.length;
   }, [displayedSlashCommands.length]);
 
   useEffect(() => {
-    if (!slashMenuOpen) return;
+    if (!slashMenuOpen || extensionUiOpen) return;
     slashItemRefs.current[slashActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [slashActiveIndex, slashMenuOpen]);
+  }, [slashActiveIndex, slashMenuOpen, extensionUiOpen]);
 
+  // extensionUiOpen too: the menu mounts again once an extension's dialog closes.
   useLayoutEffect(() => {
-    if (!slashMenuOpen || slashQuery === null) {
+    if (!slashMenuOpen || slashQuery === null || extensionUiOpen) {
       setSlashMenuMaxHeight(null);
       return;
     }
@@ -1705,10 +1765,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
       setSlashMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
     });
-  }, [slashMenuOpen, slashQuery]);
+  }, [slashMenuOpen, slashQuery, extensionUiOpen]);
 
   useLayoutEffect(() => {
-    if (!atMenuOpen || atQuery === null) {
+    if (!atMenuOpen || atQuery === null || extensionUiOpen) {
       setAtMenuMaxHeight(null);
       return;
     }
@@ -1717,7 +1777,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
       setAtMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
     });
-  }, [atMenuOpen, atQuery]);
+  }, [atMenuOpen, atQuery, extensionUiOpen]);
 
   // Build model options: prefer modelList (has provider info), fallback to modelNames
   const modelOptions: ModelSelectorOption[] = (() => {
@@ -1735,7 +1795,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
     : 0;
   const compactResultText = compactResult
-    ? `${compactResult.reason && compactResult.reason !== "manual" ? `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)} ` : t("chat.compacted")} ${formatTokenCount(compactResult.tokensBefore)} -> ${formatTokenCount(compactResult.estimatedTokensAfter)} tokens (${t("chat.tokensSaved", { saved: formatTokenCount(compactSavedTokens) })})`
+    ? `${compactResult.reason && compactResult.reason !== "manual" ? `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)} ` : t("chat.compacted")} ${formatCompactCount(compactResult.tokensBefore)} -> ${formatCompactCount(compactResult.estimatedTokensAfter)} tokens (${t("chat.tokensSaved", { saved: formatCompactCount(compactSavedTokens) })})`
     : null;
   const resolvedThinkingLevel = thinkingLevel && thinkingLevel !== "auto" ? thinkingLevel : null;
   const thinkingDisplayLabel = (() => {
@@ -1798,7 +1858,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         border: 0,
         background: "transparent",
         padding: compact ? 0 : "0 16px 8px",
-        paddingRight: compact ? 0 : isMobile ? 16 : 52, // desktop: 16px base + 36px for ChatMinimap alignment
+        // The transcript's right side: its 16px padding, the ChatMinimap's 36px
+        // on a desktop, and its scrollbar's gutter, measured by ChatWindow (#1991).
+        paddingRight: compact ? 0 : `calc(${isMobile ? 16 : 52}px + var(--chat-scrollbar, 0px))`,
         opacity: builtinCommandPending ? 0.5 : 1,
         transition: "opacity 0.15s",
       }}
@@ -1813,7 +1875,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         onChange={handleFilePick}
       />}
       <div style={{ ...(compact ? undefined : { display: "flex", flexDirection: "column", minHeight: 0, width: "100%" }), maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
-        <MissingCwdBanner cwd={missingCwd} />
+        <MissingCwdBanner cwd={missingCwd} onFork={onForkMissingCwd} />
         <ModelErrorBanner error={modelError} />
         <ModelScopeWarningBanner warnings={modelScopeWarnings} />
         {showImageUnsupportedWarning && (() => {
@@ -1870,7 +1932,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     border: "1px solid var(--border)",
                     borderRadius: 7,
                     cursor: "pointer",
-                    transition: "background 0.12s, border-color 0.12s",
                     whiteSpace: "nowrap",
                   }}
                   onMouseEnter={(e) => {
@@ -1945,7 +2006,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               background: "rgba(239,68,68,0.07)",
               border: "1px solid rgba(239,68,68,0.3)",
               borderRadius: 6,
-              color: "#ef4444",
+              color: "var(--danger)",
               fontFamily: "var(--font-mono)",
               fontSize: 12,
               lineHeight: 1.5,
@@ -1953,6 +2014,47 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           >
             <span style={{ minWidth: 0, flex: 1, padding: onDismissCompactError ? "4px 0" : 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{compactError}</span>
             {onDismissCompactError && <DismissButton onClick={onDismissCompactError} title={t("chat.dismissCompactError")} />}
+          </div>
+        )}
+        {/* Quoted sessions: chips beside the attachments, removed with the × */}
+        {attachedReferences.length > 0 && (
+          <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+            {attachedReferences.map((reference) => (
+              <span
+                key={reference.id}
+                title={referenceTooltip(reference)}
+                style={{
+                  display: "flex", alignItems: "center", gap: 4,
+                  maxWidth: 260, padding: "3px 4px 3px 7px",
+                  border: "1px solid rgba(59,130,246,0.28)", borderRadius: 6,
+                  background: "color-mix(in srgb, var(--accent) 8%, var(--bg-panel))",
+                  color: "var(--text)", fontSize: 12,
+                }}
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: "var(--accent)" }} aria-hidden="true">
+                  <path d="M8 8h8M8 12h8M8 16h5" /><rect x="4" y="4" width="16" height="16" rx="2" />
+                </svg>
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {referenceTitle(reference)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeSessionReference(reference.id)}
+                  aria-label={t("chat.removeReference")}
+                  title={t("chat.removeReference")}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    width: 16, height: 16, flexShrink: 0, padding: 0,
+                    border: "none", borderRadius: 4, background: "none",
+                    color: "var(--text-dim)", cursor: "pointer",
+                  }}
+                >
+                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
+                  </svg>
+                </button>
+              </span>
+            ))}
           </div>
         )}
         {/* Image previews */}
@@ -1990,7 +2092,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
         {/* Main input */}
         <div style={{ position: "relative", minWidth: 0 }}>
-          {historyMenuOpen && inputHistory.length > 0 && (
+          {historyMenuOpen && !extensionUiOpen && inputHistory.length > 0 && (
             <div
               ref={historyMenuRef}
               style={{
@@ -2068,7 +2170,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       <span style={{ flexShrink: 0, fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)", paddingTop: 1 }}>
                         {index + 1}
                       </span>
-                      <span style={{ minWidth: 0, display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden", overflowWrap: "anywhere" }}>
+                      <span style={{ minWidth: 0, display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden", overflowWrap: "anywhere", unicodeBidi: "plaintext", textAlign: "start" }}>
                         {item}
                       </span>
                     </button>
@@ -2077,41 +2179,33 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             </div>
           )}
-          {slashMenuOpen && slashQuery !== null && (
+          {argumentCompletionVisible && !extensionUiOpen && (
+            <div ref={argumentCompletionMenuRef} role="listbox" aria-label={t("chat.slashCommands", { label: slashCommandCountLabel })} style={{ ...paletteShellStyle(argumentCompletionMaxHeight === null ? "min(48vh, 360px)" : `min(48vh, 360px, ${argumentCompletionMaxHeight}px)`), zIndex: 121 }}>
+              <div style={paletteHeaderStyle()}>
+                <span>{t("chat.slashCommands", { label: argumentCompletions.length === 1 ? t("chat.match") : t("chat.matches", { count: argumentCompletions.length }) })}</span>
+                <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
+              </div>
+              <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                {argumentCompletions.map((item, index) => (
+                  <button key={`${item.value}:${index}`} ref={(node) => { argumentCompletionItemRefs.current[index] = node; }} type="button" role="option" aria-selected={index === argumentCompletionIndex}
+                    onMouseDown={(event) => { event.preventDefault(); applyArgumentCompletion(item); }}
+                    onMouseEnter={() => setArgumentCompletionIndex(index)}
+                    style={paletteCardStyle(index === argumentCompletionIndex)}>
+                    <span style={{ fontSize: 13, overflowWrap: "anywhere", wordBreak: "break-word" }}>{item.label}</span>
+                    {item.description && <span style={{ color: "var(--text-dim)", fontSize: 11, lineHeight: 1.35 }}>{item.description}</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {slashMenuOpen && slashQuery !== null && !extensionUiOpen && (
             <div
               ref={slashMenuRef}
-              style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                bottom: "calc(100% + 8px)",
-                zIndex: 120,
-                background: "var(--bg)",
-                border: "1px solid var(--border)",
-                borderRadius: 8,
-                boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
-                overflow: "hidden",
-                boxSizing: "border-box",
-                display: "flex",
-                flexDirection: "column",
-                maxHeight: slashMenuMaxHeight === null
-                  ? "min(72.8vh, 598px)"
-                  : `min(72.8vh, 598px, ${slashMenuMaxHeight}px)`,
-              }}
+              style={paletteShellStyle(slashMenuMaxHeight === null
+                ? "min(72.8vh, 598px)"
+                : `min(72.8vh, 598px, ${slashMenuMaxHeight}px)`)}
             >
-              <div
-                style={{
-                  padding: "8px 10px",
-                  borderBottom: "1px solid var(--border)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  fontSize: 11,
-                  color: "var(--text-dim)",
-                  flexShrink: 0,
-                }}
-              >
+              <div style={paletteHeaderStyle()}>
                  <span>{slashCommandsLoading ? t("chat.loadingCommands") : t("chat.slashCommands", { label: slashCommandCountLabel })}</span>
                  <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
               </div>
@@ -2169,18 +2263,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                                 width: "100%",
                                 minWidth: 0,
                                 minHeight: 58,
-                                display: "flex",
-                                flexDirection: "column",
-                                gap: 4,
-                                justifyContent: "center",
-                                padding: "9px 10px",
-                                border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
-                                borderRadius: 7,
-                                background: active ? "var(--bg-selected)" : "var(--bg-panel)",
-                                color: "var(--text)",
-                                cursor: "pointer",
-                                textAlign: "left",
-                                boxShadow: active ? "0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent)" : "none",
+                                ...paletteCardStyle(active),
                               }}
                             >
                               <span style={{
@@ -2228,12 +2311,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             </div>
           )}
-          {atMenuOpen && atQuery !== null && (() => {
-            const indexLoading = fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd);
-             const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
+          {atMenuOpen && atQuery !== null && !extensionUiOpen && (() => {
+            // Provisional rows stand in while a listing loads; only a prefix
+            // that names a new directory, or nothing at all, waits.
+            const indexLoading = atPathQuery !== null
+              ? pathListing.loading && !pathListing.failed && atMatches.length === 0
+              : fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd);
+             const matchCountLabel = atMatchCountCapped
+               ? t("chat.manyMatches", { count: atMatchCount })
+               : atMatchCount === 1 ? t("chat.match") : t("chat.matches", { count: atMatchCount });
             // With a truncated index, local results are provisional — the
             // debounced server search over the full listing replaces them.
-            const truncatedHint = fileIndex?.truncated && !serverResultInUse
+            const truncatedHint = atPathQuery === null && fileIndex?.truncated && !serverResultInUse
                ? (atQuery.query ? t("chat.searchingAll") : t("chat.indexTruncated"))
               : "";
             return (
@@ -2286,7 +2375,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   ) : (
                     atMatches.map((entry, index) => {
                       const active = index === atActiveIndex;
-                      const name = entry.path.split("/").pop() ?? entry.path;
+                      const name = entry.path.slice(lastPathSeparator(entry.path) + 1) || entry.path;
                       const dirPrefix = entry.path.slice(0, entry.path.length - name.length);
                       return (
                         <button
@@ -2332,6 +2421,110 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             );
           })()}
+          {hashMenuOpen && hashQuery !== null && !extensionUiOpen && (() => {
+            const loading = hashLoading && hashSessions === null;
+            const matchCountLabel = hashMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: hashMatches.length });
+            return (
+              <div
+                ref={hashMenuRef}
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: "calc(100% + 8px)",
+                  zIndex: 120,
+                  background: "var(--bg)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 8,
+                  boxShadow: "0 -6px 20px rgba(0,0,0,0.12)",
+                  overflow: "hidden",
+                  boxSizing: "border-box",
+                  display: "flex",
+                  flexDirection: "column",
+                  maxHeight: hashMenuMaxHeight === null
+                    ? "min(48vh, 400px)"
+                    : `min(48vh, 400px, ${hashMenuMaxHeight}px)`,
+                }}
+              >
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderBottom: "1px solid var(--border)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    fontSize: 11,
+                    color: "var(--text-dim)",
+                    flexShrink: 0,
+                  }}
+                >
+                  <span>
+                    {loading
+                      ? t("chat.loadingSessions")
+                      : t("chat.sessions", { label: matchCountLabel })}
+                  </span>
+                  <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
+                </div>
+                <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 4 }}>
+                  {!loading && hashMatches.length === 0 ? (
+                    <div style={{ padding: "6px 8px", fontSize: 12, color: "var(--text-dim)" }}>
+                      {t("chat.noMatchingSessions")}
+                    </div>
+                  ) : (
+                    hashMatches.map((session, index) => {
+                      const active = index === hashActiveIndex;
+                      const title = session.name || session.firstMessage || session.id;
+                      const cwdBase = session.cwd.split(/[\\/]/).pop() || session.cwd;
+                      return (
+                        <button
+                          key={session.id}
+                          ref={(node) => {
+                            hashItemRefs.current[index] = node;
+                          }}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            void applyHashCompletion(session);
+                          }}
+                          onMouseEnter={() => setHashActiveIndex(index)}
+                          style={{
+                            width: "100%",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 2,
+                            padding: "6px 8px",
+                            border: "none",
+                            borderRadius: 6,
+                            background: active ? "var(--bg-selected)" : "none",
+                            color: "var(--text)",
+                            cursor: "pointer",
+                            textAlign: "left",
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {title}
+                          </span>
+                          <span style={{
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            fontSize: 11,
+                            color: "var(--text-dim)",
+                            fontFamily: "var(--font-mono)",
+                          }}>
+                            {cwdBase} · {formatShortRelativeTime(session.modified, locale)}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            );
+          })()}
           <div
             className={stackedComposer ? undefined : "chat-composer-row"}
             style={{
@@ -2353,27 +2546,38 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           <textarea
             ref={textareaRef}
             className="chat-input-textarea"
+            dir="auto"
             aria-label={compact ? t("chat.askInSideChat") : undefined}
             value={value}
             onChange={(e) => {
               valueRef.current = e.target.value;
+              argumentCompletionSuppressedRef.current = null;
+              invalidateArgumentCompletion();
               setValue(e.target.value);
               setHistoryMenuOpen(false);
               updateAtQuery(e.target.value, e.target.selectionStart);
+              updateHashQuery(e.target.value, e.target.selectionStart);
             }}
             onSelect={(e) => {
               const el = e.currentTarget;
+              invalidateArgumentCompletion();
               updateAtQuery(el.value, el.selectionStart);
+              updateHashQuery(el.value, el.selectionStart);
             }}
             onKeyDown={handleKeyDown}
             onCompositionStart={() => {
               isComposingRef.current = true;
+              invalidateArgumentCompletion();
             }}
             onCompositionEnd={(e) => {
               isComposingRef.current = false;
+              argumentCompletionSuppressedRef.current = null;
               lastCompositionEndAtRef.current = Date.now();
               const el = e.currentTarget;
+              setValue(el.value);
+              invalidateArgumentCompletion();
               updateAtQuery(el.value, el.selectionStart);
+              updateHashQuery(el.value, el.selectionStart);
             }}
             onInput={handleInput}
             onPaste={handlePaste}
@@ -2399,13 +2603,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               lineHeight: 1.6,
               fontFamily: "inherit",
               minHeight: compact ? 96 : 24,
-              maxHeight: 200,
-              overflow: "auto",
+              maxHeight: COMPOSER_MAX_HEIGHT,
+              overflowX: "hidden",
+              overflowY: "hidden",
             }}
           />
           <PixelCaret textareaRef={textareaRef} enabled={skin === "pixel"} value={value} />
 
-          {isStreaming ? (
+          {isStreaming && !bashMode ? (
             <div style={{ display: "flex", alignItems: "stretch", gap: 6, flexShrink: 0, alignSelf: "flex-end" }}>
               {onSideChat && (
                 <button
@@ -2463,9 +2668,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <button
                   onClick={() => sendQueued("followup")}
                   disabled={!canQueueStreamingMessage}
-                  title={`${t("chat.followUpHint")} (${isMobile ? "Ctrl/Cmd+" : ""}Alt/Option+Enter)`}
+                  title={`${t("chat.followUpHint")} (${enterSendMode === "ctrlEnter" ? "Ctrl/Cmd+" : ""}Alt/Option+Enter)`}
                   aria-label={t("chat.followUp")}
-                  aria-keyshortcuts={isMobile ? "Control+Alt+Enter Meta+Alt+Enter" : "Alt+Enter"}
+                  aria-keyshortcuts={enterSendMode === "ctrlEnter" ? "Control+Alt+Enter Meta+Alt+Enter" : "Alt+Enter"}
                   className="chat-run-action"
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
@@ -2551,7 +2756,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 color: attachedImages.length ? "var(--accent)" : "var(--text-muted)",
                 cursor: "pointer",
                 opacity: 1,
-                transition: "background 0.12s, color 0.12s",
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.background = "var(--bg-hover)";
@@ -2624,7 +2828,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   fontWeight: 500,
                   visibility: controlsMenuOpen ? "hidden" : "visible",
                   pointerEvents: controlsMenuOpen ? "none" : "auto",
-                  transition: "background 0.12s, color 0.12s",
                 }}
                 onMouseEnter={(e) => {
                   if (controlsMenuOpen) return;
@@ -2680,7 +2883,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     color: "var(--text-muted)",
                     cursor: "pointer",
                     fontSize: 12,
-                    transition: "background 0.12s, color 0.12s",
                   }}
                   onMouseEnter={(e) => {
                     e.currentTarget.style.background = "var(--bg-hover)";
@@ -2699,7 +2901,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   {(!isMobile || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{thinkingDisplayLabel}</span>}
                 </button>
                 {thinkingDropdownOpen && (
-                  <div style={{
+                  <div className="motion-open-up" style={{
                     position: "absolute", bottom: "calc(100% + 6px)",
                     ...(isMobile ? { left: 0 } : { right: 0 }),
                     zIndex: 100, background: "var(--bg)", border: "1px solid var(--border)",
@@ -2779,7 +2981,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     cursor: isStreaming ? "not-allowed" : "pointer",
                     fontSize: 12,
                     opacity: isStreaming ? 0.5 : 1,
-                    transition: "background 0.12s, color 0.12s",
                   }}
                   onMouseEnter={(e) => {
                     if (isStreaming) return;
@@ -2797,7 +2998,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   {(!isMobile || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{toolPresetLabel}</span>}
                 </button>
                 {toolDropdownOpen && (
-                  <div style={{
+                  <div className="motion-open-up" style={{
                     position: "absolute",
                     bottom: "calc(100% + 6px)",
                     right: 0,
@@ -2857,18 +3058,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     background: isCompacting ? "rgba(239,68,68,0.08)" : "none",
                     border: "none",
                     borderRadius: 9,
-                    color: isCompacting ? "#ef4444" : "var(--text-muted)",
+                    color: isCompacting ? "var(--danger)" : "var(--text-muted)",
                     cursor: "pointer",
                     fontSize: 12,
-                    transition: "background 0.12s, color 0.12s",
                   }}
                   onMouseEnter={(e) => {
                     e.currentTarget.style.background = isCompacting ? "rgba(239,68,68,0.16)" : "var(--bg-hover)";
-                    e.currentTarget.style.color = isCompacting ? "#ef4444" : "var(--text)";
+                    e.currentTarget.style.color = isCompacting ? "var(--danger)" : "var(--text)";
                   }}
                   onMouseLeave={(e) => {
                     e.currentTarget.style.background = isCompacting ? "rgba(239,68,68,0.08)" : "none";
-                    e.currentTarget.style.color = isCompacting ? "#ef4444" : "var(--text-muted)";
+                    e.currentTarget.style.color = isCompacting ? "var(--danger)" : "var(--text-muted)";
                   }}
                    title={isCompacting ? t("chat.stopCompaction") : t("chat.compactContext")}
                    aria-label={isCompacting ? t("chat.stopCompaction") : t("chat.compactContext")}
@@ -2896,11 +3096,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   background: "rgba(239,68,68,0.08)",
                   border: "1px solid rgba(239,68,68,0.3)",
                   borderRadius: 9,
-                  color: "#ef4444",
+                  color: "var(--danger)",
                   cursor: "pointer",
                   fontSize: 12, fontWeight: 600,
                   whiteSpace: "nowrap", letterSpacing: "-0.01em",
-                  transition: "background 0.12s",
                 }}
                 onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(239,68,68,0.16)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(239,68,68,0.08)"; }}
@@ -2928,7 +3127,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   color: soundEnabled ? "var(--text-muted)" : "var(--text-dim)",
                   cursor: "pointer",
                   opacity: soundEnabled ? 1 : 0.55,
-                  transition: "background 0.12s, color 0.12s, opacity 0.12s",
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = "var(--bg-hover)";
@@ -2981,7 +3179,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   borderRadius: "0 9px 9px 0",
                   color: "var(--text)",
                   cursor: "pointer",
-                  transition: "background 0.12s, color 0.12s",
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = "var(--bg-selected)";

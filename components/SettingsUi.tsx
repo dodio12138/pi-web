@@ -39,12 +39,12 @@ export function ConfigPanelShell({
       role={embedded ? undefined : "dialog"}
       aria-modal={embedded ? undefined : "true"}
       aria-label={title}
-      className={`config-panel-root ${embedded ? "is-embedded" : "is-modal"}`}
+      className={`config-panel-root ${embedded ? "is-embedded" : "is-modal motion-open-backdrop"}`}
       onClick={(event) => {
         if (!embedded && event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="config-panel-surface" style={panelStyle}>
+      <div className={embedded ? "config-panel-surface" : "config-panel-surface motion-open-dialog"} style={panelStyle}>
         {!embedded && (
           <div className="config-panel-header">
             <strong className="config-panel-title">{title}</strong>
@@ -644,6 +644,7 @@ export function ConfigAddSourcePanel({
               if (normalizeValue) onValueChange(normalizeValue(event.currentTarget.value));
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Enter" && canSubmit) onSubmit();
             }}
           />

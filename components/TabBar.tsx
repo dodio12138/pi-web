@@ -1,20 +1,25 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { getFileIcon } from "./FileIcons";
+import { useHorizontalStrip } from "@/hooks/useHorizontalStrip";
 import { useI18n } from "@/hooks/useI18n";
+import type { FileLineRange } from "@/lib/file-links";
 import type { FileViewerDisplayMode, FileViewerState } from "@/lib/file-viewer-state";
 
 export interface Tab {
   id: string;
   label: string;
   filePath: string;
-  kind?: "terminal" | "agent" | "side" | "atlas";
+  /** No kind: a file. `extension`: a long-lived extension UI (LongLivedUiTab). */
+  kind?: "terminal" | "agent" | "side" | "extension" | "atlas";
   closing?: boolean;
   sourceSessionId?: string | null;
   initialDisplayMode?: FileViewerDisplayMode;
   /** PDF page requested by the link that opened this tab (`#page=N`). */
   page?: number;
+  /** Lines requested by the link that opened this tab (`:42`, `:10-20`); dropped once its viewer reports. */
+  lines?: FileLineRange;
   viewerState?: FileViewerState;
   viewerRevision?: number;
 }
@@ -30,35 +35,11 @@ interface Props {
 export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTab }: Props) {
   const { t } = useI18n();
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  // The strip has no scrollbar (globals.css): a vertical wheel scrolls it
+  // sideways, and an opened or selected tab is brought into view.
+  const listRef = useHorizontalStrip<HTMLDivElement>('[role="tab"][aria-selected="true"]', `${tabs.length}\n${activeTabId}`);
   const draggedId = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean } | null>(null);
-
-  // The strip has no scrollbar (globals.css), so a vertical wheel scrolls it
-  // sideways. Non-passive: the page must not scroll as well.
-  useEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || list.scrollWidth <= list.clientWidth) return;
-      event.preventDefault();
-      list.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1);
-    };
-    list.addEventListener("wheel", onWheel, { passive: false });
-    return () => list.removeEventListener("wheel", onWheel);
-  }, []);
-
-  // Bring an opened or selected tab into view by moving the strip only:
-  // scrollIntoView could also scroll the panels around it.
-  useEffect(() => {
-    const list = listRef.current;
-    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (!list || !tab) return;
-    const strip = list.getBoundingClientRect();
-    const { left, right } = tab.getBoundingClientRect();
-    if (left < strip.left) list.scrollLeft -= strip.left - left;
-    else if (right > strip.right) list.scrollLeft += right - strip.right;
-  }, [activeTabId, tabs.length]);
 
   return (
     <div
@@ -155,7 +136,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
               minWidth: 80,
               flexShrink: 0,
               userSelect: "none",
-              transition: "background 0.1s, color 0.1s",
               boxShadow: dropTarget?.id === tab.id ? `inset ${dropTarget.after ? "-2px" : "2px"} 0 var(--accent)` : undefined,
             }}
           >
@@ -176,9 +156,14 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="8" r="2.5" /><circle cx="10" cy="18" r="2.5" /><path d="M8.3 7l7.4.6M7 8.3l2.2 7.4M16.4 10l-4.6 6" />
                 </svg>
+              ) : tab.kind === "extension" ? (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3h7z" />
+                </svg>
               ) : getFileIcon(tab.label, 13)}
             </span>
             <span
+              dir="auto"
               style={{
                 overflow: "hidden",
                 textOverflow: "ellipsis",
@@ -206,7 +191,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
                 cursor: "pointer",
                 padding: 0,
                 flexShrink: 0,
-                transition: "background 0.1s, color 0.1s",
               }}
                title={t(tab.kind === "terminal" ? "terminal.close" : "i18n.close")}
                aria-label={`${t(tab.kind === "terminal" ? "terminal.close" : "i18n.close")} ${tab.label}`}

@@ -27,6 +27,8 @@ export interface SessionViewSnapshot {
 	turnsBefore: number;
 	/** Summary-format branch tree (no bodies) when the server sent one. */
 	summaryTree?: unknown;
+	/** pi's entry labels, by the id of the entry each marks, when the session has any. */
+	labels?: Record<string, string>;
 	thinkingLevel: string;
 	model: { provider: string; modelId: string } | null;
 	stats?: unknown;
@@ -88,15 +90,22 @@ function evictToFit(): void {
 }
 
 export function getSessionViewSnapshot(sessionId: string): SessionViewSnapshot | null {
+	const snapshot = peekSessionViewSnapshot(sessionId);
+	if (!snapshot) return null;
+	// LRU touch.
+	cache().delete(sessionId);
+	cache().set(sessionId, snapshot);
+	return snapshot;
+}
+
+/** The cached snapshot without counting as a use (a prefetch's check). */
+export function peekSessionViewSnapshot(sessionId: string): SessionViewSnapshot | null {
 	const snapshot = cache().get(sessionId);
 	if (!snapshot) return null;
 	if (Date.now() - snapshot.savedAt > TTL_MS) {
 		cache().delete(sessionId);
 		return null;
 	}
-	// LRU touch.
-	cache().delete(sessionId);
-	cache().set(sessionId, snapshot);
 	return snapshot;
 }
 

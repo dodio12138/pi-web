@@ -196,7 +196,7 @@ html[data-skin="pixel"] .markdown-table-frame thead th {
 html[data-skin="pixel"] .markdown-table-frame td {
   border-color: color-mix(in srgb, var(--border) 60%, transparent);
 }
-html[data-skin="pixel"] .markdown-code-line .linenumber {
+html[data-skin="pixel"] .markdown-code-line .markdown-code-line-number {
   color: var(--text-dim) !important;
 }
 

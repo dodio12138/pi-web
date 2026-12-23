@@ -1,4 +1,4 @@
-import type { TranslationParams } from "./i18n/types";
+import type { Translate } from "./i18n/types";
 
 export type SplitDiffCellType = "context" | "removed" | "added" | "empty";
 
@@ -45,12 +45,16 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
   let prevHunkEnd: { old: number; new: number } | null = null;
   let removed: PendingChangeLine[] = [];
   let added: PendingChangeLine[] = [];
+  let changeMarkers: string[] = [];
+  // Files that had an @@ header: lines before any carry no numbers of their own.
+  const numbered = new Set<SplitDiffFile>();
 
   const emptyCell = (): SplitDiffCell => ({ lineNo: null, text: "", type: "empty" });
   const flushChanges = () => {
     if (!current) {
       removed = [];
       added = [];
+      changeMarkers = [];
       return;
     }
     const count = Math.max(removed.length, added.length);
@@ -63,24 +67,27 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
         : emptyCell();
       current.rows.push({ type: "line", left, right });
     }
+    for (const text of changeMarkers) current.rows.push({ type: "hunk", text });
     removed = [];
     added = [];
+    changeMarkers = [];
   };
 
-  for (const line of text.split(/\r?\n/)) {
+  // Without the line break that ends the patch, so the empty string after it is no line.
+  for (const line of text.replace(/\r?\n$/, "").split(/\r?\n/)) {
     const insideHunk = hunkOldRemaining > 0 || hunkNewRemaining > 0;
 
     // File headers only appear between hunks, never inside a hunk body.
     if (!insideHunk) {
       if (line.startsWith("--- ")) {
         flushChanges();
-        pendingOldPath = cleanPatchPath(line.slice(4));
+        pendingOldPath = cleanPatchPath(line.slice(4), "a/");
         continue;
       }
 
       if (line.startsWith("+++ ")) {
         flushChanges();
-        current = { oldPath: pendingOldPath, newPath: cleanPatchPath(line.slice(4)), rows: [] };
+        current = { oldPath: pendingOldPath, newPath: cleanPatchPath(line.slice(4), "b/"), rows: [] };
         files.push(current);
         prevHunkEnd = null;
         continue;
@@ -94,6 +101,7 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
         files.push(current);
       }
       flushChanges();
+      numbered.add(current);
       oldLineNo = Number(hunk[1]);
       newLineNo = Number(hunk[3]);
       hunkOldRemaining = hunk[2] === undefined ? 1 : Number(hunk[2]);
@@ -116,15 +124,19 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
     if (!current) continue;
 
     if (line.startsWith("\\ ")) {
-      flushChanges();
-      current.rows.push({ type: "hunk", text: line });
+      if (removed.length || added.length) changeMarkers.push(line);
+      else current.rows.push({ type: "hunk", text: line });
       continue;
     }
 
     const prefix = line[0];
     const content = line.slice(1);
 
-    if (prefix === " ") {
+    // A blank context line may come without its leading space: Git leaves it out
+    // under `diff.suppressBlankEmpty`, as does anything that trims line ends.
+    const blankContext = line === "" && hunkOldRemaining > 0 && hunkNewRemaining > 0;
+
+    if (prefix === " " || blankContext) {
       flushChanges();
       current.rows.push({
         type: "line",
@@ -146,6 +158,17 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
   }
 
   flushChanges();
+
+  // A patch written without @@ headers ("--- a/x", "+++ b/x", then -/+ lines)
+  // gives no line numbers; counting from 0 would show made-up ones.
+  for (const file of files) {
+    if (numbered.has(file)) continue;
+    for (const row of file.rows) {
+      if (row.type !== "line") continue;
+      row.left.lineNo = null;
+      row.right.lineNo = null;
+    }
+  }
 
   const parsed = files.filter((file) => file.rows.some((row) => row.type === "line"));
   return parsed.length > 0 ? parsed : null;
@@ -193,10 +216,15 @@ export function unifiedDiffLines(file: SplitDiffFile): Array<UnifiedDiffLine | S
 }
 
 /** A gap row's known count as "N unchanged lines" in the UI language. */
-export function diffGapLabel(count: number, t: (key: string, params?: TranslationParams) => string): string {
+export function diffGapLabel(count: number, t: Translate): string {
   return count === 1 ? t("diff.unchangedLine") : t("diff.unchangedLines", { count });
 }
 
-function cleanPatchPath(path: string): string {
-  return path.split("\t")[0].trim();
+// /dev/null has no file on that side: the path is left out, as apply_patch
+// previews leave out an added file's old path and a deleted file's new path.
+// gitPrefix is git's a/ (old side) or b/ (new side), not part of the path.
+function cleanPatchPath(path: string, gitPrefix: "a/" | "b/"): string | undefined {
+  const cleaned = path.split("\t")[0].trim();
+  if (cleaned === "/dev/null") return undefined;
+  return cleaned.startsWith(gitPrefix) ? cleaned.slice(gitPrefix.length) : cleaned;
 }

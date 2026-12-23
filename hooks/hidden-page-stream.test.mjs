@@ -16,7 +16,7 @@ const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: 
 const { renderHook } = await import(pathToFileURL(shimPath).href);
 const { peekPageId, useAgentSession } = await jiti.import("./useAgentSession.ts");
 const { HIDDEN_PAGE_GRACE_MS } = await jiti.import("./usePageHidden.ts");
-// useAgentSession's SESSION_LEASE_RENEW_INTERVAL_MS.
+// useSessionEventStream's SESSION_LEASE_RENEW_INTERVAL_MS.
 const SESSION_LEASE_RENEW_MS = 30_000;
 const {
   canReleaseHiddenEventStream,
@@ -415,7 +415,7 @@ test("the debug reader asks nothing and opens nothing, however often it reads", 
     const pageId = peekPageId();
     assert.match(pageId, /^[\w-]+$/);
     assert.equal(snapshot.pageId, pageId);
-    assert.equal(state.sources[0].url, `/api/agent/s1/events?holder=${encodeURIComponent(pageId)}`, "the stream is labelled with the page's id");
+    assert.equal(state.sources[0].url, `/api/agent/s1/events?holder=${encodeURIComponent(pageId)}&outputDeltas=1`, "the stream is labelled with the page's id");
     assert.ok(state.requests.includes("/api/agent/s1/lease"), "the lease request carries no page id");
     assert.ok(!state.requests.some((url) => url.startsWith("/api/agent/s1/lease?")));
     // A Fast Refresh evaluates the module again; the page, and its open stream, keep their id.

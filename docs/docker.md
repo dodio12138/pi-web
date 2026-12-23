@@ -1,6 +1,6 @@
 # Running Pi Web in Docker
 
-This project ships a production image and a Compose example. The image runs as the unprivileged `node` user, listens on port `30141` inside the container, and includes `bash` and `git` for Pi Web's terminal, shell, and Git features. The application itself does not require a Docker-specific environment variable to start; the image supplies its container bind address and port. The Compose example requires a password so the high-privilege UI is not accidentally exposed without authentication.
+This project ships a production image and a Compose example. The image runs as the unprivileged `node` user, listens on port `30141` inside the container, and includes `bash`, `git` and `openssh-client` for Pi Web's terminal, shell, and Git features. The application itself does not require a Docker-specific environment variable to start; the image supplies its container bind address and port. The Compose example requires a password so the high-privilege UI is not accidentally exposed without authentication.
 
 ## Start with Compose
 
@@ -36,6 +36,7 @@ That bind mount is read/write because Pi Web updates settings, credentials, sess
 Other useful optional mounts, depending on your setup:
 
 - `~/.agents/skills` to `/home/node/.agents/skills` (read-only if skills are only consumed; read/write if you install/manage global skills in the container).
+- `~/.ssh` to `/home/node/.ssh` when the agent should clone private repositories over SSH.
 - A host project folder to the same absolute path inside the container.
 - Additional project directories to their corresponding container paths if sessions/worktrees use them.
 
@@ -54,6 +55,29 @@ The paths that existed on the host when the sessions were created must be mounte
 
 For Podman on SELinux hosts, bind mounts may need a `:Z` label suffix. Rootless Podman/Docker bind mounts also need permissions that let UID 1000 (the image's `node` user) access the files; adjust host ownership or use your engine's user-namespace mapping as appropriate.
 
+### Cloning over SSH
+
+The image ships `ssh`, `ssh-keygen`, `ssh-keyscan` and `ssh-add`, so `git clone git@…` works once the container has a key and the server's host key. To use a key you already have, mount its directory — read-only is enough, but then add the host keys on the host first, because ssh cannot write `known_hosts` there:
+
+```yaml
+      - ${HOME}/.ssh:/home/node/.ssh:ro
+```
+
+To create one in the container instead, use the terminal; a writable `~/.ssh` is needed, so mount it read/write or generate the key in a mounted folder and point `GIT_SSH_COMMAND` at it:
+
+```sh
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N '' -C 'pi-web'
+```
+
+Add the public key to the Git host, and record its host key so the first clone does not stop at an interactive confirmation the agent cannot answer:
+
+```sh
+ssh-keyscan github.com >> ~/.ssh/known_hosts
+```
+
+SSH refuses a key that other users can read, so a bind-mounted `~/.ssh` must be owned by UID 1000 (the image's `node` user) with mode `700` on the directory and `600` on the private key. Never bake a private key into the image.
+
 ## Environment variables
 
 The Compose file explicitly sets the following:
@@ -66,21 +90,29 @@ The Compose file explicitly sets the following:
 | `PI_CODING_AGENT_DIR` | `/home/node/.pi/agent` | Explicitly points Pi and Pi Web at the persistent agent mount; normally this defaults to `$HOME/.pi/agent`. |
 | `PI_WEB_PASSWORD` | Required by the Compose interpolation | Enables browser password login. Use a strong secret. |
 | `PI_WEB_ALLOWED_HOSTS` | Optional, empty by default | Comma-separated, exact proxy/custom hostnames. Set this when a reverse proxy forwards a hostname not otherwise accepted by Pi Web. |
+| `PI_WEB_FRAME_ANCESTORS` | Optional, empty by default | Comma-separated CSP sources of other origins allowed to embed Pi Web in an iframe, for example `https://portal.example`. Unset, only Pi Web's own origin may frame it. |
 | `PI_WEB_SKIP_VERSION_CHECK` | `1` | Disables the Pi Web update check in this deployment. |
 
 There are no model API keys required to start the web server. Configure provider credentials in the Models panel or persist an existing Pi agent directory. Provider API requests still require network access unless using a local provider.
 
-Other supported/consumed variables can be supplied through the `environment:` section or `.env` as needed:
+Pass other supported variables through the service's `environment:` section. Compose uses `.env` for interpolation; adding a variable there alone does not pass it into the container. See [Docker's environment variable documentation](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/). For example, add this entry alongside the existing environment entries in `compose.yaml`:
+
+```yaml
+      PI_WEB_APP_NAME: ${PI_WEB_APP_NAME:-Pi Web}
+```
+
+Then set `PI_WEB_APP_NAME=Work Pi` in `.env` and run `docker compose up -d` to recreate the service with the updated environment. `docker compose restart` retains the container's existing environment. Apply the same explicit mapping for the optional variables below:
 
 - `PI_WEB_APP_NAME`: PWA manifest name.
 - `PI_WEB_IDLE_TIMEOUT_MS`, `PI_WEB_SHUTDOWN_DEADLINE_MS`, `PI_WEB_MCP_IDLE_MS`: session/MCP lifecycle timings.
 - `PI_CODEMODE_MAX_WORKERS`: Pi code-mode worker limit.
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`: outbound proxy configuration.
-- `PI_OFFLINE`: disable online model-catalog/plugin checks.
+- `PI_OFFLINE`: disable online model-catalog, plugin and Pi Web update checks.
 - `PI_WEB_DISABLE_MCP`: disable MCP integration.
 - `PI_WEB_PUSH_SUBJECT`: optional Web Push VAPID subject.
 - `GITHUB_TOKEN` or `GH_TOKEN`: optional GitHub API token used by skill update checks; `SKILLS_API_URL` overrides the skills service base URL.
 - `PI_WEB_PERF`, `PI_WEB_SSE_BACKLOG_LIMIT_BYTES`: performance diagnostics / SSE backpressure tuning.
+- `PI_WEB_WORKTREE_BASE_SUFFIX`: suffix of the folder Pi Web creates worktrees in; see [worktrees.md](worktrees.md).
 
 Refer to the Configuration section of the main README for option defaults and validation details. Never bake passwords or provider tokens into the image.
 

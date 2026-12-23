@@ -1,7 +1,9 @@
 import type { McpConfigFieldRef, McpConfigFileProblem, McpOverrideKey, McpServerInfo, McpVariableReference } from "./api-types";
+import type { MessageKey } from "./i18n/types";
+import { shortenPath } from "./display-path";
 
 // Display helpers for MCP server descriptions (`McpServerInfo`), shared by the
-// trust dialog and Settings › MCP. Client-safe: types only, no Node imports.
+// trust dialog and Settings › MCP. Client-safe: no Node imports.
 // What they format was masked on the server already; nothing here reveals or
 // resolves a value.
 
@@ -86,7 +88,7 @@ export function mcpServerHasHiddenCharacters(
 }
 
 /** The i18n key and params naming a value the SDK resolves: `env NAME`, `header NAME`, `oauth.clientSecret`. */
-export function mcpFieldLabel(field: McpConfigFieldRef): { key: string; params?: { name: string } } {
+export function mcpFieldLabel(field: McpConfigFieldRef): { key: MessageKey; params?: { name: string } } {
   if (field.kind === "oauth-client-secret") return { key: "mcp.field.oauthClientSecret" };
   return {
     key: field.kind === "env" ? "mcp.field.env" : "mcp.field.header",
@@ -98,12 +100,12 @@ export function mcpFieldLabel(field: McpConfigFieldRef): { key: string; params?:
  * The i18n key for the line above an entry's variable references: an HTTP
  * entry sends them to its URL, a stdio entry hands them to its process.
  */
-export function mcpVariableReferencesKey(server: Pick<McpServerInfo, "transport">): string {
+export function mcpVariableReferencesKey(server: Pick<McpServerInfo, "transport">): MessageKey {
   return server.transport === "http" ? "mcp.server.sendsVariables" : "mcp.server.passesVariables";
 }
 
 /** What a project override changes of the global server of its name (`McpServerInfo.override`), as a message key. */
-export function mcpOverrideNotice(keys: readonly McpOverrideKey[]): { key: string; params?: Record<string, string> } {
+export function mcpOverrideNotice(keys: readonly McpOverrideKey[]): { key: MessageKey; params?: Record<string, string> } {
   return keys.length > 0
     ? { key: "mcp.server.overridesGlobal", params: { keys: keys.join(", ") } }
     : { key: "mcp.server.overridesGlobalNothing" };
@@ -124,4 +126,9 @@ export function mcpFileProblemDetail(problem: McpConfigFileProblem, realPath?: s
   if (problem.reason === "unparsable" || problem.reason === "unreadable") return revealHiddenCharacters(problem.error);
   if (problem.reason === "link-outside") return realPath === undefined ? undefined : revealHiddenCharacters(realPath);
   return undefined;
+}
+
+/** A file path as Settings › MCP shows it: home shortened to `~`, hidden characters made visible. */
+export function displayMcpPath(path: string): string {
+  return revealHiddenCharacters(shortenPath(path));
 }

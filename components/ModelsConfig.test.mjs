@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createJiti } from "jiti";
 
@@ -6,23 +7,44 @@ const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
   collectModelRenames,
   deleteProviderEntry,
+  extendModelSelection,
   hasModelCostDraftValue,
   modelCostToDraft,
   modelDropIndex,
   modelSidebarLabel,
+  modifierClickSelection,
   moveModelEntry,
   parseCompleteModelCost,
+  providerRuntimeName,
   providerSidebarLabel,
   providerMatchesSearch,
+  removeModelEntries,
   renameProviderEntry,
   savedModelIds,
+  savedProviderNames,
   serializeHeaderRows,
   setCompatBool,
   setCompatFlag,
+  setProviderDisplayName,
   sortModelEntries,
+  toggleModelSelection,
   trackAddedModels,
   updateHeaderRow,
 } = await jiti.import("./models-config-helpers.ts");
+
+test("the models.json draft is measured against the file as loaded and as saved", async () => {
+  const source = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
+  assert.match(source, /setConfig\(normalized\);\s*setSavedConfig\(normalized\);/);
+  assert.match(source, /setSavedOk\(true\);\s*setSavedConfig\(draft\);/);
+  assert.match(source, /return !sameModelsConfigDraft\(config, savedConfig\);/);
+  assert.match(source, /onDirtyChange\?\.\(dirty\)/);
+});
+
+test("Save refuses sampling params pi would refuse before writing models.json (#2007)", async () => {
+  const source = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
+  assert.match(source, /checkSamplingParams\(draft\);\s*const res = await fetch\("\/api\/models-config"/);
+  assert.match(source, /e instanceof SamplingParamsError/);
+});
 
 test("disabling the developer role writes an explicit false override", () => {
   assert.deepEqual(
@@ -240,6 +262,68 @@ test("reordering preserves rename, addition and deletion tracking", () => {
   assert.deepEqual(moved.providers.stepfun.models.map((model) => model.id), ["first", "added", "second"]);
 });
 
+test("selecting a model toggles it, and Shift-click adds a range from the anchor", () => {
+  const toggled = toggleModelSelection(new Set([1]), 3);
+  assert.deepEqual([...toggled].sort(), [1, 3]);
+  assert.deepEqual([...toggleModelSelection(toggled, 1)].sort(), [3]);
+
+  assert.deepEqual([...extendModelSelection(new Set([1]), 1, 4)].sort(), [1, 2, 3, 4]);
+  assert.deepEqual([...extendModelSelection(new Set([4]), 4, 2)].sort(), [2, 3, 4]);
+  assert.deepEqual([...extendModelSelection(new Set([0, 5]), 3, 3)].sort(), [0, 3, 5]);
+  // The current selection is never mutated, so React sees a new set.
+  const selected = new Set([2]);
+  toggleModelSelection(selected, 2);
+  extendModelSelection(selected, 2, 5);
+  assert.deepEqual([...selected], [2]);
+});
+
+test("Shift- and Ctrl/Cmd-click enter selection mode from the open model", () => {
+  assert.deepEqual([...modifierClickSelection(1, 3, true)].sort(), [1, 2, 3]);
+  assert.deepEqual([...modifierClickSelection(3, 1, true)].sort(), [1, 2, 3]);
+  assert.deepEqual([...modifierClickSelection(0, 3, false)].sort(), [0, 3]);
+  assert.deepEqual([...modifierClickSelection(2, 2, false)], [2]);
+});
+
+test("deleting selected models removes their draft rows and saved slots together", () => {
+  const config = {
+    providers: {
+      relay: { baseUrl: "https://example.invalid/v1", models: [
+        { id: "first" }, { id: "second", name: "Second" }, { id: "third" }, { id: "fourth" },
+      ] },
+      other: { models: [{ id: "keep" }] },
+    },
+  };
+  const slots = savedModelIds(config);
+  // Duplicates and out-of-range slots change nothing extra.
+  const next = removeModelEntries(config, slots, "relay", [3, 1, 1, -1, 99]);
+
+  assert.deepEqual(next.providers.relay.models.map((model) => model.id), ["first", "third"]);
+  assert.equal(next.providers.relay.baseUrl, config.providers.relay.baseUrl);
+  assert.equal(next.providers.other, config.providers.other);
+  assert.deepEqual(slots.get("relay"), ["first", "third"]);
+  assert.deepEqual(slots.get("other"), ["keep"]);
+  assert.deepEqual(config.providers.relay.models.map((model) => model.id), ["first", "second", "third", "fourth"]);
+  assert.equal(removeModelEntries(next, slots, "relay", []), null);
+  assert.equal(removeModelEntries(next, slots, "missing", [0]), null);
+
+  // Removing every model leaves the provider entry, as the single Remove does.
+  const empty = removeModelEntries(next, slots, "relay", [0, 1]);
+  assert.equal(empty.providers.relay.models, undefined);
+  assert.deepEqual(slots.get("relay"), []);
+});
+
+test("a rename after a bulk delete still compares against the models left at their slots", () => {
+  const config = draft(["first", "second", "third"]);
+  const slots = savedModelIds(config);
+  const remaining = removeModelEntries(config, slots, "stepfun", [1]);
+  const renamed = { providers: { stepfun: { models: [{ id: "first" }, { id: "third-renamed" }] } } };
+
+  assert.deepEqual(collectModelRenames(renamed, slots, new Map()), [
+    { from: "stepfun/third", to: "stepfun/third-renamed" },
+  ]);
+  assert.deepEqual(remaining.providers.stepfun.models.map((model) => model.id), ["first", "third"]);
+});
+
 const tracking = (config) => ({
   savedProviders: new Set(Object.keys(config.providers)),
   renames: new Map(),
@@ -347,4 +431,47 @@ test("the Models sidebar labels a provider by its models.json name and falls bac
   assert.equal(providerSidebarLabel("openai", {}, "OpenAI"), "OpenAI");
   assert.equal(providerSidebarLabel("typesafe", {}, "TypeSafe"), "TypeSafe");
   assert.equal(providerSidebarLabel("openai", { name: "OpenAI API" }, "OpenAI"), "OpenAI API");
+});
+
+test("the provider's Display name sets or removes its models.json name and keeps the rest of the entry", () => {
+  const models = [{ id: "m1" }];
+  const entry = { baseUrl: "https://api.example.com/v1", api: "openai-completions", apiKey: "KEY", models };
+
+  const named = setProviderDisplayName(entry, "Example API");
+  assert.deepEqual(named, { name: "Example API", ...entry });
+  assert.deepEqual(Object.keys(named), ["name", "baseUrl", "api", "apiKey", "models"]);
+  assert.equal(named.models, models);
+  assert.deepEqual(entry, { baseUrl: "https://api.example.com/v1", api: "openai-completions", apiKey: "KEY", models });
+
+  // An existing name keeps its place; typed spaces stay while editing.
+  const renamed = setProviderDisplayName({ baseUrl: "u", name: "Old" }, "New ");
+  assert.deepEqual(Object.entries(renamed), [["baseUrl", "u"], ["name", "New "]]);
+
+  // Blank input removes the key, so the label falls back to the id.
+  for (const blank of ["", "   "]) {
+    const cleared = setProviderDisplayName({ name: "5-IKUN-Codex-025", baseUrl: "u", models }, blank);
+    assert.deepEqual(cleared, { baseUrl: "u", models });
+    assert.equal("name" in cleared, false);
+    assert.equal(providerSidebarLabel("3-ikun-plus", cleared), "3-ikun-plus");
+  }
+  assert.deepEqual(setProviderDisplayName({ baseUrl: "u" }, ""), { baseUrl: "u" });
+});
+
+test("a cleared provider name is not brought back by the runtime name pi read from it", () => {
+  const saved = savedProviderNames({ providers: {
+    "3-ikun-plus": { name: "5-IKUN-Codex-025", baseUrl: "u" },
+    plain: { baseUrl: "u" },
+    openai: { name: "My OpenAI", baseUrl: "u" },
+  } });
+  assert.deepEqual([...saved], [["3-ikun-plus", "5-IKUN-Codex-025"], ["openai", "My OpenAI"]]);
+  assert.deepEqual([...savedProviderNames({})], []);
+
+  // pi reports the saved name as the runtime name: clearing it falls back to the id.
+  const runtime = providerRuntimeName("5-IKUN-Codex-025", saved.get("3-ikun-plus"));
+  assert.equal(runtime, undefined);
+  assert.equal(providerSidebarLabel("3-ikun-plus", {}, runtime), "3-ikun-plus");
+  // A name of the runtime's own (a built-in's, an extension's) still applies.
+  assert.equal(providerRuntimeName("OpenAI", saved.get("openai")), "OpenAI");
+  assert.equal(providerRuntimeName("TypeSafe", saved.get("typesafe")), "TypeSafe");
+  assert.equal(providerRuntimeName(undefined, undefined), undefined);
 });

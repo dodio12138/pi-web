@@ -1,3 +1,5 @@
+import { getBrowserStorage } from "./browser-storage";
+
 export const SETTINGS_SECTION_VALUES = [
   "general",
   "models",
@@ -9,6 +11,11 @@ export const SETTINGS_SECTION_VALUES = [
 
 export type SettingsSection = (typeof SETTINGS_SECTION_VALUES)[number];
 export type SettingsDetailSection = Exclude<SettingsSection, "general">;
+
+/** Where Settings › Models opens: a provider's sign-in or API-key pane, or the Add provider picker. */
+export type ModelsSettingsTarget =
+  | { type: "oauth" | "apikey"; providerId: string }
+  | { type: "add-provider" };
 
 const STORAGE_KEY = "pi-web:settings-navigation";
 // Sections that need a project to show anything. Settings › MCP is not one: it
@@ -28,15 +35,6 @@ interface StorageLike {
 interface SettingsNavigationState {
   section?: string;
   selections?: Record<string, string>;
-}
-
-function getBrowserStorage(): StorageLike | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }
 
 function isSettingsSection(value: unknown): value is SettingsSection {

@@ -3,7 +3,7 @@
 // that changes one of them fails.
 import { outsideConnections, requests, said, script, sessionDirectory, startSession, work } from "./support/pi-host.mjs";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -119,8 +119,10 @@ test("ACTUAL M0-H02: a dropped and reopened Pi Web stream repeats frames without
 
   const starts = [before, reopened].map(({ frames }) => frames.filter((frame) => toLiveSignal(frame).kind === "replace" && frame.message.role === "assistant").length);
   assert.deepEqual(starts, [1, 1], "the same reply was announced on both streams");
-  for (const frame of [...before.frames, ...reopened.frames]) assert.ok(!["id", "eventId", "entryId", "seq"].some((key) => key in frame), "Pi gained an ID that could be used");
   const snapshot = await read(session);
+  // Pi Web names the stored entry of a user message, once. It is no source of events: nothing else is named, and a reconnect does not repeat it.
+  const named = [before, reopened].map(({ frames }) => frames.filter((frame) => ["id", "eventId", "entryId", "seq"].some((key) => key in frame)));
+  assert.deepEqual(named.map((frames) => frames.map(({ type, entryId }) => [type, entryId])), [[["user_message_entry", snapshot.entries.find((item) => item.read().message?.role === "user").id]], []], "Pi gained an ID that could be used");
   assert.deepEqual(events.map(({ hostEventId }) => hostEventId), [session.sessionId, ...ids(snapshot.entries)]);
   assert.equal(new Set(events.map(({ eventId }) => eventId)).size, events.length);
 });
@@ -271,6 +273,7 @@ test("ACTUAL M0-H06: why compaction is only observed — a failing handler falls
 test("ACTUAL M0-H07: why sessionResume is false — resuming writes to the session before any prompt", async (t) => {
   const manager = SessionManager.create(work, sessionDirectory("resume"));
   const path = join(manager.getSessionDir(), "old.jsonl");
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text([header({ cwd: work }), user("u1", null), reply("a1", "u1")]));
   const before = importSession(readFileSync(path));
   await startSession(t, { sessionManager: SessionManager.open(path) });

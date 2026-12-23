@@ -13,6 +13,7 @@ import {
 } from "./subagents";
 import { MAX_SUBAGENT_INPUT_BYTES, MAX_SUBAGENT_INPUT_FILES } from "./subagent-input";
 import { worktreeHasUncommittedFiles } from "./worktree";
+import { errorMessage } from "./errors";
 
 export const HOST_SUBAGENT_EXTENSION_NAME = "pi-web-subagents";
 const HOST_SUBAGENT_EXTENSION_PATH = `<inline:${HOST_SUBAGENT_EXTENSION_NAME}>`;
@@ -79,6 +80,9 @@ async function waitForSubagent<T>(
     polling.abort();
   }
 }
+
+/** How long `stop_subagent` waits for an aborted run to settle (a worktree cleanup included). */
+export const SUBAGENT_STOP_WAIT_MS = 60_000;
 
 const SUBAGENT_CANDIDATE_LIMIT = 10;
 
@@ -166,6 +170,8 @@ export interface SubagentExtensionRuntime {
   resume(request: ResumeSubagentRequest): Promise<SubagentExecution>;
   get(sessionId: string): Promise<SubagentRunInfo | null>;
   steer(sessionId: string, message: string): Promise<void>;
+  /** Stop's path: cancels a queued run, ends an MCP wait, or aborts the running turn. */
+  abort(sessionId: string): Promise<void>;
   notifyParent(run: SubagentRunInfo): Promise<void>;
   markResultConsumed(run: Pick<SubagentRunInfo, "sessionId" | "completedAt">): void;
 }
@@ -233,8 +239,12 @@ export function subagentFinalText(run: SubagentRunInfo): string {
   if (run.status === "aborted") return withWorktree(`Subagent ${run.sessionId} was stopped.`);
   if (run.status === "interrupted") return `Subagent ${run.sessionId} was interrupted before completion.`;
   const failure = withWorktree(`Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`);
-  const partial = run.result?.trim();
-  return partial ? `${failure}\n\nPartial output:\n\n${partial}` : failure;
+  // A failed run's text is every answer it gave before the failure, then whatever its last message
+  // got out. The answers can be a finished report, written before a turn limit, a provider error on
+  // a steer's turn or a failed compaction ended the run; only the last message can be cut off. So
+  // the label says when the text was written, not that it is partial (#1854).
+  const output = run.result?.trim();
+  return output ? `${failure}\n\nOutput before the failure:\n\n${output}` : failure;
 }
 
 /**
@@ -255,6 +265,33 @@ export function subagentNotificationText(run: SubagentRunInfo): string {
   return `${SUBAGENT_NOTIFICATION_PREFIX}This report is from a resumed run of subagent ${run.sessionId}; it supersedes any earlier report from the same subagent.\n\n${text}`;
 }
 
+const DEFAULT_SUBAGENT_TYPE = "general-purpose";
+
+function enabledProfileNames(getProfiles: SubagentProfileProvider): string[] {
+  return getProfiles().filter((profile) => profile.enabled).map((profile) => profile.name);
+}
+
+function availableTypesText(names: readonly string[]): string {
+  return names.length > 0 ? names.join(", ") : "none";
+}
+
+function defaultSubagentType(names: readonly string[]): string | undefined {
+  return names.find((name) => name.toLowerCase() === DEFAULT_SUBAGENT_TYPE);
+}
+
+/**
+ * The type a new subagent starts with. The default is read again here, not taken from the tool
+ * description: Settings can switch general-purpose on or off while the session stays open.
+ */
+function newSubagentProfile(requested: string | undefined, getProfiles: SubagentProfileProvider): string {
+  const named = requested?.trim();
+  if (named) return named;
+  const names = enabledProfileNames(getProfiles);
+  const profile = defaultSubagentType(names);
+  if (!profile) throw new Error(`subagent_type is required: ${DEFAULT_SUBAGENT_TYPE} is not enabled. Available types: ${availableTypesText(names)}.`);
+  return profile;
+}
+
 export function createSubagentExtension(
   runtime: SubagentExtensionRuntime,
   getProfiles: SubagentProfileProvider,
@@ -267,7 +304,13 @@ export function createSubagentExtension(
       if (!isEnabled()) return;
       const profiles = getProfiles().filter((profile) => profile.enabled);
       const profileNames = profiles.map((profile) => profile.name);
-      const availableTypes = profileNames.length > 0 ? profileNames.join(", ") : "none";
+      // The default is general-purpose only while that profile is enabled. Once it is switched off,
+      // an omitted type would name a profile the call cannot start, so a new subagent must name one
+      // (#1833). The schema keeps the key optional because a `resume` call omits it.
+      const defaultType = defaultSubagentType(profileNames);
+      const subagentTypeDescription = `Configured agent profile. Available types: ${availableTypesText(profileNames)}. ${
+        defaultType ? `Default: ${defaultType}.` : "Required for a new subagent."
+      }`;
       pi.registerTool(defineTool({
         name: "Agent",
         label: "Agent",
@@ -281,7 +324,7 @@ export function createSubagentExtension(
         ],
         executionMode: "parallel",
         parameters: Type.Object({
-          subagent_type: Type.Optional(Type.String({ description: `Configured agent profile. Available types: ${availableTypes}. Default: general-purpose.` })),
+          subagent_type: Type.Optional(Type.String({ description: subagentTypeDescription })),
           prompt: Type.String({ description: "The complete task for the subagent." }),
           resume: Type.Optional(Type.String({ description: "Existing session ID to continue with its current profile, model, thinking, and context. Omit new-session options." })),
           input_files: Type.Optional(Type.Array(Type.String(), {
@@ -347,7 +390,7 @@ export function createSubagentExtension(
               : await runtime.start({
               parentContext: ctx,
               parentToolCallId: toolCallId,
-              profile: params.subagent_type ?? "general-purpose",
+              profile: newSubagentProfile(params.subagent_type, getProfiles),
               task: params.prompt,
               ...(params.input_files ? { inputFiles: params.input_files } : {}),
               description: params.description,
@@ -381,7 +424,7 @@ export function createSubagentExtension(
             };
           } catch (error) {
             return {
-              content: [{ type: "text", text: withSubagentCandidates(error instanceof Error ? error.message : String(error), ctx?.sessionManager) }],
+              content: [{ type: "text", text: withSubagentCandidates(errorMessage(error), ctx?.sessionManager) }],
               details: undefined,
               isError: true,
             };
@@ -449,7 +492,66 @@ export function createSubagentExtension(
             await runtime.steer(params.agent_id, params.message);
             return { content: [{ type: "text", text: `Steering message sent to ${params.agent_id}.` }], details: undefined };
           } catch (error) {
-            return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+            return { content: [{ type: "text", text: errorMessage(error) }], details: undefined, isError: true };
+          }
+        },
+      }));
+
+      pi.registerTool(defineTool({
+        name: "stop_subagent",
+        label: "Stop agent",
+        description: "Stop a queued or running subagent this session started, when its work is no longer needed. Its session is kept and can be continued later with Agent resume.",
+        exposure: SUBAGENT_TOOL_EXPOSURE,
+        parameters: Type.Object({
+          agent_id: Type.String({ description: "Subagent session ID." }),
+        }),
+        async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+          try {
+            const found = await runtime.get(params.agent_id);
+            if (!found) throw new Error(`Subagent not found: ${params.agent_id}`);
+            // Only the session that started a run may stop it, as only its own Stop reaches it.
+            const callerId = ctx?.sessionManager?.getSessionId?.();
+            if (callerId && found.parentSessionId !== callerId) {
+              throw new Error(`Subagent ${params.agent_id} was not started by this session.`);
+            }
+            let run = found;
+            if (!TERMINAL_SUBAGENT_STATUSES.has(run.status)) {
+              try {
+                await runtime.abort(params.agent_id);
+              } catch (error) {
+                // It ended between the lookup and the abort: report how.
+                const latest = await runtime.get(params.agent_id);
+                if (!latest || !TERMINAL_SUBAGENT_STATUSES.has(latest.status)) throw error;
+              }
+              const settled = await waitForSubagent(async (pollSignal) => {
+                for (;;) {
+                  const latest = await runtime.get(params.agent_id);
+                  pollSignal.throwIfAborted();
+                  if (!latest || TERMINAL_SUBAGENT_STATUSES.has(latest.status)) return latest ?? run;
+                  await pollDelay(pollSignal);
+                }
+              }, SUBAGENT_STOP_WAIT_MS, signal);
+              if (!settled) {
+                return {
+                  content: [{ type: "text", text: `Stop requested for subagent ${params.agent_id}; it has not ended yet. Its report will arrive on its own when it does.` }],
+                  details: subagentToolDetails(run),
+                };
+              }
+              run = settled;
+            }
+            // The caller already knows how the run ended: no completion report follows.
+            if (TERMINAL_SUBAGENT_STATUSES.has(run.status)) runtime.markResultConsumed(run);
+            return {
+              content: [{ type: "text", text: subagentFinalText(run) }],
+              details: subagentToolDetails(run),
+              ...(run.status === "failed" ? { isError: true } : {}),
+            };
+          } catch (error) {
+            return {
+              content: [{ type: "text", text: withSubagentCandidates(errorMessage(error), ctx?.sessionManager) }],
+              details: undefined,
+              isError: true,
+            };
           }
         },
       }));

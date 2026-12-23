@@ -128,6 +128,8 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
   line-clamp: 4;
+  unicode-bidi: plaintext;
+  text-align: start;
 }
 
 .user:hover {
@@ -201,7 +203,7 @@
   letter-spacing: 0;
   line-height: 18px;
   overflow: hidden;
-  text-align: left;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
@@ -270,42 +272,132 @@
 }
 
 /* Lock toggle at the bottom of the rail: while locked, the preview panel
-   does not pop out on hover. */
+   does not pop out on hover. Only where it sits; its look is LockToggle's. */
 .lock {
   position: absolute;
   bottom: 6px;
   left: 50%;
   z-index: 3;
+  width: 30px;
+  height: 30px;
+  transform: translateX(-50%);
+}
+
+.list {
+  position: relative;
+}
+
+.empty {
+  padding: 24px 16px;
+  color: var(--text-dim);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* The phone panel renders the same list with finger-sized rows. */
+.list[data-touch="true"] .earlier {
+  min-height: 44px;
+  padding: 10px 16px;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.list[data-touch="true"] .turn[data-turn-active] {
+  background: color-mix(in srgb, var(--text) 4%, var(--bg));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.list[data-touch="true"] .turn[data-turn-active] .number {
+  color: var(--accent);
+}
+
+.list[data-touch="true"] .turn[data-turn-active] .toolBadge {
+  color: var(--text);
+}
+
+.list[data-touch="true"] .number {
+  height: auto;
+  min-height: 56px;
+  box-sizing: border-box;
+  justify-content: flex-start;
+  gap: 2px;
+  padding-top: 11px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.list[data-touch="true"] .user {
+  min-height: 56px;
+  max-height: none;
+  box-sizing: border-box;
+  padding: 10px 16px 10px 56px;
+  line-height: 20px;
+}
+
+.list[data-touch="true"] .userText {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.list[data-touch="true"] .assistantJump {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-dim);
-  cursor: pointer;
-  transform: translateX(-50%);
-  transition: color 100ms ease, background 100ms ease;
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: normal;
 }
 
-.lock:hover {
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
+.list[data-touch="true"] .assistant:has(.heading:first-child) .assistantJump {
+  height: 44px;
+  line-height: normal;
 }
 
-/* A locked padlock is gold. */
-.lock[aria-pressed="true"] {
-  color: #d4af37;
+.list[data-touch="true"] .heading,
+.list[data-touch="true"] .paragraph {
+  min-height: 44px;
+  box-sizing: border-box;
+  padding-top: 11px;
+  padding-bottom: 11px;
+  line-height: 22px;
 }
 
-.lock[aria-pressed="true"]:hover {
-  color: #e6c65a;
+.list[data-touch="true"] .heading {
+  padding-left: 56px;
 }
 
-.lock:focus-visible {
-  outline: 1px solid color-mix(in srgb, var(--text-muted) 65%, transparent);
-  outline-offset: 1px;
+.list[data-touch="true"] .heading[data-level="2"] {
+  padding-left: 66px;
+}
+
+.list[data-touch="true"] .heading[data-level="3"] {
+  padding-left: 76px;
+}
+
+/* pi's entry labels on the turn, under its prompt: the accent the transcript's mark and the rail's node take. */
+.label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 10px 6px 6px;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list[data-touch="true"] .label {
+  padding: 0 16px 8px 22px;
+  font-size: 12px;
+  line-height: 18px;
 }

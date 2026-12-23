@@ -1,6 +1,8 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useEffect, useRef, useState } from "react";
+import { useBackToClose } from "@/hooks/useBackToClose";
 import { useI18n } from "@/hooks/useI18n";
 import type {
   McpConfigFieldRef,
@@ -24,6 +26,7 @@ import {
   revealHiddenCharacters,
 } from "@/lib/mcp-server-display";
 import { openStackedDialog } from "@/lib/stacked-dialog";
+import { errorMessage } from "@/lib/errors";
 
 /** How long the dialog waits for the listing before it stops holding Trust back. */
 export const MCP_LISTING_TIMEOUT_MS = 10_000;
@@ -48,10 +51,6 @@ export type ProjectTrustMcpListing =
 
 const STATUS_ID = "project-trust-mcp-status";
 const NOTICE_ID = "project-trust-notice";
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function trustStatusFrom(data: ProjectTrustResponse): ProjectTrustStatus {
   const status: ProjectTrustStatus = {
@@ -88,7 +87,7 @@ export function projectTrustListingFrom(
 }
 
 /** Why the dialog no longer offers Trust: the folder's trust changed since the page read it. */
-function settledTrustNotice(status: ProjectTrustStatus | undefined): string | undefined {
+function settledTrustNotice(status: ProjectTrustStatus | undefined): MessageKey | undefined {
   if (!status) return undefined;
   if (!status.requiresTrust) return "mcp.reason.trust-not-required";
   if (status.trusted) return "trust.alreadyTrusted";
@@ -206,11 +205,12 @@ export function ProjectTrustDialogView({
   useEffect(() => openStackedDialog(document, dialogRef.current, () => {
     if (!busyRef.current) onCancelRef.current();
   }), []);
+  useBackToClose(!busy, onCancel);
 
   return (
     <div
       role="presentation"
-      className="project-trust-backdrop"
+      className="project-trust-backdrop motion-open-backdrop"
       onClick={(event) => {
         if (!busy && event.target === event.currentTarget) onCancel();
       }}
@@ -222,7 +222,7 @@ export function ProjectTrustDialogView({
         aria-labelledby="project-trust-title"
         aria-describedby="project-trust-description"
         tabIndex={-1}
-        className="project-trust-dialog"
+        className="project-trust-dialog motion-open-dialog"
       >
         <div className="project-trust-body">
           <svg
@@ -230,7 +230,7 @@ export function ProjectTrustDialogView({
             height="20"
             viewBox="0 0 24 24"
             fill="none"
-            stroke="#f59e0b"
+            stroke="var(--warning)"
             strokeWidth="2"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -293,7 +293,7 @@ function ProjectTrustError({ error }: { error: ProjectTrustFailure }) {
   const translated = error.reason !== undefined && error.reason !== "internal";
   return (
     <div role="alert" className="project-trust-error">
-      {translated ? t(`mcp.reason.${error.reason}`) : t("trust.trustFailed")}
+      {error.reason !== undefined && error.reason !== "internal" ? t(`mcp.reason.${error.reason}`) : t("trust.trustFailed")}
       {!translated && <code className="project-trust-error-detail">{revealHiddenCharacters(error.error)}</code>}
     </div>
   );

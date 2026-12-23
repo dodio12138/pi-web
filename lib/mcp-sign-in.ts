@@ -28,10 +28,13 @@ import {
 import type {
   McpOAuthChallenge,
   McpOAuthSettings,
-  McpOAuthStateStore,
+  McpOAuthServerStore,
   McpSignInOptions,
   PiSdkInternals,
 } from "./pi-sdk-internals";
+import { errorMessage } from "./errors";
+import { isRecord } from "./is-record";
+import { shortenText } from "./text-cut";
 
 // The URL rule, the sign-out counts and the guarded store live in
 // `lib/mcp-sign-out.ts`, which Tests use too; re-exported for the routes.
@@ -104,14 +107,6 @@ export const MCP_SIGN_IN_MAX_PASTE_CHARS = 16 * 1024;
 const ENDED: ReadonlySet<McpSignInPhase> = new Set<McpSignInPhase>(["done", "failed", "cancelled", "expired"]);
 const DENIAL_MAX_CHARS = 500;
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 // ---------------------------------------------------------------------------
 // What a flow needs from the SDK, replaceable in tests
 // ---------------------------------------------------------------------------
@@ -151,7 +146,7 @@ export interface McpSignInDeps {
   /** The SDK's `signInMcpServer()`. */
   signIn(options: McpSignInOptions): Promise<void>;
   /** The server's part of `mcp-auth.json`, from the SDK's credential store, by its name and URL. */
-  store(name: string, url: string): McpOAuthStateStore;
+  store(name: string, url: string): McpOAuthServerStore;
   /** Whether `error` is the SDK's McpSignInCancelledError: the prompt was answered with "". */
   isCancelled(error: unknown): boolean;
 }
@@ -368,7 +363,7 @@ function prune(flows: Map<string, Flow>): void {
  * it checks a redirect against), whose writes stop once the server was signed
  * out (`guard`, checked right before the SDK's synchronous write).
  */
-function watchedStore(store: McpOAuthStateStore, flow: Flow, guard: McpSignInWriteGuard): McpOAuthStateStore {
+function watchedStore(store: McpOAuthServerStore, flow: Flow, guard: McpSignInWriteGuard): McpOAuthServerStore {
   const note = (state: unknown) => {
     const value = isRecord(state) ? state.oauthState : undefined;
     flow.storedState = typeof value === "string" ? value : undefined;
@@ -384,6 +379,7 @@ function watchedStore(store: McpOAuthStateStore, flow: Flow, guard: McpSignInWri
       note(state);
       await store.save(state);
     },
+    withRefreshLock: (fn) => store.withRefreshLock(fn),
   };
 }
 
@@ -632,7 +628,7 @@ export function pasteMcpSignInRedirect(flowId: string, input: unknown): McpSignI
   const denied = url.searchParams.get("error");
   if (denied) {
     const description = url.searchParams.get("error_description") ?? denied;
-    return refuse(400, "redirect-denied", description.length > DENIAL_MAX_CHARS ? `${description.slice(0, DENIAL_MAX_CHARS - 1)}…` : description);
+    return refuse(400, "redirect-denied", shortenText(description, DENIAL_MAX_CHARS));
   }
   if (!url.searchParams.get("code")) return refuse(400, "redirect-no-code", "The address does not contain an authorization code");
   setPhase(flow, "finishing");

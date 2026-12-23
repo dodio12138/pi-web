@@ -2,6 +2,8 @@
 
 日期：2026-12-23。对象：提交 `56b6f5b3`，Pi Web 0.15.0，Pi SDK 1.5.0，Node 25.8.2。升级 Pi 后本表作废，需重测。
 
+2026-12-23 合并上游后在 Pi Web 0.24.1、Pi SDK 1.11.0 上重测，结论不变，见[第 12 节](#12-pi-1110-重测)。第 2 至 9 节保留 1.5.0 的原始记录，有变化的以第 12 节为准。
+
 结论：
 
 1. 历史与分支可以完整只读导入，但不能用 `SessionManager.open`，它会改写部分文件。
@@ -149,7 +151,7 @@ SDK 路径简写：`sdk/` = `node_modules/@earendil-works/pi-coding-agent/dist/c
 
 “M0 值”是 Studio adapter 在 M0 返回的值（`packages/studio-adapter-pi/src/capabilities.ts`，见 [ADR-0019](adr/0019-host-capabilities-and-observation.md)）：它只读文件，不启动会话，也不向运行中的 Pi Web 注册扩展。
 
-| 字段 | 宿主上限（1.5.0） | M0 值 | 理由 |
+| 字段 | 宿主上限（1.5.0 与 1.11.0 相同） | M0 值 | 理由 |
 |---|---|---|---|
 | `history` | `tree` | `tree` | 第 2 节 |
 | `requestObservation` | 普通对话 `exact-client-request`，整体不成立 | `none` | 看不到压缩请求；M0 不注册钩子 |
@@ -173,5 +175,20 @@ SDK 路径简写：`sdk/` = `node_modules/@earendil-works/pi-coding-agent/dist/c
 - 自动压缩、分支摘要（`navigate_tree`）、重试时的请求是否经过钩子。
 - 多个扩展同时改写时的真实结果。
 - Linux 与 Windows 上的取消表现。
-- Pi 1.11.0 上以上任何一项。
 - 真实模型和真实会话：NOT RUN，任务禁止。
+
+## 12. Pi 1.11.0 重测
+
+对象：合并上游 `c1c21b8d` 之后的代码，Pi Web 0.24.1，Pi SDK 1.11.0，会话格式仍为 v3。证据是 `packages/studio-adapter-pi/test/` 的全部测试（`pi-host.test.mjs` 使用真实 SDK 和本机假模型服务），以及一次未入库的探针。第 1 节各组现有测试随全量测试重跑。
+
+不变：第 2 节中打开会话会写文件的四种情形与恢复会话会写；第 4 至 8 节的钩子、拦截、取消和压缩结论；第 10 节的能力值。
+
+变化：
+
+| 项目 | 1.5.0 | 1.11.0 | 影响 |
+|---|---|---|---|
+| SSE 中的条目 ID | 没有 | Pi Web 新增 `user_message_entry` 帧，给出用户消息的条目 ID；只有这一种帧有，重连后不重发 | 仍不能作为事件源；adapter 收到它时重新读文件 |
+| 取消后助手消息的 `stopReason` | `error` | `aborted`（执行工具时、回复到一半时各测一次，只测了一种协议，由探针得出，没有写成断言） | 仍不据此认定进程已停止 |
+| 会话目录 | `SessionManager.create` 时创建 | 第一次写文件时才创建 | 只影响测试的准备步骤 |
+
+没有重测：第 9 节中没有测试的条目，以及第 11 节列出的未知项。

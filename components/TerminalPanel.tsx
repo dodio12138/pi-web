@@ -1,37 +1,39 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { terminalFontSize, useChatAppearance } from "@/hooks/useChatAppearance";
 import { useI18n } from "@/hooks/useI18n";
 import { setTerminalTheme, useTerminalTheme } from "@/hooks/useTerminalTheme";
 import { subscribeFontPreferences } from "@/hooks/useFontPreferences";
+import { shortenPath } from "@/lib/display-path";
 import { readFontWeight } from "@/lib/font-preferences";
 import { createTerminalWriter, terminalRequest } from "@/lib/terminal-client";
 import { pageId, trackEventSource } from "@/lib/page-debug";
-import {
-  applyTerminalModifiers,
-  NO_TERMINAL_MODIFIERS,
-  terminalExtraKeySequence,
-  type TerminalExtraKey,
-  type TerminalModifier,
-  type TerminalModifiers,
-} from "@/lib/terminal-extra-keys";
+import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey } from "@/lib/terminal-extra-keys";
 import type { TerminalEvent } from "@/lib/terminal-manager";
 import { TERMINAL_XTERM_THEMES } from "@/lib/terminal-theme";
-import { TerminalExtraKeys, useTerminalExtraKeysVisible } from "./TerminalExtraKeys";
+import { attachTouchPaste, canReadClipboard, keepPasteOutOfTextarea } from "@/lib/terminal-touch-paste";
+import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import type { TerminalTab } from "./terminal-tab-state";
 
 interface Props {
   tab: TerminalTab;
   active: boolean;
+  onNew: () => void;
   onRestart: () => void;
   onClosed: () => void;
   onCloseError: () => void;
 }
 
-export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }: Props) {
+function shouldAutofocusTerminal() {
+  // On touch devices, let a real tap focus xterm and open the software keyboard.
+  // Programmatic focus can leave iOS focused without showing its keyboard.
+  return window.matchMedia("(pointer: fine)").matches;
+}
+
+export function TerminalPanel({ tab, active, onNew, onRestart, onClosed, onCloseError }: Props) {
   const { t } = useI18n();
   const { id, cwd, restored } = tab;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -44,8 +46,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
   const [error, setError] = useState<string | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [reconnectKey, setReconnectKey] = useState(0);
-  const [modifiers, setModifiers] = useState<TerminalModifiers>(NO_TERMINAL_MODIFIERS);
-  const modifiersRef = useRef(modifiers);
+  const { modifiers, consumeModifiers, toggleModifier } = useTerminalModifiers();
   const showExtraKeys = useTerminalExtraKeysVisible();
   const theme = useTerminalTheme();
   const themeRef = useRef(theme);
@@ -55,24 +56,18 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
   fontSizeRef.current = fontSize;
   const refitRef = useRef<() => void>(() => {});
 
-  const consumeModifiers = useCallback(() => {
-    const current = modifiersRef.current;
-    if (current.ctrl || current.alt) {
-      modifiersRef.current = NO_TERMINAL_MODIFIERS;
-      setModifiers(NO_TERMINAL_MODIFIERS);
-    }
-    return current;
-  }, []);
   const sendExtraKey = (key: TerminalExtraKey) => {
     const terminal = terminalRef.current;
     if (!terminal) return;
     const sequence = terminalExtraKeySequence(key, consumeModifiers(), terminal.modes.applicationCursorKeysMode);
     terminal.input(sequence, true);
   };
-  const toggleModifier = (modifier: TerminalModifier) => {
-    const next = { ...modifiersRef.current, [modifier]: !modifiersRef.current[modifier] };
-    modifiersRef.current = next;
-    setModifiers(next);
+
+  // The extra keys' Paste key. iOS shows its own Paste button first; dismissing it rejects.
+  const pasteFromClipboard = () => {
+    void navigator.clipboard.readText().then((text) => {
+      if (text) terminalRef.current?.paste(text);
+    }, () => {});
   };
 
   useEffect(() => {
@@ -84,6 +79,14 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
     let connected = false;
     let exited = false;
     let inputFailed = false;
+    // Each connection's first output is history: what the shell printed before this page
+    // connected. xterm answers the questions in it again (cursor position, colours, device
+    // attributes) and the programs that asked have gone, so the shell would take the answers
+    // as typing. Nothing xterm emits is sent while history is being drawn. A shell this panel
+    // just started has had no page yet: it may still be waiting for the answer (fish 4.1+ asks
+    // for the device attributes at startup), so its first output is answered.
+    let awaitingHistory = false;
+    let drawingHistory = 0;
     setStatus("connecting");
     setError(null);
     setExitCode(null);
@@ -102,7 +105,11 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
       fontSize: fontSizeRef.current,
       lineHeight: 1.25,
       scrollback: 8000,
-      screenReaderMode: true,
+      // Off on purpose: xterm's screen-reader mode drops text an IME commits as
+      // `insertText` (xtermjs/xterm.js#3679), and that is how a Chinese IME types its
+      // punctuation; characters that go through a composition arrive either way.
+      // Revisit when xterm fixes it (#5835, #6354).
+      screenReaderMode: false,
       disableStdin: true,
       theme: TERMINAL_XTERM_THEMES[themeRef.current],
     });
@@ -110,6 +117,11 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(container);
+    const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
+    const detachTouchPaste = terminal.element && screen && terminal.textarea && window.matchMedia("(any-pointer: coarse)").matches
+      ? attachTouchPaste(terminal.element, screen, terminal.textarea)
+      : () => {};
+    const detachPasteGuard = terminal.textarea ? keepPasteOutOfTextarea(terminal.textarea) : () => {};
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       const key = event.key.toLowerCase();
@@ -127,7 +139,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
     });
     writerRef.current = writer;
     const onData = terminal.onData((data) => {
-      if (connected && !exited && !inputFailed) writer.write(applyTerminalModifiers(data, consumeModifiers()));
+      if (connected && !exited && !inputFailed && !drawingHistory) writer.write(applyTerminalModifiers(data, consumeModifiers()));
     });
     const fitAndResize = () => {
       if (!container.offsetWidth || !container.offsetHeight) return;
@@ -159,9 +171,16 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
       events.onmessage = (message) => {
         const event = JSON.parse(message.data) as TerminalEvent;
         if (event.type === "output") {
+          const history = awaitingHistory;
+          awaitingHistory = false;
           if (event.reset) terminal.reset();
           else if (offset !== undefined && event.offset <= offset) return;
-          terminal.write(event.data);
+          if (history && event.data) {
+            drawingHistory += 1;
+            terminal.write(event.data, () => { drawingHistory -= 1; });
+          } else {
+            terminal.write(event.data);
+          }
           offset = event.offset;
         } else {
           exited = true;
@@ -173,13 +192,15 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
         }
       };
       events.onopen = () => {
+        // Also runs when the browser reconnects the stream by itself.
+        awaitingHistory = restored || reconnectKey > 0 || offset !== undefined;
         connected = true;
         if (inputFailed) return;
         terminal.options.disableStdin = false;
         setStatus("ready");
         fitAndResize();
         writer.resize(Math.max(2, terminal.cols), Math.max(2, terminal.rows));
-        if (container.offsetWidth && container.offsetHeight) terminal.focus();
+        if (shouldAutofocusTerminal() && container.offsetWidth && container.offsetHeight) terminal.focus();
       };
       events.onerror = () => {
         if (disposed || exited) return;
@@ -231,6 +252,8 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
       window.removeEventListener("pageshow", pageShow);
       window.removeEventListener("offline", pageHide);
       window.removeEventListener("online", connect);
+      detachTouchPaste();
+      detachPasteGuard();
       terminal.dispose();
       terminalRef.current = null;
       refitRef.current = () => {};
@@ -250,7 +273,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
   }, [fontSize]);
 
   useEffect(() => {
-    if (active) terminalRef.current?.focus();
+    if (active && shouldAutofocusTerminal()) terminalRef.current?.focus();
   }, [active]);
 
   useEffect(() => {
@@ -277,10 +300,8 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
   return (
     <section className="terminal-panel" data-terminal-theme={theme} aria-label={t("terminal.title")}>
       <header className="terminal-panel-header">
-        <div className="terminal-panel-path">
-          <span className={`terminal-status-dot is-${status}`} title={t(`terminal.${status}`)} />
-          <span title={cwd}>{cwd}</span>
-        </div>
+        <span className="terminal-panel-path" title={cwd}><span>{shortenPath(cwd)}</span></span>
+        <span className={`terminal-status-dot is-${status}`} title={t(`terminal.${status}`)} />
         <div className="terminal-panel-actions">
           {status === "error" && (
             <button type="button" onClick={() => setReconnectKey((key) => key + 1)} disabled={Boolean(tab.closing)} title={t("terminal.reconnect")} aria-label={t("terminal.reconnect")}>
@@ -300,6 +321,11 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
               </svg>
             )}
           </button>
+          <button type="button" onClick={onNew} title={t("terminal.new")} aria-label={t("terminal.new")}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
           <button type="button" onClick={onRestart} disabled={Boolean(tab.closing)} title={t("terminal.restart")} aria-label={t("terminal.restart")}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M20 11a8 8 0 1 0-2.34 5.66" /><polyline points="20 4 20 11 13 11" />
@@ -312,7 +338,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
         {status === "exited" && <div className="terminal-panel-exit" role="status">{exitCode === null ? t("terminal.exited") : t("terminal.exitCode", { code: exitCode })}</div>}
       </div>
       <div className="terminal-xterm"><div ref={containerRef} className="terminal-xterm-host" /></div>
-      {showExtraKeys && <TerminalExtraKeys modifiers={modifiers} onKey={sendExtraKey} onToggleModifier={toggleModifier} />}
+      {showExtraKeys && <TerminalExtraKeys modifiers={modifiers} onKey={sendExtraKey} onToggleModifier={toggleModifier} onPaste={canReadClipboard() ? pasteFromClipboard : undefined} />}
     </section>
   );
 }

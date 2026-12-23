@@ -1,40 +1,36 @@
-import { useSyncExternalStore } from "react";
+import { useIsMobile } from "./useIsMobile";
+import { createStoredChoice } from "./useStoredChoice";
 
 export type EnterSendMode = "enter" | "ctrlEnter";
 
+/** The Send key chosen in Settings on this browser, or `unset`: then the device decides. */
+export type EnterSendChoice = EnterSendMode | "unset";
+
 export const ENTER_SEND_MODE_STORAGE_KEY = "pi-enter-send-mode";
-export const ENTER_SEND_MODE_DEFAULT: EnterSendMode = "enter";
 
-function readStoredMode(): EnterSendMode {
-  try {
-    const raw = window.localStorage.getItem(ENTER_SEND_MODE_STORAGE_KEY);
-    return raw === "ctrlEnter" ? "ctrlEnter" : "enter";
-  } catch {
-    return ENTER_SEND_MODE_DEFAULT;
-  }
-}
+const choice = createStoredChoice<EnterSendChoice>(
+  ENTER_SEND_MODE_STORAGE_KEY,
+  (raw) => (raw === "enter" || raw === "ctrlEnter" ? raw : "unset"),
+  "unset",
+);
 
-let mode: EnterSendMode | null = null;
-const listeners = new Set<() => void>();
-
-function getSnapshot(): EnterSendMode {
-  if (mode === null) mode = readStoredMode();
-  return mode;
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+/**
+ * The send shortcut in effect: the choice made on this browser, else Enter on
+ * a desktop keyboard and Ctrl/Cmd+Enter on a phone, whose Enter key is its
+ * only way to break a line (the Send button sends there).
+ */
+export function effectiveEnterSendMode(stored: EnterSendChoice, isMobile: boolean): EnterSendMode {
+  if (stored !== "unset") return stored;
+  return isMobile ? "ctrlEnter" : "enter";
 }
 
 export function setEnterSendMode(next: EnterSendMode): void {
-  mode = next;
-  try {
-    window.localStorage.setItem(ENTER_SEND_MODE_STORAGE_KEY, next);
-  } catch {}
-  listeners.forEach((listener) => listener());
+  choice.set(next);
 }
 
+/** The send shortcut in effect, which the composer uses and Settings shows as selected. */
 export function useEnterSendMode(): EnterSendMode {
-  return useSyncExternalStore(subscribe, getSnapshot, () => ENTER_SEND_MODE_DEFAULT);
+  const stored = choice.use();
+  const isMobile = useIsMobile();
+  return effectiveEnterSendMode(stored, isMobile);
 }

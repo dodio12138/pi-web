@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createJiti } from "jiti";
-import ts from "typescript";
-import vm from "node:vm";
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const React = await jiti.import("react");
@@ -113,6 +111,29 @@ test("subagents fold into their main session row, which carries their running, u
   assert.deepEqual(sessionRows[0].status, { running: true, awaiting: false, unread: true, selected: true, transient: false });
 });
 
+test("a deleted family's stored drafts go with it, only once the server deleted it", async () => {
+  const { deleteSessionFamily } = await jiti.import("../lib/sidebar-actions.ts");
+  const { clearDraft, getDraft, setDraft } = await jiti.import("@/lib/draft-store");
+  const ids = ["main", "side", "worker", "other"];
+  for (const ok of [true, false]) {
+    for (const id of ids) setDraft(id, { value: `draft of ${id}`, images: [] });
+    const deleted = [];
+    await deleteSessionFamily(
+      { root: session("main"), subagents: [session("side"), session("worker")] },
+      async () => ({ ok }),
+      (id) => deleted.push(id),
+    );
+    const cleared = ids.filter((id) => getDraft(id) === null);
+    ids.forEach(clearDraft);
+    assert.deepEqual(cleared, ok ? ["main", "side", "worker"] : []);
+    assert.deepEqual(deleted, ["main"]);
+  }
+  // The row's Delete goes through it.
+  assert.match(callbackBody("performDelete"), /await deleteSessionFamily\(family, fetch, onSessionDeleted\);/);
+  // A project's Delete all sessions clears what the server says it deleted.
+  assert.match(callbackBody("deleteFamilyIds"), /for \(const id of outcome\.deleted\) \{\s*clearDraft\(id\);/);
+});
+
 test("only Shift skips the session deletion confirmation", () => {
   assert.match(
     callbackBody("requestDelete"),
@@ -185,8 +206,8 @@ function sectionKeys(html) {
 
 /** Each key's name and state, in order. */
 function keyLabels(markup) {
-  return [...markup.matchAll(/<button type="button"( disabled="")? title="([^"]+)" aria-label="\2"( aria-pressed="(true|false)")?( aria-expanded="(true|false)" aria-controls="[^"]+")? class="[^"]+"/g)]
-    .map((match) => `${match[2]}${match[1] ? " (disabled)" : ""}${match[4] ? ` pressed=${match[4]}` : ""}${match[6] ? ` expanded=${match[6]}` : ""}`);
+  return [...markup.matchAll(/<button type="button"( disabled="")? title="([^"]+)" aria-label="\2"( aria-pressed="(true|false)")?( aria-expanded="(true|false)")?( aria-controls="[^"]+")?( aria-haspopup="menu")? class="[^"]+"/g)]
+    .map((match) => `${match[2]}${match[1] ? " (disabled)" : ""}${match[4] ? ` pressed=${match[4]}` : ""}${match[6] ? ` expanded=${match[6]}` : ""}${match[8] ? " menu" : ""}`);
 }
 
 /** A rule's declarations in app/sidebar.css (its first rule for the selector). */
@@ -224,8 +245,8 @@ test("below the sessions the section's header row holds the files' keys in the f
   assert.match(keys, /^<div class="sidebar-files-keys" role="group" aria-label="File actions">/);
   assert.deepEqual(keyLabels(keys), [
     "Open workspace terminal",
-    "Open in file manager",
-    "Upload files to project root",
+    "Upload to project root expanded=false menu",
+    "New folder",
     "Refresh file list",
     "Show ignored files pressed=false",
     "0 changed files (disabled) pressed=false",
@@ -244,23 +265,23 @@ test("below the sessions the section's header row holds the files' keys in the f
   // terminal without a handler, where the files tab leaves it out.
   assert.deepEqual(keyLabels(sectionKeys(render())), [
     "Open workspace terminal (disabled)",
-    "Open in file manager (disabled)",
-    "Upload files to project root (disabled)",
+    "Upload to project root (disabled) expanded=false menu",
+    "New folder (disabled)",
     "Refresh file list (disabled)",
     "Show ignored files (disabled) pressed=false",
     "0 changed files (disabled) pressed=false",
     "Search files (disabled) expanded=false",
   ]);
-  assert.deepEqual(keyLabels(sectionKeys(render({ selectedCwd: "/work/alpha" }))).slice(0, 3), [
+  assert.deepEqual(keyLabels(sectionKeys(render({ selectedCwd: "/work/alpha" }))).slice(0, 2), [
     "Open workspace terminal (disabled)",
-    "Open in file manager",
-    "Upload files to project root",
+    "Upload to project root expanded=false menu",
   ]);
 
   // The keys share their group's width alike, 18 to 26px each. The group
   // never shrinks under its seven keys' minimum nor grows past their
   // maximum, and its grow factor, far above the toggle's (1), gives it the
   // room the toggle's content leaves before the toggle takes any.
+  const KEY_COUNT = 7;
   const keyRule = sidebarRule(".sidebar-files-keys .sidebar-tool-button");
   assert.match(keyRule, /(?:^|\s)flex: 1 1 0;/);
   const [keyMin] = px(keyRule, "min-width");
@@ -269,7 +290,8 @@ test("below the sessions the section's header row holds the files' keys in the f
   assert.ok(keysGroup, "the keys' group: a grow factor, no shrink, its keys' minimum and maximum");
   const [, groupGrow, minCount, groupKeyMin, maxCount, groupKeyMax] = keysGroup.map(Number);
   assert.ok(groupGrow >= 1000, "the toggle gets a fraction of a pixel until the keys are at their widest");
-  assert.deepEqual([minCount, groupKeyMin, maxCount, groupKeyMax], [7, keyMin, 7, keyMax]);
+  assert.equal(keyLabels(sectionKeys(render({ selectedCwd: "/work/alpha" }))).length, KEY_COUNT, "one key per slot");
+  assert.deepEqual([minCount, groupKeyMin, maxCount, groupKeyMax], [KEY_COUNT, keyMin, KEY_COUNT, keyMax]);
   assert.match(sidebarRule(".sidebar-files-section-toggle"), /(?:^|\s)flex: 1 1 auto;/);
 
   // The fit, added up from the CSS: the sidebar's width less its line, the
@@ -288,8 +310,8 @@ test("below the sessions the section's header row holds the files' keys in the f
   const content = (label, count = 0) => 2 * toggleInset + 12 + 3 + label + (count ? 3 + count : 0);
   const fit = (width, toggleContent) => {
     const room = width - 1 - left - right - gap;
-    const key = Math.min(keyMax, Math.max(keyMin, (room - toggleContent) / 7));
-    return { key, toggle: room - 7 * key };
+    const key = Math.min(keyMax, Math.max(keyMin, (room - toggleContent) / KEY_COUNT));
+    return { key, toggle: room - KEY_COUNT * key };
   };
   // At the default 260px the toggle keeps all of its content, the keys
   // wider than at their minimum: about 21px beside "Files · 123", 24px
@@ -297,14 +319,14 @@ test("below the sessions the section's header row holds the files' keys in the f
   const filesCount = fit(SIDEBAR_DEFAULT_WIDTH, content(34, 26));
   assert.ok(filesCount.key > keyMin && filesCount.toggle >= content(34, 26), `"Files · 123" leaves ${filesCount.key}px keys`);
   assert.ok(fit(SIDEBAR_DEFAULT_WIDTH, content(24, 14)).key >= 24);
-  // From 300px they are at their widest, whatever the label and count.
+  // From 300px they are square, at their widest, whatever the label and count.
   assert.equal(fit(300, content(34, 26)).key, keyMax);
   // At the sidebar's 180px minimum they are at their narrowest and nothing
   // overflows: the toggle keeps more than its chevron (what does not fit
   // in it wraps out of view, whole).
   const narrowest = fit(SIDEBAR_MIN_WIDTH, content(34, 26));
   assert.equal(narrowest.key, keyMin);
-  assert.ok(narrowest.toggle >= toggleMin, `${toggleMin} + ${gap} + 7 × ${keyMin} fits ${SIDEBAR_MIN_WIDTH - 1 - left - right}`);
+  assert.ok(narrowest.toggle >= toggleMin, `${toggleMin} + ${gap} + ${KEY_COUNT} × ${keyMin} fits ${SIDEBAR_MIN_WIDTH - 1 - left - right}`);
 });
 
 test("a key disabled under the focus hands it to the nearest key still enabled, the next one first", () => {
@@ -434,39 +456,35 @@ test("the running poll keeps the same Set while the running ids stay the same", 
   assert.equal(sameIdsOr(empty, []), empty);
 });
 
-test("a read or a mark in another tab reaches this one: the storage handler adopts that tab's write", () => {
-  const parse = between("function parseUnreadSessionIds(", "\nfunction loadUnreadSessionIds");
-  const handler = between("const onStorage = (event: StorageEvent) => {", '\n    window.addEventListener("storage", onStorage);');
-  const code = ts.transpileModule(`${parse}\n${handler}`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText;
+test("a read or a mark in another tab reaches this one: the storage handler adopts that tab's write", async () => {
+  const { applyUnreadMarksStorageEvent } = await jiti.import("@/lib/unread-markers.ts");
   const updaters = [];
-  const onStorage = vm.runInNewContext(`${code}\nonStorage`, {
-    UNREAD_SESSIONS_STORAGE_KEY: "pi-web:unread-session-ids",
-    sameIdsOr,
-    setUnreadSessionIds: (updater) => updaters.push(updater),
-  });
+  const onStorage = (event) => applyUnreadMarksStorageEvent(event, (updater) => updaters.push(updater));
+  const marks = (entries) => new Map(entries);
 
   // Another key's write never touches the unread markers.
-  onStorage({ key: "pi-web:terminal-theme", newValue: '["a"]' });
+  onStorage({ key: "pi-web:terminal-theme", newValue: '{"a":1}' });
   assert.equal(updaters.length, 0);
 
   // The other tab read the session: the key (or all of storage) went away.
   onStorage({ key: "pi-web:unread-session-ids", newValue: null });
-  assert.deepEqual([...updaters.pop()(new Set(["a", "b"]))], []);
+  assert.deepEqual([...updaters.pop()(marks([["a", 1], ["b", 2]]))], []);
 
   // The other tab wrote a newer set; it replaces this tab's, stale markers and all.
-  onStorage({ key: "pi-web:unread-session-ids", newValue: '["a","b","b","c"]' });
-  assert.deepEqual([...updaters.pop()(new Set(["a", "d"]))].sort(), ["a", "b", "c"]);
+  onStorage({ key: "pi-web:unread-session-ids", newValue: '{"a":1,"b":2,"c":3}' });
+  assert.deepEqual([...updaters.pop()(marks([["a", 1], ["d", 4]]))], [["a", 1], ["b", 2], ["c", 3]]);
 
-  // The same set keeps the same Set: no re-render, so no echo of the write back.
-  onStorage({ key: "pi-web:unread-session-ids", newValue: '["a"]' });
-  const unchanged = new Set(["a"]);
+  // The same markers keep the same Map: no re-render, so no echo of the write back.
+  onStorage({ key: "pi-web:unread-session-ids", newValue: '{"a":1}' });
+  const unchanged = marks([["a", 1]]);
   assert.equal(updaters.pop()(unchanged), unchanged);
+  // A marker's time is part of it: a later mark of the same session is adopted.
+  onStorage({ key: "pi-web:unread-session-ids", newValue: '{"a":5}' });
+  assert.deepEqual([...updaters.pop()(unchanged)], [["a", 5]]);
 
   // A malformed write means no markers, not a crash.
   onStorage({ key: "pi-web:unread-session-ids", newValue: "{not json" });
-  assert.deepEqual([...updaters.pop()(new Set(["a"]))], []);
+  assert.deepEqual([...updaters.pop()(marks([["a", 1]]))], []);
 
   // The listener is registered for the storage event and taken off again.
   assert.match(source, /window\.addEventListener\("storage", onStorage\);/);
@@ -482,4 +500,30 @@ test("the favicon counts sessions that finished while the tab was hidden (#1484)
     source,
     /\}, \[awaitingInputSessionIds, unreadSessionIds, hiddenFinishedSessionIds\]\);/,
   );
+});
+
+test("every way of opening a session reveals its row through one effect keyed on the selected id (#1595)", () => {
+  const effect = between("const mainTreeShown = ", "\n  // Fork (the row menu's F)");
+  // The tree is on the page: its tab (or no tabs), no archive view and no search results over it.
+  assert.match(effect, /\(stacked \|\| sidebarTab === "sessions"\)\s+&& !archiveView\s+&& !\(sessionSearchOpen && sessionSearchQuery\.trim\(\) !== ""\)/);
+  // A new selection is noted once, and revealed once when the tree can show it.
+  assert.match(effect, /if \(selectedSessionId !== openRevealSessionIdRef\.current\) \{/);
+  assert.match(effect, /if \(!sessionId \|\| loading \|\| !uiStateLoaded \|\| !sidebarPrefsRestored \|\| !mainTreeShown\) return;\n    openRevealRef\.current = null;/);
+  assert.match(effect, /locateSessionRow\(\{/);
+  // The folds are back first: the restore sets this flag in the same batch.
+  assert.match(source, /if \(loadShowIgnoredFiles\(\)\) setShowIgnoredFiles\(true\);\n    setSidebarPrefsRestored\(true\);/);
+  // It scrolls only as far as needed and moves focus only where a fork allows it.
+  assert.match(effect, /block: "nearest",/);
+  assert.match(effect, /focus\?\.sessionId === sessionId \? \{ takeFocusFrom: focus\.takeFocusFrom \} : \{\}/);
+  // A fold over the row is opened as the user's own choice would be.
+  assert.match(effect, /savePinnedCollapsed\(false\);/);
+  assert.match(effect, /saveGroupChoices\(next, \[location\.projectKey\]\);/);
+
+  // The fork has no reveal of its own any more: it hands its focus rule to the effect.
+  const fork = callbackBody("openForked");
+  assert.doesNotMatch(fork, /setTreeReveal/);
+  assert.doesNotMatch(fork, /saveGroupChoices/);
+  assert.match(fork, /openRevealFocusRef\.current = \{\s+sessionId: forked\.id,/);
+  // Only the open session's effect and a moved group ask the main tree for a row.
+  assert.equal(source.match(/\bsetTreeReveal\(\{/g)?.length, 2);
 });

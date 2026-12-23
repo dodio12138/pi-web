@@ -1,6 +1,7 @@
-// Pi's live events, in the process or over Pi Web's SSE stream. They carry no
-// entry ID, are repeated after a reconnect and may leave deltas out, so nothing
-// here can become a RuntimeEvent. A frame is either something to show for now or
+// Pi's live events, in the process or over Pi Web's SSE stream. Only a user
+// message's entry ID is announced (`user_message_entry`), and not again after a
+// reconnect; other frames have none, are repeated then and may leave deltas out,
+// so nothing here can become a RuntimeEvent. A frame is either something to show for now or
 // a sign that the session file is worth reading again. Frames come parsed: a
 // browser's EventSource splits the stream, `session.subscribe()` needs no splitting.
 
@@ -16,7 +17,7 @@ export type LiveSignal =
 const DELTAS: Record<string, "text" | "thinking" | "toolCall"> = { text_delta: "text", thinking_delta: "thinking", toolcall_delta: "toolCall" };
 const REREAD = new Set([
   // `connected`: whatever was stored while nobody listened.
-  "connected", "message_end", "turn_end", "tool_execution_end", "entry_appended", "compaction_end", "agent_end", "agent_settled", "prompt_done",
+  "connected", "message_end", "user_message_entry", "turn_end", "tool_execution_end", "entry_appended", "compaction_end", "agent_end", "agent_settled", "prompt_done",
 ]);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;

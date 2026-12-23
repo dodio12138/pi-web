@@ -2,15 +2,25 @@ import {
   AGENT_EVENT_HEARTBEAT_MS,
   isEventIncludedInSnapshot,
   toClientAgentEvent,
-  type AgentEventLike,
 } from "./agent-event-wire";
+import type { AgentWireEvent, PiWebAgentEvent, ServerAgentEvent, ToolExecutionUpdateWireEvent } from "./agent-events";
 import type { DebugEventStream } from "./debug-types";
+import { errorMessage } from "./errors";
+import { ToolOutputEncoder } from "./tool-output-delta";
 
 export interface AgentEventStreamSession {
   readonly isStreaming: boolean;
-  readonly streamingMessage: unknown;
+  /** The reply being streamed, which a stream opening mid-reply starts from. */
+  readonly streamingMessage: Extract<ServerAgentEvent, { type: "message_start" }>["message"] | null | undefined;
   isAlive?(): boolean;
-  onEvent(listener: (event: AgentEventLike) => void): () => void;
+  isExtensionShutdownRequested?(): boolean;
+  /**
+   * An extension's custom footer and header as they are now, `null` lines for none. Only their
+   * changes are events, so every opening stream is told them: its page may show ones from before
+   * it lost the stream, or from the wrapper this one replaced.
+   */
+  extensionFrameEvents?(): ServerAgentEvent[];
+  onEvent(listener: (event: ServerAgentEvent) => void): () => void;
 }
 
 /**
@@ -50,13 +60,14 @@ export const TOOL_UPDATE_COALESCE_MS = 150;
  * Whether a later event repairs this one if it is dropped. A `*_delta` only
  * extends a block that its `*_end` replaces with the authoritative content, and
  * `tool_execution_update` carries the whole partial result, which the next update
- * or `tool_execution_end` supersedes. `*_start` / `*_end` are never dropped: the
+ * or `tool_execution_end` supersedes, as the next `bash_output` (a command's output
+ * tail) or the command's result supersedes one. `*_start` / `*_end` are never dropped: the
  * client's stream reducer creates and finalizes blocks from them.
  */
-function isDroppableEvent(event: AgentEventLike): boolean {
-  if (event.type === "tool_execution_update") return true;
+function isDroppableEvent(event: AgentWireEvent): boolean {
+  if (event.type === "tool_execution_update" || event.type === "bash_output") return true;
   if (event.type !== "message_update") return false;
-  const update = event.assistantMessageEvent;
+  const update: unknown = event.assistantMessageEvent;
   return typeof update === "object"
     && update !== null
     && typeof (update as { type?: unknown }).type === "string"
@@ -157,21 +168,19 @@ export function countAgentEventStreams(): number {
   return activeStreamClosers.size;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /**
  * Open the SSE transport immediately, then publish the session snapshot only
  * after the agent is ready and its event listener has been installed.
  * `meta` (the page's id, the request's reported address and browser label) only labels the
- * stream for the debug panel.
+ * stream for the debug panel. `outputDeltas`: the page puts a running tool's output together from
+ * its changes (lib/tool-output-delta.ts); without it every update carries the whole output.
  */
 export function createAgentEventStream(
   req: Request,
   sessionId: string,
   sessionPromise: Promise<AgentEventStreamSession>,
   meta?: { holder?: string | null; address?: string | null; client?: string | null },
+  { outputDeltas = false }: { outputDeltas?: boolean } = {},
 ): ReadableStream<Uint8Array> {
   let cancelStream: (closeController: boolean | "error") => void = () => {};
 
@@ -183,8 +192,9 @@ export function createAgentEventStream(
       let unsubscribe: (() => void) | null = null;
       let abortHandler: (() => void) | null = null;
       // Latest `tool_execution_update` per tool call id, waiting for the flush.
-      const pendingToolUpdates = new Map<unknown, AgentEventLike>();
+      const pendingToolUpdates = new Map<string, ToolExecutionUpdateWireEvent>();
       let toolUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+      const toolOutputs = outputDeltas ? new ToolOutputEncoder() : null;
 
       // "error": hard-terminate the response (SSE client sees a broken
       // stream and reconnects). Used on process shutdown: a plain close() is
@@ -228,18 +238,19 @@ export function createAgentEventStream(
         queuedBytes: () => Math.max(0, STREAM_HIGH_WATER_MARK_BYTES - (controller.desiredSize ?? STREAM_HIGH_WATER_MARK_BYTES)),
       };
       streamInfos.set(cleanup, info);
-      const enqueueText = (text: string, options?: { droppable?: boolean }) => {
-        if (closed) return;
+      /** Whether the text is on its way: false when it was dropped or the stream is over. */
+      const enqueueText = (text: string, options?: { droppable?: boolean }): boolean => {
+        if (closed) return false;
         const desiredSize = controller.desiredSize;
         if (desiredSize === null) {
           cleanup(false);
-          return;
+          return false;
         }
         const queuedBytes = STREAM_HIGH_WATER_MARK_BYTES - desiredSize;
         if (options?.droppable && queuedBytes > STREAM_HIGH_WATER_MARK_BYTES) {
           droppedEvents += 1;
           logBackpressure(sessionId, queuedBytes, backlogLimitBytes, droppedEvents, false);
-          return;
+          return false;
         }
         if (queuedBytes > backlogLimitBytes) {
           logBackpressure(sessionId, queuedBytes, backlogLimitBytes, droppedEvents, true);
@@ -247,25 +258,33 @@ export function createAgentEventStream(
             "error",
             new Error(`pi-web agent event stream closed: client backlog exceeded ${Math.round(backlogLimitBytes / 1024)} KB`),
           );
-          return;
+          return false;
         }
         try {
           controller.enqueue(encoder.encode(text));
           info.lastWriteAt = Date.now();
+          return true;
         } catch {
           cleanup(false);
+          return false;
         }
       };
-      const encode = (data: unknown, options?: { droppable?: boolean }) => {
-        enqueueText(`data: ${JSON.stringify(data)}\n\n`, options);
-      };
+      // Everything the stream carries goes through here, as the `AgentWireEvent` the page parses.
+      const encode = (data: AgentWireEvent, options?: { droppable?: boolean }) => (
+        enqueueText(`data: ${JSON.stringify(data)}\n\n`, options)
+      );
+      // The events this stream writes itself. The session's own are relayed through
+      // toClientAgentEvent() (`forwardEvent`).
+      const write = (event: PiWebAgentEvent, options?: { droppable?: boolean }) => encode(event, options);
       const flushToolUpdates = () => {
         toolUpdateTimer = null;
         const updates = [...pendingToolUpdates.values()];
         pendingToolUpdates.clear();
-        for (const update of updates) encode(update, { droppable: true });
+        for (const update of updates) {
+          if (encode(toolOutputs?.encode(update) ?? update, { droppable: true })) toolOutputs?.note(update);
+        }
       };
-      const sendClientEvent = (clientEvent: AgentEventLike) => {
+      const sendClientEvent = (clientEvent: AgentWireEvent) => {
         if (clientEvent.type === "tool_execution_update") {
           pendingToolUpdates.set(clientEvent.toolCallId, clientEvent);
           toolUpdateTimer ??= setTimeout(flushToolUpdates, TOOL_UPDATE_COALESCE_MS);
@@ -279,9 +298,10 @@ export function createAgentEventStream(
         } else if (clientEvent.type === "agent_end") {
           pendingToolUpdates.clear();
         }
+        toolOutputs?.settle(clientEvent);
         encode(clientEvent, { droppable: isDroppableEvent(clientEvent) });
       };
-      const forwardEvent = (event: AgentEventLike, snapshot: unknown) => {
+      const forwardEvent = (event: ServerAgentEvent, snapshot: unknown) => {
         if (isEventIncludedInSnapshot(event, snapshot)) return;
         const clientEvent = toClientAgentEvent(event);
         if (clientEvent) sendClientEvent(clientEvent);
@@ -291,14 +311,19 @@ export function createAgentEventStream(
         try {
           const session = await sessionPromise;
           if (closed) return;
-          if (session.isAlive && !session.isAlive()) {
+          if (session.isAlive && !session.isAlive() && !session.isExtensionShutdownRequested?.()) {
             cleanup(true);
             return;
           }
 
-          const bufferedEvents: AgentEventLike[] = [];
+          const bufferedEvents: ServerAgentEvent[] = [];
           let snapshotPublished = false;
-          const handleEvent = (event: AgentEventLike) => {
+          const handleEvent = (event: ServerAgentEvent) => {
+            if (event.type === "session_ended") {
+              encode(event);
+              cleanup(true);
+              return;
+            }
             if (event.type === "session_shutdown") {
               cleanup(true);
               return;
@@ -315,7 +340,7 @@ export function createAgentEventStream(
             stopListening();
             return;
           }
-          if (session.isAlive && !session.isAlive()) {
+          if (session.isAlive && !session.isAlive() && !session.isExtensionShutdownRequested?.()) {
             stopListening();
             cleanup(true);
             return;
@@ -323,17 +348,18 @@ export function createAgentEventStream(
           unsubscribe = stopListening;
 
           const snapshot = session.streamingMessage;
-          encode({
+          write({
             type: "connected",
             sessionId,
             isStreaming: session.isStreaming,
             // onEvent() has just replayed every request the session still holds,
             // so a reconnecting client can drop the ones closed while it was away.
-            pendingExtensionUiIds: bufferedEvents
-              .filter((event) => event.type === "extension_ui_request" && typeof event.id === "string")
-              .map((event) => event.id as string),
+            pendingExtensionUiIds: bufferedEvents.flatMap((event) => (
+              event.type === "extension_ui_request" && typeof event.id === "string" ? [event.id] : []
+            )),
           });
           info.connectedAt = Date.now();
+          for (const event of session.extensionFrameEvents?.() ?? []) forwardEvent(event, snapshot);
           for (const event of bufferedEvents) forwardEvent(event, snapshot);
           if (snapshot !== undefined && snapshot !== null) {
             forwardEvent({ type: "message_start", message: snapshot }, undefined);
@@ -341,7 +367,7 @@ export function createAgentEventStream(
           snapshotPublished = true;
         } catch (error) {
           if (closed) return;
-          encode({
+          write({
             type: "startup_error",
             errorMessage: `Failed to start agent: ${errorMessage(error)}`,
           });
@@ -360,7 +386,7 @@ export function createAgentEventStream(
       }
       req.signal.addEventListener("abort", abortHandler, { once: true });
 
-      heartbeat = setInterval(() => encode({ type: "heartbeat" }, { droppable: true }), AGENT_EVENT_HEARTBEAT_MS);
+      heartbeat = setInterval(() => write({ type: "heartbeat" }, { droppable: true }), AGENT_EVENT_HEARTBEAT_MS);
 
       // Force the response headers through without claiming that the agent is
       // ready. The client waits for the later `connected` data event.

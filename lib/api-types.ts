@@ -11,6 +11,12 @@ export interface SubagentSettingsResponse {
   maxConcurrent: number;
 }
 
+export interface HttpProxySettingsResponse {
+  enabled: boolean;
+  displayAddress: string | null;
+  sources: { http: string; https: string };
+}
+
 /** Code mode's one choice (ADR 0006): Automatic writes nothing, Always on adds `+codemode` to the global defaultTools. */
 export type McpCodemodePreference = "automatic" | "always";
 
@@ -41,6 +47,8 @@ export interface CodemodeModeSetting {
 export interface ToolSettingsResponse {
   isWindows: boolean;
   powerShellEnabled: boolean;
+  /** The built-in tools the global defaultTools starts sessions with; "bash" is the active shell. */
+  builtinTools: string[];
   /** "always" when the global defaultTools starts sessions with codemode active (ADR 0006). */
   codemode: McpCodemodePreference;
   /** The global `codemode.mode`. */
@@ -111,6 +119,8 @@ export interface SkillContentResponse {
 export interface SkillToggleResult {
   filePath: string;
   error?: string;
+  /** `read_only`: the file the skill loads from could not be written. */
+  code?: "read_only";
 }
 
 export interface ProjectTrustStatus {

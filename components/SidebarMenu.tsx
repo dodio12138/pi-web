@@ -2,6 +2,7 @@
 
 import { Children, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
+import { useBackToClose } from "@/hooks/useBackToClose";
 import { CheckIcon } from "./SidebarIcons";
 
 /**
@@ -610,6 +611,8 @@ export function SidebarMenu({
   }, []);
 
   const visible = open && portalTarget !== null && (sheet || anchor !== null);
+  // Android's Back closes the sheet, before the drawer under it.
+  useBackToClose(visible && sheet, () => onClose("escape"));
   const custom = hasCustomMenuBody(children);
   const anchorKey = anchor ? JSON.stringify(anchor) : "";
 
@@ -794,5 +797,50 @@ export function SidebarMenu({
       {children}
     </SidebarMenuSurface>,
     portalTarget,
+  );
+}
+
+/**
+ * A menu body that asks before deleting: a heading, what it means, and the
+ * red answer. On a phone the sheet's own Cancel is the other answer, so the
+ * body leaves its Cancel out there; on a desktop its Cancel takes the focus,
+ * so Enter never deletes.
+ */
+export function SidebarMenuQuestion({
+  heading,
+  headingTitle,
+  notes,
+  confirmLabel,
+  confirmDisabled = false,
+  cancelLabel,
+  sheet,
+  onConfirm,
+  onCancel,
+}: {
+  heading: string;
+  headingTitle?: string;
+  notes: string[];
+  confirmLabel: string;
+  confirmDisabled?: boolean;
+  cancelLabel: string;
+  sheet: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): ReactNode {
+  return (
+    <div className="sidebar-menu-question">
+      <div className="sidebar-menu-header" title={headingTitle}>{heading}</div>
+      {notes.map((note) => <p key={note} className="sidebar-menu-question-text">{note}</p>)}
+      <div className="sidebar-menu-question-buttons">
+        <button type="button" className="sidebar-menu-question-confirm" disabled={confirmDisabled} onClick={onConfirm}>
+          {confirmLabel}
+        </button>
+        {!sheet && (
+          <button type="button" className="sidebar-menu-question-cancel" data-sidebar-menu-autofocus="" onClick={onCancel}>
+            {cancelLabel}
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

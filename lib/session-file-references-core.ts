@@ -7,6 +7,7 @@ const SUBAGENT_TOOL_NAMES: ReadonlyArray<typeof SUBAGENT_CONTROL_TOOL_NAMES[numb
   "Agent",
   "get_subagent_result",
   "steer_subagent",
+  "stop_subagent",
 ];
 
 // pi's coding tools, as `CODING_TOOL_NAMES` in rpc-manager.ts lists them.
@@ -27,7 +28,12 @@ export function isValidSessionId(sessionId: string | null): sessionId is string 
   return !!sessionId && SESSION_ID_RE.test(sessionId);
 }
 
+/** A `%` that is no escape, as in "50% done": decodeURIComponent() throws on the whole text. */
+const STRAY_PERCENT_RE = /%(?![0-9A-Fa-f]{2})/;
+
 function safeDecode(value: string): string {
+  // Prose and program output are full of those, and each throw costs far more than this look.
+  if (!value.includes("%") || STRAY_PERCENT_RE.test(value)) return value;
   try {
     return decodeURIComponent(value);
   } catch {
@@ -36,7 +42,7 @@ function safeDecode(value: string): string {
 }
 
 function normalizeSlashes(value: string): string {
-  return value.replace(/\\/g, "/");
+  return value.includes("\\") ? value.replace(/\\/g, "/") : value;
 }
 
 function isPathChar(ch: string): boolean {
@@ -53,9 +59,12 @@ function hasReferenceBoundaryAfter(text: string, index: number): boolean {
 function containsExactPathReference(text: string, filePath: string): boolean {
   const target = normalizeSlashes(filePath);
   const targets = target.startsWith("/") ? [target, `file://${target}`] : [target];
-  const haystacks = new Set([normalizeSlashes(text), normalizeSlashes(safeDecode(text))]);
+  // One check reads every string of the session: text that is the same decoded is searched once,
+  // as it is, and never copied.
+  const decoded = safeDecode(text);
+  const haystacks = decoded === text ? [text] : [text, decoded];
 
-  for (const haystack of haystacks) {
+  for (const haystack of haystacks.map(normalizeSlashes)) {
     for (const t of targets) {
       let index = haystack.indexOf(t);
       while (index !== -1) {
@@ -129,7 +138,7 @@ function collectEntryStrings(entry: SessionEntry, out: string[]): void {
   collectStrings(entry, out);
 }
 
-export function isFilePathReferencedByEntries(filePath: string, entries: SessionEntry[]): boolean {
+export function isFilePathReferencedByEntries(filePath: string, entries: readonly SessionEntry[]): boolean {
   for (const entry of entries) {
     const strings: string[] = [];
     collectEntryStrings(entry, strings);
@@ -138,7 +147,7 @@ export function isFilePathReferencedByEntries(filePath: string, entries: Session
   return false;
 }
 
-export function isBashOutputPathReferencedByEntries(filePath: string, entries: SessionEntry[]): boolean {
+export function isBashOutputPathReferencedByEntries(filePath: string, entries: readonly SessionEntry[]): boolean {
   return entries.some((entry) => (
     entry.type === "message"
     && entry.message.role === "bashExecution"

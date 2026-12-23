@@ -1,20 +1,23 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { getAgentDir, type LoadExtensionsResult } from "@earendil-works/pi-coding-agent";
+import { DefaultPackageManager, getAgentDir, type LoadExtensionsResult, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { dump as stringifyYaml } from "js-yaml";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "fs";
-import { basename, dirname, join, resolve } from "path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { parseFrontmatter } from "./frontmatter";
 import { parseNpmSource } from "./npm-source";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { isExistingPathWithinRoots } from "./path-security";
+import { getProjectTrustStatus } from "./project-trust";
 import { disabledBuiltInSubagents } from "./subagent-settings";
 import { PRESET_READ_ONLY } from "./tool-presets";
 import type { SessionEntry, SubagentSessionStatus } from "./types";
+import { isThinkingLevel } from "./thinking-levels";
+import { isRecord } from "./is-record";
 
 export const SUBAGENT_META_TYPE = "pi-web:subagent";
 export const SUBAGENT_STATUS_TYPE = "pi-web:subagent-status";
 export const SUBAGENT_RESULT_TYPE = "pi-web:subagent-result";
-export const SUBAGENT_CONTROL_TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent"] as const;
+export const SUBAGENT_CONTROL_TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"] as const;
 
 export type SubagentStatus = SubagentSessionStatus;
 export type SubagentCodemode = "inherit" | "on" | "off";
@@ -138,12 +141,10 @@ export interface SubagentRunInfo {
 }
 
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-const BUILTIN_TOOLS = new Set(DEFAULT_TOOLS);
-// `powershell` is platform-added by resolveShellTools and therefore is absent from
-// profile parsing's portable allow-list, but valid historical snapshots may contain it.
-const SNAPSHOT_BUILTIN_TOOLS = new Set([...BUILTIN_TOOLS, "powershell"]);
+// A profile may name `powershell` explicitly; the defaults stay portable, and
+// resolveShellTools() picks the platform's shell for either name at spawn.
+const BUILTIN_TOOLS = new Set([...DEFAULT_TOOLS, "powershell"]);
 const SUBAGENT_CONTROL_TOOLS = new Set<string>(SUBAGENT_CONTROL_TOOL_NAMES);
-const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /**
  * Frontmatter keys the web UI owns. Everything else in a profile file belongs to
@@ -421,7 +422,7 @@ function parseProfileFile(filePath: string, scope: SubagentScope): SubagentProfi
       codemode,
       mcp: parseMcp(data?.mcp),
       ...(stringValue(data?.model) ? { model: stringValue(data?.model) } : {}),
-      ...(thinkingValue && THINKING_LEVELS.has(thinkingValue) ? { thinking: thinkingValue } : {}),
+      ...(isThinkingLevel(thinkingValue) ? { thinking: thinkingValue } : {}),
       ...(maxTurnsValue && maxTurnsValue > 0 ? { maxTurns: maxTurnsValue } : {}),
       inheritContext: booleanValue(data?.inherit_context, false),
       runInBackground: booleanValue(data?.run_in_background, false),
@@ -484,9 +485,14 @@ export function listSubagentProfileSources(cwd: string): SubagentProfile[] {
 }
 
 export function listSubagentProfiles(cwd: string): SubagentProfile[] {
+  // A project or workspace profile is the project's own system prompt and tool
+  // grant for a child, so it loads only in a trusted folder, as pi loads
+  // `.pi/SYSTEM.md`, skills and prompts.
+  const projectTrusted = getProjectTrustStatus(cwd, getAgentDir()).trusted;
   // A same-name file replaces the built-in outright, its own `enabled` included.
   const byName = new Map(builtInProfiles().map((profile) => [profile.name.toLowerCase(), profile]));
   for (const [dir, scope] of profileDirectories(cwd)) {
+    if (scope !== "global" && !projectTrusted) continue;
     for (const profile of readProfileDirectory(dir, scope, cwd)) byName.set(profile.name.toLowerCase(), profile);
   }
   return [...byName.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
@@ -534,7 +540,7 @@ export function saveSubagentProfile(
   const name = assertProfileName(profile.name);
   const tools = [...new Set(profile.tools.filter((tool) => BUILTIN_TOOLS.has(tool)))];
   const extensionTools = [...new Set(profile.extensionTools ?? [])];
-  if (profile.thinking && !THINKING_LEVELS.has(profile.thinking)) {
+  if (profile.thinking && !isThinkingLevel(profile.thinking)) {
     throw new Error(`Invalid thinking level: ${profile.thinking}`);
   }
   if (profile.maxTurns !== undefined && (!Number.isFinite(profile.maxTurns) || profile.maxTurns < 0)) {
@@ -638,10 +644,6 @@ export function deleteProjectSubagentProfile(cwd: string, name: string): void {
   deleteSubagentProfile(cwd, "project", name);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 type ValidSubagentMetadataData = Record<string, unknown> & {
   version: 1;
   parentSessionId: string;
@@ -654,6 +656,11 @@ function subagentMetadataData(entries: readonly SessionEntry[]): ValidSubagentMe
   const data = metaEntry.data;
   if (data.version !== 1 || typeof data.parentSessionId !== "string" || typeof data.parentSessionPath !== "string") return null;
   return data as ValidSubagentMetadataData;
+}
+
+/** The session that spawned this child, from its metadata entry. */
+export function readSubagentParentSessionId(entries: readonly SessionEntry[]): string | null {
+  return subagentMetadataData(entries)?.parentSessionId ?? null;
 }
 
 export function hasSubagentResourceSnapshot(entries: readonly SessionEntry[]): boolean {
@@ -691,7 +698,7 @@ export function readSubagentSessionResources(
       typeof item === "string"
       && item.length > 0
       && !SUBAGENT_CONTROL_TOOLS.has(item)
-      && ((item === "codemode" && codemode) || SNAPSHOT_BUILTIN_TOOLS.has(item) || loadExtensions)
+      && ((item === "codemode" && codemode) || BUILTIN_TOOLS.has(item) || loadExtensions)
     )
   ) {
     return {
@@ -914,31 +921,79 @@ export function selectSubagentExtensionTools(
   return [...new Set(selected)];
 }
 
+/** An installed package's root and the source its settings entry names. */
+export interface SubagentPackageRoot {
+  source: string;
+  root: string;
+}
+
+/**
+ * The packages the child's settings configure, with their installed roots, read through pi's
+ * own package manager (`listConfiguredPackages()`: settings and the filesystem, never an
+ * install). Called inside the override, after the SDK has applied project trust, reloaded the
+ * settings and installed missing packages for that pass, so it sees what the loader resolved.
+ */
+export function configuredPackageRoots(cwd: string, agentDir: string, settingsManager: SettingsManager): () => SubagentPackageRoot[] {
+  return () => new DefaultPackageManager({ cwd, agentDir, settingsManager }).listConfiguredPackages()
+    .flatMap(({ source, installedPath }) => (installedPath ? [{ source, root: resolve(installedPath) }] : []));
+}
+
+function isWithin(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/**
+ * The extension as pi will describe it: pi assigns package `sourceInfo` only after the
+ * `extensionsOverride` returns, so a package's files still read as top-level here and
+ * `extensions: some-package` matched nothing. A file under a configured package's installed
+ * root takes that package's source, as pi's own path metadata gives it (the deepest root wins).
+ */
+function withPackageSource(extension: SubagentExtensionLike, roots: readonly SubagentPackageRoot[]): SubagentExtensionLike {
+  if (extension.sourceInfo?.origin === "package" || !isAbsolute(extension.path)) return extension;
+  const path = resolve(extension.path);
+  let owner: SubagentPackageRoot | undefined;
+  for (const root of roots) {
+    if (isWithin(root.root, path) && (!owner || root.root.length > owner.root.length)) owner = root;
+  }
+  return owner ? { ...extension, sourceInfo: { source: owner.source, origin: "package" } } : extension;
+}
+
 /**
  * Keep only the extensions an `extensions:` list names, after the SDK has loaded them, as
  * pi-subagents does. A dropped extension binds no handlers, tools, commands or providers,
  * but its factory has already run once: this scopes the child, it is not a sandbox. Names
  * resolve like `ext:` selectors (directory, file or package name, case-insensitive), so a
- * name two sources claim keeps neither. pi-web's own inline extensions always stay, as do the
- * built-ins a child with `mcp: on` names (`SUBAGENT_MCP_EXTENSION_PATHS`). The SDK
- * calls the override on every reload, so the scope holds without further wiring.
+ * name two sources claim keeps neither; package names come from `packageRoots`. pi-web's own
+ * inline extensions always stay, as do the built-ins a child with `mcp: on` names
+ * (`SUBAGENT_MCP_EXTENSION_PATHS`). The SDK calls the override on every reload, so the scope
+ * holds without further wiring.
  */
-export function scopeSubagentExtensions(names: readonly string[]) {
+export function scopeSubagentExtensions(names: readonly string[], packageRoots?: () => readonly SubagentPackageRoot[]) {
   const wanted = new Set(names.map((name) => name.toLowerCase()));
   return (base: LoadExtensionsResult): LoadExtensionsResult => {
-    const owners = extensionNameOwners(base.extensions);
-    const extensions = base.extensions.filter((extension) => (
+    const roots = packageRoots?.() ?? [];
+    const described = base.extensions.map((extension) => withPackageSource(extension, roots));
+    const owners = extensionNameOwners(described);
+    const extensions = base.extensions.filter((extension, index) => (
       extension.path.startsWith("<inline:")
       || SUBAGENT_MCP_EXTENSION_PATHS.includes(extension.path)
-      || extensionCandidateNames(extension).some((name) => wanted.has(name) && owners.get(name)?.size === 1)
+      || extensionCandidateNames(described[index]).some((name) => wanted.has(name) && owners.get(name)?.size === 1)
     ));
     const kept = new Set(extensions.map((extension) => extension.path));
+    const dropped = new Set(base.extensions.map((extension) => extension.path).filter((path) => !kept.has(path)));
+    const errors = dropped.size === 0
+      ? base.errors
+      : base.errors.filter((error) => (
+          !dropped.has(error.path)
+          && ![...dropped].some((path) => error.error.endsWith(` conflicts with ${path}`))
+        ));
     const { runtime } = base;
     // Registrations queued by a dropped extension's factory would still reach the model runtime.
     runtime.pendingProviderRegistrations = runtime.pendingProviderRegistrations.filter((item) => kept.has(item.extensionPath));
     runtime.pendingNativeProviderRegistrations = runtime.pendingNativeProviderRegistrations.filter((item) => kept.has(item.extensionPath));
     runtime.pendingVirtualModelRegistrations = runtime.pendingVirtualModelRegistrations.filter((item) => kept.has(item.extensionPath));
-    return { ...base, extensions };
+    return { ...base, extensions, errors };
   };
 }
 
@@ -951,12 +1006,15 @@ export function scopeSubagentExtensions(names: readonly string[]) {
 export const SUBAGENT_MCP_EXTENSION_PATHS: readonly string[] = ["builtin:tool-search", "builtin:mcp"];
 
 /** The extension half of a child's resource loader options, shared by spawn and reopen. */
-export function subagentExtensionLoaderOptions(resources: { loadExtensions: boolean; extensions?: readonly string[]; mcp?: boolean }) {
+export function subagentExtensionLoaderOptions(
+  resources: { loadExtensions: boolean; extensions?: readonly string[]; mcp?: boolean },
+  packageRoots?: () => readonly SubagentPackageRoot[],
+) {
   return {
     noExtensions: !resources.loadExtensions,
     ...(resources.mcp ? { additionalExtensionPaths: [...SUBAGENT_MCP_EXTENSION_PATHS] } : {}),
     ...(resources.loadExtensions && resources.extensions !== undefined
-      ? { extensionsOverride: scopeSubagentExtensions(resources.extensions) }
+      ? { extensionsOverride: scopeSubagentExtensions(resources.extensions, packageRoots) }
       : {}),
   };
 }

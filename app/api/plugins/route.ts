@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { existsSync, readFileSync, statSync } from "fs";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import {
+  CONFIG_DIR_NAME,
   DefaultPackageManager,
   getAgentDir,
   SettingsManager,
@@ -9,10 +10,10 @@ import {
   type ResolvedPaths,
   type ResolvedResource,
 } from "@earendil-works/pi-coding-agent";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { cwdAccessRefusal, getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getProjectTrustStatus } from "@/lib/project-trust";
-import { isPluginSourceCheckable } from "@/lib/plugin-updates";
+import { isPluginSourceCheckable, toPluginScope } from "@/lib/plugin-updates";
 import { invalidateModelRuntimeWithExtensions } from "@/lib/model-runtime";
 import type {
   PluginDiagnostic,
@@ -26,17 +27,14 @@ import type {
   PluginsResponse,
   PluginToggleResult,
 } from "@/lib/api-types";
+import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
 
-type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
+type PluginAction = "install" | "remove" | "update" | "disable" | "enable" | "disable-extension" | "enable-extension";
 
 function emptyCounts(): PluginResourceCounts {
   return { extensions: 0, skills: 0, prompts: 0, themes: 0 };
-}
-
-function toPluginScope(scope: string): PluginScope {
-  return scope === "project" ? "project" : "global";
 }
 
 function keyFor(source: string, scope: PluginScope): string {
@@ -137,6 +135,87 @@ function setPackagesDisabled(
   return { missing, kept };
 }
 
+/** pi's `isLocalPath()`, which it does not export: any source without a remote prefix. */
+function isLocalPackageSource(source: string): boolean {
+  return !/^(npm|git|github|http|https|ssh|builtin):/.test(source.trim());
+}
+
+/**
+ * Removes the entry the listing showed, then uninstalls what pi installed for
+ * it. The panel sends the source exactly as settings.json stores it, and a
+ * local path there is relative to the scope's settings folder (the agent dir,
+ * or the project's `.pi`). pi's `removeAndPersist()` takes CLI input instead,
+ * a path relative to the cwd, so it never matched a relative local entry and
+ * removed nothing. A local package has nothing installed; `remove()` only
+ * uninstalls npm and git sources, which read the same from any folder.
+ */
+async function removePackage(
+  packageManager: DefaultPackageManager,
+  settingsManager: SettingsManager,
+  source: string,
+  scope: PluginScope,
+): Promise<boolean> {
+  const current = scope === "project"
+    ? settingsManager.getProjectSettings().packages ?? []
+    : settingsManager.getGlobalSettings().packages ?? [];
+  const next = current.filter((entry) => getPackageSource(entry).trim() !== source);
+  if (next.length === current.length) return false;
+  await packageManager.remove(source, { local: scope === "project" });
+  if (scope === "project") settingsManager.setProjectPackages(next);
+  else settingsManager.setPackages(next);
+  await settingsManager.flush();
+  const [failed] = settingsManager.drainErrors();
+  if (failed) throw new Error(failed.path ? `${failed.path}: ${failed.error.message}` : failed.error.message);
+  return true;
+}
+
+/**
+ * Switches one standalone extension the way pi's `pi config` does
+ * (`toggleTopLevelResource()` in its config selector): the pattern is the
+ * extension's path relative to its base dir (the auto-discovery folder's, or
+ * the scope's settings folder: the agent dir or the project's `.pi`); `+`/`-`/`!`
+ * entries whose target is that pattern go (plain entries stay), and one
+ * `+pattern` or `-pattern` is appended to the scope's `extensions`. Only an
+ * extension the scope lists is written, never a path the request makes up.
+ * Returns false when the scope lists no such extension.
+ */
+async function setStandaloneExtensionEnabled(
+  packageManager: DefaultPackageManager,
+  settingsManager: SettingsManager,
+  { cwd, agentDir, path, scope, enabled }: {
+    cwd: string;
+    agentDir: string;
+    path: string;
+    scope: PluginScope;
+    enabled: boolean;
+  },
+): Promise<boolean> {
+  const resolved = await packageManager.resolve(async () => "skip");
+  const resource = resolved.extensions.find((item) => (
+    item.metadata.origin === "top-level"
+    && toPluginScope(item.metadata.scope) === scope
+    && item.path === path
+  ));
+  if (!resource) return false;
+  const baseDir = resource.metadata.baseDir ?? (scope === "project" ? join(cwd, CONFIG_DIR_NAME) : agentDir);
+  const pattern = resource.metadata.source === "builtin" ? resource.path : relative(baseDir, resource.path);
+  const settings = scope === "project" ? settingsManager.getProjectSettings() : settingsManager.getGlobalSettings();
+  // A plain entry is what lists a settings path; dropping it with the
+  // overrides (as the TUI's user-scope toggle does) would drop the extension
+  // itself, leaving nothing to switch back on. Only overrides go, as in pi's
+  // project-scope override (`setProjectTopLevelOverride()`).
+  const next = (settings.extensions ?? []).filter((entry) => (
+    !(entry.startsWith("!") || entry.startsWith("+") || entry.startsWith("-")) || entry.slice(1) !== pattern
+  ));
+  next.push(`${enabled ? "+" : "-"}${pattern}`);
+  if (scope === "project") settingsManager.setProjectExtensionPaths(next);
+  else settingsManager.setExtensionPaths(next);
+  await settingsManager.flush();
+  const [failed] = settingsManager.drainErrors();
+  if (failed) throw new Error(failed.path ? `${failed.path}: ${failed.error.message}` : failed.error.message);
+  return true;
+}
+
 /**
  * The bulk form of enable/disable behind the panel's "Enable all" /
  * "Disable all". Each package gets its own result, so one the route refuses
@@ -190,7 +269,7 @@ function readPackageList(value: unknown): { source: string; scope: PluginScope }
   for (const item of value) {
     const source = typeof item?.source === "string" ? item.source.trim() : "";
     if (!source) return null;
-    const scope = readScope(item.scope);
+    const scope = toPluginScope(item.scope);
     packages.set(keyFor(source, scope), { source, scope });
   }
   return [...packages.values()];
@@ -354,7 +433,7 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
   } catch (error) {
     diagnostics.push({
       type: "error",
-      message: error instanceof Error ? error.message : String(error),
+      message: errorMessage(error),
     });
   }
 
@@ -399,20 +478,13 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
   };
 }
 
-function readScope(scope: unknown): PluginScope {
-  return scope === "project" ? "project" : "global";
-}
-
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  const cwd = searchParams.get("cwd");
-  if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
+  const cwd = searchParams.get("cwd") ?? "";
 
   try {
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const refused = await cwdAccessRefusal(cwd);
+    if (refused) return refused;
     return NextResponse.json(await readPlugins(cwd));
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
@@ -422,6 +494,8 @@ export async function GET(req: Request) {
 // POST /api/plugins body: { action, source?, scope?, cwd }
 // enable/disable also take { packages: [{ source, scope }] } in place of
 // source/scope and add per-package `results` to the response.
+// enable-extension/disable-extension take { path, scope }: a standalone
+// extension's path as the listing reports it.
 export async function POST(req: Request) {
   if (!isApiRequestAllowed(req)) {
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
@@ -436,6 +510,7 @@ export async function POST(req: Request) {
       source?: string;
       scope?: PluginScope;
       packages?: unknown;
+      path?: unknown;
       cwd?: string;
     };
     if (!body.cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
@@ -468,7 +543,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ...(await readPlugins(body.cwd)), results } satisfies PluginsBulkResponse);
     }
 
-    const scope = readScope(body.scope);
+    const scope = toPluginScope(body.scope);
     if (scope === "project" && !projectTrust.trusted) {
       return NextResponse.json(
         { error: "Project resources must be trusted before modifying project plugins" },
@@ -488,7 +563,9 @@ export async function POST(req: Request) {
       await packageManager.installAndPersist(source, { local });
     } else if (body.action === "remove") {
       if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
-      await packageManager.removeAndPersist(source, { local });
+      if (!await removePackage(packageManager, settingsManager, source, scope)) {
+        return NextResponse.json({ error: `No matching package found for ${source}` }, { status: 404 });
+      }
     } else if (body.action === "update") {
       if (!source && !projectTrust.trusted && packageManager.listConfiguredPackages().some((pkg) => pkg.scope === "project")) {
         return NextResponse.json(
@@ -496,7 +573,24 @@ export async function POST(req: Request) {
           { status: 403 },
         );
       }
-      await packageManager.update(source);
+      // pi updates only npm and git sources. Its update() also reads a local
+      // source as CLI input relative to the cwd (see removePackage), so a local
+      // entry stored relative to its settings folder would not be found.
+      if (!source || !isLocalPackageSource(source)) await packageManager.update(source);
+    } else if (body.action === "disable-extension" || body.action === "enable-extension") {
+      if (typeof body.path !== "string" || !body.path) {
+        return NextResponse.json({ error: "path required" }, { status: 400 });
+      }
+      const found = await setStandaloneExtensionEnabled(packageManager, settingsManager, {
+        cwd: body.cwd,
+        agentDir,
+        path: body.path,
+        scope,
+        enabled: body.action === "enable-extension",
+      });
+      if (!found) {
+        return NextResponse.json({ error: `No matching extension found for ${body.path}` }, { status: 404 });
+      }
     } else if (body.action === "disable") {
       if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
       setPackagesDisabled(settingsManager, [source], scope, true);
@@ -511,7 +605,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json(await readPlugins(body.cwd));
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
   } finally {
     // The provider lists share one extension-loaded runtime, and a package can
     // add or drop a provider; an update that failed halfway may have, too. An

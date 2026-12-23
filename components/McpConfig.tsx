@@ -20,6 +20,7 @@ import type {
 import { useI18n } from "@/hooks/useI18n";
 import { displayPathWithin, shortenPath } from "@/lib/display-path";
 import {
+  displayMcpPath,
   mcpFieldLabel,
   mcpFileProblemDetail,
   mcpOverrideNotice,
@@ -169,9 +170,8 @@ import {
   postMcpSignIn,
   type McpSignInRun,
 } from "./mcp-sign-in-helpers";
-import { projectTrustReloadKey } from "./settings-ui-helpers";
-
-type Translate = ReturnType<typeof useI18n>["t"];
+import { projectTrustReloadKey, scopeLabel } from "./settings-ui-helpers";
+import type { MessageKey, Translate } from "@/lib/i18n/types";
 
 /** What the panel has loaded; a project the route refused leaves the global listing and `projectError`. */
 export type McpConfigLoad =
@@ -179,19 +179,11 @@ export type McpConfigLoad =
   | { state: "failed"; error: McpLoadFailure }
   | { state: "loaded"; data: McpResponse; projectError?: McpLoadFailure };
 
-function scopeLabel(scope: McpScope, t: Translate): string {
-  return scope === "project" ? t("skills.scope.project") : t("skills.scope.global");
-}
-
 /** A path as the panel shows it: the home folder as `~`, hidden characters escaped. */
-function displayPath(path: string): string {
-  return revealHiddenCharacters(shortenPath(path));
-}
-
-/** A notice's text, with any `path` parameter shown as `displayPath()` shows it. */
+/** A notice's text, with any `path` parameter shown as `displayMcpPath()` shows it. */
 function noticeText({ key, params }: McpNoticeText, t: Translate): string {
   if (!params) return t(key);
-  return t(key, params.path === undefined ? params : { ...params, path: displayPath(params.path) });
+  return t(key, params.path === undefined ? params : { ...params, path: displayMcpPath(params.path) });
 }
 
 /** A refusal's translated reason, or for an internal or network failure its diagnostic. */
@@ -1022,7 +1014,7 @@ export function McpConfigView({
           </ConfigNotice>
         )}
         {hostInactive && (
-          <ConfigNotice>{t("mcp.hostInactive", { path: displayPath(hostInactive.cwd), owner: displayPath(hostInactive.owner) })}</ConfigNotice>
+          <ConfigNotice>{t("mcp.hostInactive", { path: displayMcpPath(hostInactive.cwd), owner: displayMcpPath(hostInactive.owner) })}</ConfigNotice>
         )}
         {load.state === "loaded" && load.projectError && (
           <ConfigNotice>{t("mcp.projectNotListed", { reason: failureText(load.projectError, t) })}</ConfigNotice>
@@ -1039,7 +1031,7 @@ export function McpConfigView({
               </ConfigButton>
             )}
           >
-            {t("mcp.removed", { name: revealHiddenCharacters(undo.name), path: displayPath(undo.path) })}
+            {t("mcp.removed", { name: revealHiddenCharacters(undo.name), path: displayMcpPath(undo.path) })}
             {undo.error && <> {t("mcp.undoFailed")} {actionFailureText(undo.error, t)}</>}
           </ConfigNotice>
         )}
@@ -1139,6 +1131,8 @@ export function McpConfigView({
                 toolSearchDisabled={data.toolSearchDisabled}
                 autoEnable={autoEnable}
                 block={writeBlock(selectedServer.scope)}
+                blockNoticeId={blockNoticeId(writeBlock(selectedServer.scope))}
+                uncheckedSaid={unavailable?.key === "mcp.unavailable.internals-unavailable"}
                 inProject={mcpInProjectView(selectedServer, data)}
                 inProjectBlock={writeBlock("project")}
                 savedWhileOff={!data.mcp.available && !writesOff}
@@ -1168,7 +1162,7 @@ export function McpConfigView({
             ) : (
               <ConfigEmptyState>
                 {emptyKey === "mcp.empty"
-                  ? t(emptyKey, { globalPath: displayPath(globalFile?.path ?? "~/.pi/agent/mcp.json") })
+                  ? t(emptyKey, { globalPath: displayMcpPath(globalFile?.path ?? "~/.pi/agent/mcp.json") })
                   : t(emptyKey)}
               </ConfigEmptyState>
             )}
@@ -1185,7 +1179,7 @@ export function McpConfigView({
               const detail = mcpFileProblemDetail(problem, file.realPath);
               return (
                 <>
-                  <code className="mcp-config-chip">{displayPath(file.path)}</code>{" "}
+                  <code className="mcp-config-chip">{displayMcpPath(file.path)}</code>{" "}
                   {t(`mcp.fileProblem.${problem.reason}`)}
                   {detail && <> <code className="mcp-config-chip">{detail}</code></>}
                 </>
@@ -1237,7 +1231,7 @@ function McpAddedNoticeView({
 }) {
   const { t } = useI18n();
   const name = revealHiddenCharacters(added.name);
-  const path = added.scope === "project" && cwd ? revealHiddenCharacters(displayPathWithin(added.path, cwd)) : displayPath(added.path);
+  const path = added.scope === "project" && cwd ? revealHiddenCharacters(displayPathWithin(added.path, cwd)) : displayMcpPath(added.path);
   const status = server.status;
   const asksSignIn = !testing && status?.origin === "test" && status.state === "needs-auth" && server.usesOAuth;
   const signingIn = signIn?.starting === true || mcpSignInActive(signIn);
@@ -1253,7 +1247,7 @@ function McpAddedNoticeView({
         ? t("mcp.add.added", { name, path })
         : added.trustedFolder === cwd
           ? t("mcp.add.addedTrustedHere", { name, path })
-          : t("mcp.add.addedTrusted", { name, path, folder: displayPath(added.trustedFolder) })}
+          : t("mcp.add.addedTrusted", { name, path, folder: displayMcpPath(added.trustedFolder) })}
       {testing && <> {t("mcp.add.testing")}</>}
       {asksSignIn && <> {t("mcp.add.needsSignIn")}</>}
     </ConfigNotice>
@@ -1415,6 +1409,8 @@ function McpServerDetail({
   toolSearchDisabled,
   autoEnable,
   block,
+  blockNoticeId,
+  uncheckedSaid,
   inProject,
   inProjectBlock,
   savedWhileOff,
@@ -1444,6 +1440,10 @@ function McpServerDetail({
   autoEnable: McpAutoEnableCodemode;
   /** Why this server cannot be changed here. */
   block: McpWriteBlock | undefined;
+  /** The notice above the list that already says `block`, so the pane does not say it again. */
+  blockNoticeId: string | undefined;
+  /** The MCP-off notice already says the entries are listed unchecked. */
+  uncheckedSaid: boolean;
   /** A global server's "This project" row (`mcpInProjectView()`), when it has one. */
   inProject: McpInProjectView | undefined;
   /** Why the project's file cannot be changed here. */
@@ -1497,8 +1497,9 @@ function McpServerDetail({
   const switchless = server.notAnObject === true;
   // The note under the controls: why they cannot be used, or, under -builtin:mcp, that a change is
   // written but no session connects its servers. Nothing when they simply work.
+  // A block the notice above the list already states is not repeated here; the controls point at that notice.
   const note = block
-    ? t(`mcp.reason.${block}`)
+    ? (blockNoticeId ? undefined : t(`mcp.reason.${block}`))
     : switchless
       ? t("mcp.reason.entry-not-object")
       : passwordKeepsOff
@@ -1506,6 +1507,9 @@ function McpServerDetail({
         : savedWhileOff
           ? t("mcp.write.savedWhileOff")
           : undefined;
+  const whyId = note ? noteId : block ? blockNoticeId : undefined;
+  // A test, sign-in or sign-out block that is the write block is said by that notice too.
+  const saidAbove = (reason: McpTestBlock | undefined) => reason !== undefined && reason === block && blockNoticeId !== undefined;
 
   return (
     <ConfigDetailStack>
@@ -1516,12 +1520,18 @@ function McpServerDetail({
             <ConfigDetailTitle>{name}</ConfigDetailTitle>
           </ConfigDetailHeaderInfo>
           <ConfigDetailActions>
-            <McpTestButton server={server} test={test} testBlock={testBlock} describedBy={testBlockId} onTest={onTest} />
+            <McpTestButton
+              server={server}
+              test={test}
+              testBlock={testBlock}
+              describedBy={saidAbove(testBlock) ? blockNoticeId! : testBlockId}
+              onTest={onTest}
+            />
             <ConfigButton
               variant="danger"
               size="small"
               disabled={controlsBusy || block !== undefined}
-              aria-describedby={block ? noteId : undefined}
+              aria-describedby={block ? whyId : undefined}
               onClick={() => onRemove(server)}
             >
               {busy === `remove:${key}` ? t("i18n.removing") : t("i18n.remove")}
@@ -1530,7 +1540,7 @@ function McpServerDetail({
               checked={server.enabled}
               disabled={controlsBusy || block !== undefined || switchless || passwordKeepsOff}
               loading={busy === `switch:${key}`}
-              describedBy={note ? noteId : undefined}
+              describedBy={whyId}
               label={t(server.enabled ? "mcp.server.switchOff" : "mcp.server.switchOn", { name })}
               onChange={(enabled) => onSwitch(server, enabled)}
             />
@@ -1545,7 +1555,14 @@ function McpServerDetail({
       )}
 
       <ConfigDetailGrid>
-        <McpStatusRow server={server} state={state} test={test} testBlock={testBlock} testBlockId={testBlockId} />
+        <McpStatusRow
+          server={server}
+          state={state}
+          test={test}
+          testBlock={testBlock}
+          testBlockSaid={saidAbove(testBlock)}
+          testBlockId={testBlockId}
+        />
         {server.description !== undefined && (
           <ConfigDetailGridRow label={t("mcp.detail.description")} tone="plain">
             {revealHiddenCharacters(server.description)}
@@ -1606,6 +1623,8 @@ function McpServerDetail({
             run={signIn}
             block={signInBlock}
             signOutBlock={signOutBlock}
+            blockSaidBy={saidAbove(signInBlock) ? blockNoticeId : undefined}
+            signOutBlockSaidBy={saidAbove(signOutBlock) ? blockNoticeId : undefined}
             controlsBusy={controlsBusy}
             signingOut={busy === `sign-out:${key}`}
             onSignIn={onSignIn}
@@ -1623,7 +1642,7 @@ function McpServerDetail({
                     <select
                       className="mcp-add-input mcp-exposure-select"
                       aria-label={t("mcp.exposure.label", { name })}
-                      aria-describedby={[exposureId, block ? noteId : null].filter(Boolean).join(" ")}
+                      aria-describedby={[exposureId, block ? whyId : null].filter(Boolean).join(" ")}
                       value={server.exposure}
                       disabled={controlsBusy || block !== undefined}
                       onChange={(event) => {
@@ -1670,7 +1689,7 @@ function McpServerDetail({
                     <ConfigButton
                       size="small"
                       disabled={controlsBusy || inProjectBlock !== undefined || passwordKeepsOff}
-                      aria-describedby={[inProjectNoteId, inProjectBlock || passwordKeepsOff ? noteId : null].filter(Boolean).join(" ")}
+                      aria-describedby={[inProjectNoteId, inProjectBlock || passwordKeepsOff ? whyId : null].filter(Boolean).join(" ")}
                       onClick={() => onSwitchInProject(server, !server.enabled)}
                     >
                       {busy === `in-project:${key}`
@@ -1685,7 +1704,7 @@ function McpServerDetail({
           </ConfigDetailGridRow>
         )}
         <ConfigDetailGridRow label={t("mcp.detail.file")} tone="dim" mono className="mcp-config-code">
-          {displayPath(server.sourcePath)}
+          {displayMcpPath(server.sourcePath)}
         </ConfigDetailGridRow>
       </ConfigDetailGrid>
 
@@ -1693,7 +1712,7 @@ function McpServerDetail({
         {mcpServerHasHiddenCharacters(server) && (
           <p className="mcp-config-line is-warning">{t("mcp.server.hiddenCharacters")}</p>
         )}
-        {!server.validated && <p className="mcp-config-line is-warning">{t("mcp.server.unchecked")}</p>}
+        {!server.validated && !uncheckedSaid && <p className="mcp-config-line is-warning">{t("mcp.server.unchecked")}</p>}
         {server.replacesGlobal && <p className="mcp-config-line is-warning">{t("mcp.server.replacesGlobal")}</p>}
         {server.override && <p className="mcp-config-line">{noticeText(mcpOverrideNotice(server.override.keys), t)}</p>}
         {server.shadowedByProject && state !== "replaced" && (
@@ -1753,7 +1772,7 @@ function McpStatusLines({ status, showState, entryCwd }: { status: McpServerStat
 }
 
 /** A status's state word, before its summary. */
-function McpStatusStateWord({ view }: { view: { key: string; tone: McpStateTone } }) {
+function McpStatusStateWord({ view }: { view: { key: MessageKey; tone: McpStateTone } }) {
   const { t } = useI18n();
   return <><span className={`mcp-config-state is-${view.tone}`}>{t(view.key)}</span>{" "}</>;
 }
@@ -1791,7 +1810,7 @@ function McpTestStatusLines({
       )}
       {status.resources && <span className="mcp-config-line is-dim">{t("mcp.test.resources")}</span>}
       {status.cwd !== undefined && status.cwd !== entryCwd && (
-        <span className="mcp-config-line is-dim">{t("mcp.test.ranIn", { path: displayPath(status.cwd) })}</span>
+        <span className="mcp-config-line is-dim">{t("mcp.test.ranIn", { path: displayMcpPath(status.cwd) })}</span>
       )}
       {status.queuedMs !== undefined && status.queuedMs >= 500 && (
         <span className="mcp-config-line is-dim">{t("mcp.test.queued", { seconds: mcpSeconds(status.queuedMs) })}</span>
@@ -1814,11 +1833,11 @@ function McpSessionStatusLines({ status, showState }: { status: McpSessionStatus
     <>
       <span className="mcp-config-line">
         {showState && <McpStatusStateWord view={mcpSessionStateView(status)} />}
-        {t(mcpSessionSummaryKey(status), { path: displayPath(status.cwd), time, ...(closedTime === undefined ? {} : { closedTime }) })}
+        {t(mcpSessionSummaryKey(status), { path: displayMcpPath(status.cwd), time, ...(closedTime === undefined ? {} : { closedTime }) })}
       </span>
       {status.conflict !== undefined && (
         <span className="mcp-config-line is-error">
-          {t("mcp.session.conflictOwner")} <code className="mcp-config-chip">{displayPath(status.conflict)}</code>
+          {t("mcp.session.conflictOwner")} <code className="mcp-config-chip">{displayMcpPath(status.conflict)}</code>
         </span>
       )}
       <McpStatusOutput error={status.error} stderr={status.stderr} />
@@ -1867,7 +1886,7 @@ function McpTestButton({
   server: McpServerInfo;
   test: McpTestRun | undefined;
   testBlock: McpTestBlock | undefined;
-  /** The id of the Status row's line that says why Test cannot be used. */
+  /** The id of the line that says why Test cannot be used: the Status row's, or the notice above the list. */
   describedBy: string;
   onTest: (server: McpServerInfo) => void;
 }) {
@@ -1911,12 +1930,15 @@ function McpStatusRow({
   state,
   test,
   testBlock,
+  testBlockSaid,
   testBlockId,
 }: {
   server: McpServerInfo;
   state: McpServerRowState;
   test: McpTestRun | undefined;
   testBlock: McpTestBlock | undefined;
+  /** A notice above the list already says why Test cannot be used, and Test points at it. */
+  testBlockSaid: boolean;
   testBlockId: string;
 }) {
   const { t } = useI18n();
@@ -1954,7 +1976,7 @@ function McpStatusRow({
             {t("mcp.test.requestFailed")} {testFailureText(test.error, t)}
           </span>
         )}
-        {testBlock && !blockSaidBy && (
+        {testBlock && !blockSaidBy && !testBlockSaid && (
           <span id={testBlockId} className="mcp-config-line is-dim">{t(MCP_TEST_BLOCK_KEYS[testBlock])}</span>
         )}
         {/* Its own line, so no locale has to join two sentences with a space. */}

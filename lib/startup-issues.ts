@@ -17,8 +17,13 @@ interface Diagnostic {
 }
 
 export interface StartupIssueSources {
-  /** `createAgentSessionServices().diagnostics`: extension providers that failed to register, flags. */
+  /** `createAgentSessionServices().diagnostics`: extension providers that failed to register, flags, models.json. */
   diagnostics?: readonly Diagnostic[];
+  /**
+   * `modelRuntime.getError()`. pi 1.7 also reports it in `diagnostics` (`models.json error: …`),
+   * which the composer's banner already shows from `/api/models`, so it is no notice of its own.
+   */
+  modelsJsonError?: string;
   /** `resourceLoader.getExtensions()`: extensions that failed to load or conflict, and their warnings. */
   extensions?: {
     errors?: readonly { path: string; error: string }[];
@@ -30,13 +35,19 @@ export interface StartupIssueSources {
 export const STARTUP_ISSUE_LIMIT = 8;
 
 function withPath(message: string, path: string | undefined): string {
-  return path && !message.includes(path) ? `${path}: ${message}` : message;
+  // pi names the file with forward slashes inside its own message, while `path` is
+  // the platform's: compare them with one separator, so a message that already
+  // names the file is not given a second, different-looking one on Windows.
+  const slashed = (value: string) => value.replace(/\\/g, "/");
+  return path && !slashed(message).includes(slashed(path)) ? `${path}: ${message}` : message;
 }
 
 /** Every issue, for the server log; `limitStartupNotices()` picks what the page is told. */
 export function collectStartupIssues(sources: StartupIssueSources): StartupIssue[] {
   const issues: StartupIssue[] = [];
+  const modelsJsonDiagnostic = sources.modelsJsonError && `models.json error: ${sources.modelsJsonError}`;
   for (const diagnostic of sources.diagnostics ?? []) {
+    if (diagnostic.message === modelsJsonDiagnostic) continue;
     if (diagnostic.type === "error" || diagnostic.type === "warning") {
       issues.push({ type: diagnostic.type, message: withPath(diagnostic.message, diagnostic.path) });
     }
