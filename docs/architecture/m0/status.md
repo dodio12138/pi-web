@@ -202,8 +202,16 @@ Node 25 的两项失败都是未改动的上游测试：
 - `lib/plantuml.test.mjs` 写死了 zlib 1.3 的压缩结果，本机这份 Node 25 用 zlib 1.2.12。压缩结果能正确还原，功能不受影响。
 - `lib/mcp-test.test.mjs` 的一项要求子进程在 0.6 秒内启动。满负载时失败一次，前一轮通过，随后单独运行 6 次全过。
 
-NOT RUN：`next build`、e2e、Linux、Windows、桌面应用打包、真实模型。
+推送后，GitHub Actions 在 Linux（ubuntu-latest，Node 22.22.3）上运行提交 `ci: run on custom and feature branches…`，[运行 51429032607](https://github.com/dodio12138/pi-web/actions/runs/51429032607) 三项全部通过：
+
+| 任务 | 结果 |
+|---|---|
+| lint、`tsc`、全量测试 | 4919 项，4894 通过，0 失败，25 跳过（多数需要求解程序，由下一项运行） |
+| `npm run test:solver`，Rust 1.100.1 | 39 项通过，0 跳过 |
+| `next build` 与 e2e | 通过 |
+
+NOT RUN：Windows、Apple 芯片、桌面应用打包、真实模型。
 
 ## 恢复入口
 
-M0 已由用户接受，见 [acceptance.md](acceptance.md)。上游已合并，Pi 能力已在 1.11.0 上重新认证。M1 尚未开始，须等用户确认。先核对 `git status`、分支与 HEAD。
+M0 已由用户接受，见 [acceptance.md](acceptance.md)。上游已合并，Pi 能力已在 1.11.0 上重新认证。用户已同意开始 M1，从 ST-101 起。先核对 `git status`、分支与 HEAD。

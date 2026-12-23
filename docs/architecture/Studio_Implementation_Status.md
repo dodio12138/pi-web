@@ -16,16 +16,16 @@
 | 阶段 | 当前状态 | 备注 |
 |---|---|---|
 | M0 协议基线 | PASS | 任务已完成并经主管审计；见 [acceptance.md](m0/acceptance.md)、[test-report.md](m0/test-report.md) |
-| M1 Resource/Registry | TODO | 先合并上游 |
+| M1 Resource/Registry | RUNNING | 上游已合并；ST-101 进行中 |
 | M2 Resolver/Materializer/Workspace | BLOCKED | 依赖 M1 |
 | M3 Runtime/Context | BLOCKED | 依赖 M2 与 Host 能力实测 |
 | M4 Task/Workflow/Verification | BLOCKED | 依赖 M3 |
 | M5 Workbench | BLOCKED | 依赖 M4 |
 | M6 集成/稳定性 | BLOCKED | 依赖 M5 |
 
-M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。Linux、Windows 与真实模型 **NOT RUN**。
+M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。合并上游后 Linux CI 已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：合并上游后，从 ST-101 开始。每次恢复先核查实际 git 状态。
+**下一动作**：完成 ST-101（草稿校验与发布）。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
