@@ -45,7 +45,7 @@ Pi 会话、Atlas 知识库、Git 和 Studio 会描述同一批内容。每类�
 5. 不自动导入历史，只处理用户选中的会话。
 6. 关闭或卸载 Studio 后，Pi 会话、Atlas 库和 Git 仓库都能照常使用。
 
-补充（Proposed，待审计）：分支命名改用第一个条目，并改为自行解析，见 [ADR-0016](0016-read-only-session-import.md)。
+补充：分支命名改用第一个条目，并改为自行解析，见 [ADR-0016](0016-read-only-session-import.md)。
 
 ## 后果
 

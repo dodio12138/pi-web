@@ -1,6 +1,6 @@
 # Studio Implementation Status
 
-架构基线：V1.0（设计完成，开发尚未启动）。目标：dodio12138/pi-web custom。同步前源码 HEAD：540f0190f763dfa30487a9c3f15b7c3a49712619。
+架构基线：V1.0（M0 已开发完成，等待用户验收）。目标：dodio12138/pi-web custom。同步前源码 HEAD：540f0190f763dfa30487a9c3f15b7c3a49712619。
 
 ## 文档入口
 
@@ -15,17 +15,17 @@
 
 | 阶段 | 当前状态 | 备注 |
 |---|---|---|
-| M0 协议基线 | NOT STARTED | 本轮仅文档同步及 GitHub 文件只读审查，未实际运行开发测试 |
-| M1 Resource/Registry | BLOCKED | 依赖 M0 gate |
+| M0 协议基线 | 等待用户验收 | 任务已完成并经主管审计；见 [acceptance.md](m0/acceptance.md)、[test-report.md](m0/test-report.md) |
+| M1 Resource/Registry | BLOCKED | 等待用户确认 M0 |
 | M2 Resolver/Materializer/Workspace | BLOCKED | 依赖 M1 |
 | M3 Runtime/Context | BLOCKED | 依赖 M2 与 Host 能力实测 |
 | M4 Task/Workflow/Verification | BLOCKED | 依赖 M3 |
 | M5 Workbench | BLOCKED | 依赖 M4 |
 | M6 集成/稳定性 | BLOCKED | 依赖 M5 |
 
-ST-001A/B：已观察相关仓库文档与 package.json；正式 M0 审计和真实 smoke **NOT RUN**。ST-002–007：NOT STARTED。所有测试在 M0 执行前均不得记为 PASS。
+M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。Linux、Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：开发 Agent 从 custom 建开发分支，读完整 AGENTS.md 与上述文档，执行 ST-001A（基线审计），写 docs/architecture/m0/repo-baseline.md。然后按 M0_Development_Plan 的 DAG 推进，勿直接进入 M1。每次恢复先核查实际 git 状态。
+**下一动作**：用户确认 M0 后，从 ST-101 开始。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
