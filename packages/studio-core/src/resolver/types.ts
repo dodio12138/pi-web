@@ -161,6 +161,16 @@ export interface Diagnostic {
   detail?: string;
 }
 
+/** One reason why a lock cannot be used as it stands. */
+export interface LockProblem {
+  /** The verifier's rule, such as `release.revoked`. */
+  rule: string;
+  /** The locked release, unless it is about the lock as a whole. */
+  resource?: ResourceKey;
+  version?: string;
+  detail?: string;
+}
+
 /** What went wrong with the solver itself. None of these says anything about the project. */
 export type SolverFailure =
   | "missing" | "crashed" | "invalidAnswer" | "outputTooLarge" | "inputTooLarge" | "protocol"
@@ -189,6 +199,8 @@ export type ResolveResult =
     status: "failed";
     error: PublicError;
     explanation?: Explanation;
+    /** Frozen mode only, where no solver explains anything. The first of them if there are many. */
+    lockProblems?: LockProblem[];
     /** Libraries that have to be read completely before there can be an answer. */
     incompleteLibraries?: string[];
     solverFailure?: SolverFailure;

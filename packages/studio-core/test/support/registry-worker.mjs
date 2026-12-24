@@ -1,4 +1,4 @@
-// A process that makes drafts, changes sources, releases and lifecycles, searches, and opens releases; see
+// A process that makes drafts, changes sources, releases, lifecycles and project.yaml, searches, and opens releases; see
 // startWorker() in databases.mjs. `stopAt` is the number of the disk step before
 // which it reports the step's name and stands still, to be killed there.
 // `stopAtCommit` does so before the first commit to a database.
@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { StudioError } from "../../src/index.ts";
 import { approveSource, changeLifecycle, createDraft, openDiskStore, openRelease, publishDraft, rebuildRegistryIndex, searchRegistry, withdrawSource } from "../../src/registry/index.ts";
+import { unbindResource } from "../../src/project/index.ts";
 import { onDiskSteps } from "./disk-steps.mjs";
 import { memoryStore } from "./memory-store.mjs";
 
@@ -32,6 +33,7 @@ if (stopAtCommit) {
 const store = memoryStore();
 const calls = {
   create: createDraft,
+  unbind: unbindResource,
   approve: approveSource,
   withdraw: withdrawSource,
   lifecycle: changeLifecycle,

@@ -121,6 +121,11 @@ function candidatesByResource(snapshot: CatalogSnapshot, manifest: ProjectManife
   return packages;
 }
 
+/** Every release of one resource, best first. A project could newly choose those without exclusions. */
+export function newChoices(snapshot: CatalogSnapshot, manifest: ProjectManifest, target: ResourceKey): Candidate[] {
+  return [...(candidatesByResource(snapshot, manifest, new Map()).get(formatResourceKey(target))?.candidates ?? [])].sort(comparePreference);
+}
+
 type IncompleteReason = "pagination" | "timeout" | "metadata";
 /** Why a library cannot be relied on, or null. One that no source covers was never read at all. */
 export function incompleteness(snapshot: CatalogSnapshot, libraryId: string): IncompleteReason | null {

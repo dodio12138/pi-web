@@ -2,11 +2,10 @@
 // say so; STUDIO_REQUIRE_SOLVER=1 (scripts/test-solver.mjs) makes that a failure.
 import { accessSync, constants } from "node:fs";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { solverPath } from "../../scripts/solver-path.mjs";
 import { processSolver } from "../../src/resolver/index.ts";
 
-const name = process.platform === "win32" ? "studio-solver.exe" : "studio-solver";
-export const SOLVER_PATH = process.env.STUDIO_SOLVER_PATH ?? fileURLToPath(new URL(`../../../studio-solver/target/release/${name}`, import.meta.url));
+export const SOLVER_PATH = solverPath();
 
 function isBuilt() {
   try {

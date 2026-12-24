@@ -112,7 +112,7 @@ async function recordedSteps(studioRoot, work, before = () => {}) {
 
 /**
  * One change against everything that can interrupt it. `prepare()` gives a new
- * root, `work(root)` makes the change here and `job` in a worker, `read(root)`
+ * root, `work(root)` makes the change here and `job`, or what it gives for the root, in a worker, `read(root)`
  * gives the state; it must be one of `old` and `next`, and `next` after a repeat.
  */
 export async function assertSurvivesInterruption(t, { prepare, work, job, read, old, next, verify = () => {} }) {
@@ -140,7 +140,7 @@ export async function assertSurvivesInterruption(t, { prepare, work, job, read, 
   }
   const kill = async ([index, step]) => {
     const studioRoot = await prepare();
-    const worker = startWorker(t, "run", { studioRoot, stopAt: index, work: [job] }, REGISTRY_WORKER);
+    const worker = startWorker(t, "run", { studioRoot, stopAt: index, work: [typeof job === "function" ? job(studioRoot) : job] }, REGISTRY_WORKER);
     await worker.next();
     worker.go();
     assert.deepEqual(await worker.next(), { step });
@@ -149,7 +149,7 @@ export async function assertSurvivesInterruption(t, { prepare, work, job, read, 
   };
   // Killed before a flush or before the step after it, a process leaves the same files.
   const stops = [...steps.entries()].filter(([, step]) => !step.startsWith("sync"));
-  assert.ok(stops.some(([, step]) => step.startsWith("link")));
+  assert.ok(stops.some(([, step]) => /^(link|rename) /.test(step)));
   // A few processes at a time: this machine may be busy.
   for (let start = 0; start < stops.length; start += 4) await Promise.all(stops.slice(start, start + 4).map(kill));
   return steps;

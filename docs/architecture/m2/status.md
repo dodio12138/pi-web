@@ -1,6 +1,6 @@
 # Studio M2 状态
 
-更新：2026-12-24。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`。M1 的记录见 [m1/status.md](../m1/status.md)。
+更新：2026-12-24。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`。M1 的记录见 [m1/status.md](../m1/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -8,8 +8,8 @@
 | Task | 状态 | 文件 | 测试命令与 exit code | 证据/风险 | 下一步 |
 |---|---|---|---|---|---|
 | ST-200 从目录生成草稿 | PASS | [ADR-0028](adr/0028-new-drafts.md)；`packages/studio-core/src/registry/new-draft.ts`、`draft.ts`、`studio.ts`、`scripts/studio-cli.mjs` | `test/registry-new-draft.test.mjs`、`registry-cli`；结果见下 | 严格解码会拒绝 Pi 接受的一些 SKILL.md 开头，真实 Skill 中还没有遇到 | ST-201 |
-| ST-201 求解程序与版本范围 | 未开始 | — | NOT RUN | M0 的 ST-005 已有求解程序和语义 | ST-200 通过之后 |
-| ST-202 锁与模式 | 未开始 | — | NOT RUN | — | ST-201 |
+| ST-201 求解程序与版本范围 | PASS（M0 的 ST-005） | [M0-ADR-0014](../m0/adr/0014-rust-pubgrub-solver.md)、[0015](../m0/adr/0015-resolver-semantics.md) | 没有重做；对应的测试见下 | — | — |
+| ST-202 锁与模式 | PASS | [ADR-0029](adr/0029-project-resolution.md)；`packages/studio-core/src/project/`、`scripts/studio-cli.mjs` | `test/project-files.test.mjs`、`project-manifest-edit`、`project-bindings`、`project-resolve`；结果见下 | 核对与改名之间还有极短的空隙，恰好这时保存的改动会丢 | ST-203 |
 | ST-203 预览与应用 | 未开始 | — | NOT RUN | 替项目逐个打开文件较慢，见 [M1 验收](../m1/acceptance.md) | ST-202 |
 | ST-204 冲突、日志与恢复 | 未开始 | — | NOT RUN | — | ST-203 |
 | ST-205 工作树、快照与导出 | 未开始 | — | NOT RUN | — | ST-204 |
@@ -56,6 +56,58 @@ ST-200 不在规范中，由用户于 2026-12-24 同意增加；其余五项来�
 
 失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 无警告。
 
+### ST-201 与验收编号的对应
+
+规范第 28 节的“求解 PoC、范围一致”由 M0 的 ST-005 完成。这里只核对每一行都有写明编号的测试，都在 `packages/studio-core/test/` 中：
+
+| ID | 测试 | 没有覆盖 |
+|---|---|---|
+| S01 | `resolver.test.mjs` 中名称以 `S01:` 开头的 4 项（多级约束与预发布、无解的依赖、pinned、环境）；`random catalogs: …` 把答案与穷举对照，独立校验器在每次求解后运行 | — |
+| S02 | `resolver.test.mjs` 的 `S02: the order of any list and of any key changes no byte of the answer` | 冷、热缓存：解析器在两次运行之间什么都不保存，没有可比的对象 |
+| S04 | `resolver.test.mjs` 中名称含 `S04` 的 2 项（没有读完、步数用完）；从磁盘到命令行：`project-resolve.test.mjs` 的 `S04: …`（ST-202 新增） | M0 的“无交集”测试写的是 `M0-S01`，不是 S04；用户取消的测试在 `resolver-process.test.mjs`，没有编号 |
+| S05 | `resolver.test.mjs` 中名称含 `S05` 的 3 项（optional、conflict、环） | conflict 已支持，所以没有“拒绝 conflict”的测试（C-13） |
+
+S03 和 S06 见 ST-202。S06 中“拒绝旧计划”要等 ST-203 有了计划才能测，现在只有结果中的 `inputs`。
+
+### ST-202 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 75 至 840（来自其他程序）。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test --test-concurrency=4 "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 399 项全部通过，0 跳过；292 秒、227 秒 |
+| 只跑新增的 `project-*.test.mjs` | 25.8.2 | 0 | 23 项全部通过；27 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 无警告、无错误 |
+
+- 新增 24 项测试：`project-files` 4 项，`project-manifest-edit` 6 项，`project-bindings` 6 项，`project-resolve` 7 项，`boundary` 1 项。
+- 逐一破坏实现 18 处，17 处立即被发现；剩下 1 处（改名之后刷盘失败却不报告）补了断言后也能发现。
+- 另用脚本试了 38,333 个随机的绑定（奇怪的路径和范围）：每个都能写进去，再取出来字节不变。脚本没有入库。
+- 改动的原有测试：`boundary` 增加 project 的规则和映射，`registry-cli` 的错误命令列表增加 22 种写法、“不是 Studio”的列表增加 3 个命令。测试工具 `disk-steps.mjs`、`logs.mjs`、`registry-worker.mjs`、`solver.mjs` 增加了 YAML 临时文件、改名、`unbind`，以及与脚本共用的程序路径。没有放宽或删除。
+- 对已有源码的改动：`storage/files.ts` 增加 `replaceFile`；`resolver/domain.ts` 增加 `newChoices`；`resolver/resolve.ts` 中 `frozen` 因来源不完整而失败时，也列出是哪些库；`registry/projects.ts` 导出文件名、默认策略名和 Studio 的核对。协议 schema 没有改动。
+- 根目录全量测试、`studio-adapter-pi`、真实 Skill 见下面的审计。Linux、Windows、断电、真实写满磁盘：NOT RUN。
+
+### ST-202 的审计
+
+主管通读全部新代码，另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行：
+
+| 攻击 | 检查数 | 结果 |
+|---|---|---|
+| 磁盘上的随机目录、两个项目、共享与私有库、授权与撤回，135 次解析，与只看脚本自己记录的穷举对照 | 642 | 版本全部一致；没有写入任何东西，没有给出看不到的内容 |
+| 120 份像人写的 `project.yaml`（注释、CRLF、BOM、各种写法和键序）绑定与解除 | 891 | `bindings` 以外逐字节不变，或者整个不动 |
+| 四个进程反复同时绑定，另有一处不停读取 15,412 次 | 15,433 | 没有读到半个文件；18 次要求重做，没有丢失改动 |
+| 默认范围与装配方式、看不到与不存在的答复、15 种损坏的锁、撤销与撤下、换掉的 `project.yaml`、错误命令 | 144 | 正确 |
+
+另选 10 处破坏实现，全部被测试发现。
+
+修正一处：`frozen` 失败时只说“Permission denied”，不说是锁中哪个资源。规范要求冲突可解释，现在逐条列出资源、版本和原因（`lockProblems`）。
+
+留给 ST-203：`--mount .git/x` 这样的路径现在能写进 `project.yaml`，装配时必须拒绝 `.git`、`.studio` 和项目自己的清单与锁。
+
+**用真实内容试用**（经用户同意，在仓库外用副本）：108 个真实 Skill 的 Studio 和一个临时 Git 项目，绑定 4 个，解析，撤销其中一个后 `frozen` 指出是哪个。每条命令约 2 秒，`project.yaml` 中的注释都在。
+
+根目录全量测试：提交时**还没有跑完**，结果待补。到那时两个 Node 上只有已知的 `lib/plantuml.test.mjs` 失败。上面的修正之后重跑过的是 `resolver`、`project-resolve`、`registry-snapshot`、`two-projects`、`boundary`、`docs`、`registry-cli`，都通过；`studio-core` 的全部测试是在修正之前跑的。`tsc` 只有 4 个已知的旧错误，lint 无警告。
+
 ## 规范中的矛盾
 
 编号接续 [M1 的列表](../m1/status.md#规范中的矛盾)。
@@ -65,6 +117,11 @@ ST-200 不在规范中，由用户于 2026-12-24 同意增加；其余五项来�
 | C-45 | 第 24 节的命令只有校验和发布，第 7.3 节从 Draft 开始，都没有说草稿和它的 ID 从哪里来 | ADR-0028：增加 `resource create` |
 | C-46 | 第 7.1 节的 `license.expression` 看起来是许可表达式，Agent Skills 的 `license` 却可以是任意文字 | ADR-0028：照抄原文，不解释 |
 | C-47 | 第 7.1 节的来源要写明 `libraryId`，没有说新库的 ID 由谁产生 | ADR-0028：`source approve new` 产生并打印 |
+
+| C-48 | 第 24 节的 `bind` 只有 `--range`，第 9.1 节的 binding 还要 `features`、`updateMode`、`mount`，没有说没写时怎么办 | ADR-0029：装配方式由类型决定，范围取现在会选的最好版本，其余用选项 |
+| C-49 | 第 9.1 节示例的 `project.yaml` 用花括号和带引号的范围，第 24 节又要求命令能改它 | ADR-0029：只改自己会写的格式，否则不动，打印 YAML |
+| C-50 | 第 9.1 节的 `policyRef: default-project` 没有说允许什么，第 9.3 节第 2 步要按策略检查权限和许可 | ADR-0029：内置一份宽松的，因为解析不授予任何东西 |
+| C-51 | 第 9.3 节的模式是 `update --target`、`update --all`、`remove`，第 24 节是 `--mode install` | ADR-0029：`--mode update` 加 `--target`，`--mode update-all`；`remove` 是 `unbind` 之后 `install` |
 
 ## 恢复入口
 

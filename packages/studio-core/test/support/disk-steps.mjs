@@ -7,7 +7,7 @@ function named(root, path) {
   const relative = String(path).replace(root, "").replace(/^\//, "");
   return relative.replace(/^\.studio\/(store|catalog|local)\//, "")
     .replace(/(sha256)\/[0-9a-f]{2}\/[0-9a-f]{64}$/, "$1/<object>").replace(/(sha256)\/[0-9a-f]{2}$/, "$1/<fan-out>")
-    .replace(/(incoming|quarantine)\/.+$/, "$1/<file>").replace(/lib_[^/]+/, "<library>").replace(/res_[^/]+/, "<resource>").replace(/\.json\.tmp-.*$/, ".json.tmp") || "<root>";
+    .replace(/(incoming|quarantine)\/.+$/, "$1/<file>").replace(/lib_[^/]+/, "<library>").replace(/res_[^/]+/, "<resource>").replace(/\.(json|yaml)\.tmp-.*$/, ".$1.tmp") || "<root>";
 }
 
 /** For one test: no flush is carried out. */

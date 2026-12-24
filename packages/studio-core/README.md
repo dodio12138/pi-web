@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，以及项目之间按授权的读取。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定与解析预览。不认识任何宿主，不访问网络。
 
 M2 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -160,7 +160,37 @@ for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新�
 | `registry-index.ts` | 索引：重建、核对、检索；registry 中唯一使用数据库的文件 |
 | `studio.ts` | 新建 Studio，读取 `studio.yaml` |
 
-### 命令行
+## 项目（`src/project/`）
+
+单独的入口。项目想要什么写在 `project.yaml`，选定了什么写在 `project.lock.yaml`。
+
+```ts
+import { bindResource, previewResolution, readProjectFiles, unbindResource } from "studio-core/project";
+
+const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
+
+const change = await bindResource({ studioRoot, store, projectId, target: { libraryId, resourceId } }); // 只预览；apply: true 才写
+if (change.status === "refused") change.yaml;                     // 不能安全地改，由人放进 project.yaml
+await unbindResource({ studioRoot, projectId, target, apply: true }); // 资源已经读不到时也能用
+
+const { result, slugs, releases, problems } = await previewResolution({ studioRoot, store, projectId, mode: { type: "install" }, solver }); // 什么都不写
+if (result.status === "resolved") result.lock;                    // 草案；result.inputs 用来发现预览过时
+```
+
+- 改 `project.yaml` 时只替换 `bindings` 那一段，其余每个字节不变。那一段里有注释或别的写法时不改，返回 `refused`。
+- 已经绑定的资源再绑定一次，只改给出的内容，`bindingId` 不变。`features` 给出的就是全部。
+- 策略只有内置的 `default-project`：请求权限和未知许可都不会挡住解析，只会显示出来。
+- 还没有命令会写 `project.lock.yaml` 或装配文件（ST-203）。
+
+| 文件 | 内容 |
+|---|---|
+| `files.ts` | 读 `project.yaml` 和锁，核对 ID |
+| `manifest-edit.ts` | 替换 `bindings` 的文字，核对，一步写入 |
+| `bindings.ts` | 绑定与解除：装配方式、默认范围 |
+| `policy.ts` | `policyRef` 指的策略 |
+| `resolution.ts` | 从磁盘到解析结果的预览 |
+
+## 命令行
 
 从一个 Skill 目录到发布，ID 都由命令打印，不用自己编：
 
@@ -173,6 +203,17 @@ npm run --silent studio -- resource publish <Skill 目录> --studio <根目录> 
 
 `resource create` 用目录里写明的内容：主入口文件决定类型，名称、说明和许可取自 SKILL.md 开头。没有写明的不猜，会列出要加的选项。已有 `resource.yaml` 时不改。版本、许可、权限和依赖要自己再看一遍。
 
+从发布好的 Skill 到解析预览：
+
+```bash
+npm run --silent studio -- project create --root <项目目录> --name <名称> --studio <根目录>        # 打印项目 ID
+npm run --silent studio -- registry search <文字> --project <项目 ID> --studio <根目录>           # 打印 <库 ID>/<资源 ID>
+npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> --apply     # 不加 --apply 只预览
+npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录>
+```
+
+`resolve` 要用求解程序：先在 `packages/studio-solver` 运行 `cargo build --locked --release`，或用 `STUDIO_SOLVER_PATH` 指定。没有它时只有 `--mode frozen` 可用。
+
 全部命令：
 
 ```bash
@@ -182,6 +223,9 @@ npm run --silent studio -- project register --root <目录> --studio <根目录>
 npm run --silent studio -- project list --studio <根目录>                                      # 项目和授权
 npm run --silent studio -- project grant <读者的项目 ID> --reads <对方的项目 ID> [--expires 2030-01-31T00:00:00Z] --studio <根目录>
 npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
+npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--range <范围>] [--pin | --no-pin] [--feature <名称>]… [--mount <路径>] [--apply]
+npm run --silent studio -- project unbind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--apply]
+npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]…   # --target 只用于 update，必须有
 npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
 npm run --silent studio -- resource validate <目录>
 npm run --silent studio -- source approve <库 ID，新库写 new> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印来源和库的 ID
@@ -198,12 +242,14 @@ npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 
 `source approve` 加 `--project`，库就是这个项目私有的，否则所有项目共享，以后不能改。`registry search` 和 `registry show` 加 `--project`，看到的就是这个项目能看到的；不加时看到全部。
 
+`project bind` 不写 `--range` 时，用 `^` 加上现在会选的最好版本。`asset` 必须有 `--mount`，也就是它在项目中的目录；`template` 可以有；其他类型不能有。
+
 | 退出码 | 含义 |
 |---|---|
-| 0 | 完成，或本来就是这样；草稿有效，发布会成功 |
-| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml` |
+| 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改 |
 | 2 | 命令写错 |
-| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印 |
+| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3 |
 
 ## 开发
 
@@ -217,7 +263,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts` 或 `#registry/<文件>.ts`，后三种只能在自己的目录里用，例外只有三个：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts` 或 `#project/<文件>.ts`，后四种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

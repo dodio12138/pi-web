@@ -2,14 +2,15 @@
 // no clock, randomness, files or live data. Only the solver port in between
 // may be a process, and its answer is never trusted without the verifier.
 
-import { StudioError, toStudioError } from "#protocol/errors.ts";
+import { MAX_ISSUES, StudioError, toStudioError } from "#protocol/errors.ts";
 import { lockDigest } from "#protocol/digest.ts";
+import type { ProjectLock } from "#protocol/project.ts";
 import { type Domain, SourceIncompleteError, buildDomain, incompleteness, planInvalid } from "#resolver/domain.ts";
 import { draftDiagnostics, draftLock, explain, lockChanges } from "#resolver/draft.ts";
 import { parseResolveRequest, resolutionInputs, withoutBindings } from "#resolver/input.ts";
 import type { SolverPort, SolverReply } from "#resolver/process.ts";
-import type { Diagnostic, ResolveRequest, ResolveResult, SolverFailure } from "#resolver/types.ts";
-import { verificationError, verifyLock } from "#resolver/verify.ts";
+import type { Diagnostic, LockProblem, ResolveRequest, ResolveResult, SolverFailure } from "#resolver/types.ts";
+import { type VerificationIssue, verificationError, verifyLock } from "#resolver/verify.ts";
 import { SOLVER_PROTOCOL, type SolverRequest } from "#resolver/wire.ts";
 
 export const DEFAULT_MAX_STEPS = 2_000_000;
@@ -112,11 +113,25 @@ function solverError(failure: SolverFailure, found?: number): StudioError {
   }
 }
 
+/** The verifier's finding with the release it is about, instead of its place in the lock. */
+function lockProblem({ instances }: ProjectLock, { pointer, rule, detail }: VerificationIssue): LockProblem {
+  const instance = instances[Number(/^\/instances\/(\d+)/.exec(pointer)?.[1])];
+  const release = instance && { resource: { libraryId: instance.libraryId, resourceId: instance.resourceId }, version: instance.version };
+  return { rule, ...release, ...(detail === undefined ? {} : { detail }) };
+}
+
 /** Frozen: the lock is right as it stands, or there is an error. Another release is never chosen. */
 function checkFrozen({ snapshot, manifest, lock }: ResolveRequest): ResolveResult {
   if (!lock) throw planInvalid("/lock", "frozen.lockRequired");
-  const error = verificationError(verifyLock({ snapshot, manifest, lock, previousLock: lock }));
-  if (error) return failed(error);
+  const issues = verifyLock({ snapshot, manifest, lock, previousLock: lock });
+  const error = verificationError(issues);
+  if (error) {
+    const unread = issues.filter(({ kind }) => kind === "incomplete").flatMap((issue) => lockProblem(lock, issue).resource?.libraryId ?? []);
+    return failed(error, {
+      lockProblems: issues.slice(0, MAX_ISSUES).map((issue) => lockProblem(lock, issue)),
+      ...(error.code === "SOURCE_INCOMPLETE" ? { incompleteLibraries: [...new Set<string>(unread)].sort() } : {}),
+    });
+  }
   const libraries = [...new Set(lock.instances.map((instance) => instance.libraryId as string))].sort();
   const diagnostics: Diagnostic[] = libraries.filter((libraryId) => incompleteness(snapshot, libraryId)).map((libraryId) => ({ code: "sourceIncomplete", detail: libraryId }));
   return { status: "resolved", lock, lockDigest: lockDigest(lock), changes: [], diagnostics, inputs: resolutionInputs(snapshot, manifest, lock) };

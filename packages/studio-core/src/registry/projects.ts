@@ -19,7 +19,9 @@ import { strictObject } from "#protocol/schema/strict-object.ts";
 import { LOG_FIELDS, numberedLog, type LogPlace } from "#registry/numbered-log.ts";
 import { createFile, readDocumentFile, readStudio, yamlOf } from "#registry/studio.ts";
 
-const PROJECT_FILE = "project.yaml";
+export const PROJECT_FILE = "project.yaml";
+/** The policy a new project names (M2-ADR-0029). */
+export const DEFAULT_POLICY = "default-project";
 
 const ProjectEntrySchema = strictObject({
   ...LOG_FIELDS,
@@ -109,17 +111,21 @@ export async function createProject({ studioRoot, root, name }: RegisterOptions 
   // A damaged log stops this before there is a project.yaml.
   await readProjects(studioRoot);
   const manifest = parseDocument("ProjectManifest", {
-    // The two references are the specification's example (section 9.1). Nothing reads them yet.
-    schemaVersion: 1, projectId: createId("project"), studioId, name, bindings: [], environment: {}, policyRef: "default-project", runtimeProfileRef: "pi-local",
+    // The two references are the specification's example (section 9.1). Nothing reads the second yet.
+    schemaVersion: 1, projectId: createId("project"), studioId, name, bindings: [], environment: {}, policyRef: DEFAULT_POLICY, runtimeProfileRef: "pi-local",
   });
   await createFile(root, PROJECT_FILE, yamlOf("ProjectManifest", manifest));
   return { manifest, ...await register(studioRoot, manifest.projectId, await realRoot(root)) };
+}
+
+export function assertOfStudio(manifest: ProjectManifest, studioId: StudioId<"studio">): void {
+  if (manifest.studioId !== studioId) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This project belongs to another Studio." });
 }
 
 /** Registers a directory whose project.yaml names this Studio, as after cloning it. Safe to repeat. */
 export async function registerProject({ studioRoot, root }: RegisterOptions): Promise<Registration & { manifest: ProjectManifest }> {
   const { studioId } = await readStudio(studioRoot);
   const manifest = await readDocumentFile("ProjectManifest", root, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes, "This is not a project: there is no readable project.yaml.");
-  if (manifest.studioId !== studioId) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This project belongs to another Studio." });
+  assertOfStudio(manifest, studioId);
   return { manifest, ...await register(studioRoot, manifest.projectId, await realRoot(root)) };
 }

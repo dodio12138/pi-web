@@ -1,16 +1,20 @@
 // The Studio command line, as far as it exists; USAGE lists it.
 //
 // Exit codes: 0 it is done, or the draft is valid and publishing it would work
-// or change nothing; 1 the draft is not valid, the directory does not say enough
-// to make one, or the request conflicts with what is there; 2 the command line
-// is wrong; 3 there is no answer, only a part of one, or no permission, and the
-// output says why.
+// or change nothing, or the project resolves; 1 the draft is not valid, the
+// directory does not say enough to make one, the request conflicts with what is
+// there, or it is certain that the project does not resolve like this; 2 the
+// command line is wrong; 3 there is no answer, only a part of one, or no
+// permission, and the output says why.
 import { parseArgs } from "node:util";
-import { RESOURCE_KINDS, createId, isId, isUtcTimestamp, parseResourceKey, toStudioError } from "../src/index.ts";
+import { RESOURCE_KINDS, createId, formatResourceKey, isId, isUtcTimestamp, parseResourceKey, toStudioError } from "../src/index.ts";
 import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
+import { bindResource, previewResolution, unbindResource } from "../src/project/index.ts";
+import { describeExplanation, processSolver } from "../src/resolver/index.ts";
+import { solverPath } from "./solver-path.mjs";
 
 const USAGE = `Usage:
   studio init --name <name> --path <dir>
@@ -21,6 +25,12 @@ const USAGE = `Usage:
   studio project grant <project> --reads <project> [--expires <time>] --studio <root>
       lets the first read the private libraries of the second; <time> is UTC, like 2030-01-31T00:00:00Z
   studio project revoke <grant> --studio <root>
+  studio project bind <project> <library>/<resource> --studio <root> [--range <range>] [--pin | --no-pin] [--feature <name>]... [--mount <path>] [--apply]
+      shows the binding for project.yaml, and writes it with --apply; for a resource that is bound already, only what is given changes
+      <range>: without it, ^ and the best release there is; --mount: the directory in the project for an asset, which needs one, or a template
+  studio project unbind <project> <library>/<resource> --studio <root> [--apply]
+  studio resolve <project> --preview --studio <root> [--mode <mode>] [--target <library>/<resource>]...
+      <mode>: install, which keeps what is locked, update, which needs --target, update-all, or frozen, which only checks the lock
   studio resource create <dir> --library <id> [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>]
       writes the directory's resource.yaml from what is there, and says which of the options it needs
   studio resource validate <dir>
@@ -171,18 +181,115 @@ function releaseLines({ record, lifecycle, source, manifest, tree }) {
   ];
 }
 
+/** Names a resource, given as `library/resource`: by its slug alone, unless the project cannot read it or two have the same slug. */
+const namer = (slugs) => (key) => {
+  const slug = slugs[key];
+  return slug === undefined ? key : Object.values(slugs).filter((other) => other === slug).length > 1 ? `${slug} (${key})` : slug;
+};
+
+const mountText = ({ mode, path }) => (path === undefined ? mode : `${mode} at ${path}`);
+const BINDING_FIELDS = { range: ({ range }) => range, features: ({ features }) => features.join(", ") || "none", update: ({ updateMode }) => updateMode, mount: ({ mount }) => mountText(mount) };
+function bindingLines({ previous, binding }) {
+  if (!previous && !binding) return ["The project has no binding for this resource."];
+  if (!binding) return [`Takes out ${previous.bindingId}, ${oneLine(previous.range)}.`];
+  return Object.entries(BINDING_FIELDS).map(([name, textOf]) => {
+    const [before, now] = [previous && textOf(previous), textOf(binding)];
+    return `  ${name.padEnd(10)}${oneLine(before === null || before === now ? now : `${before} → ${now}`)}`;
+  });
+}
+function bindingResult(title, change) {
+  const { status, isWritten, error, yaml } = change;
+  const last = status === "refused" ? [errorText(error), "All bindings, to be put there by hand:", "", yaml.trimEnd()]
+    : [status === "unchanged" ? "Nothing changed." : isWritten ? "project.yaml is written." : "Preview only: nothing was written. Add --apply to write project.yaml."];
+  return { code: status === "refused" ? 1 : 0, json: change, lines: [title, ...bindingLines(change), ...last] };
+}
+
+const changeLine = (nameOf) => ({ resource, change, from, to, direct }) =>
+  `  ${change.padEnd(12)}${nameOf(formatResourceKey(resource))} ${[from, to].filter(Boolean).join(" → ")}${change === "removed" ? "" : direct ? "  (direct)" : "  (as a dependency)"}`;
+/** Everything about a chosen release that a person should see before it is used. */
+function chosenLine(nameOf, { lifecycle, manifest: { identity, version, license, permissionsRequested } }) {
+  const points = [...(license.status === "unknown" ? ["unknown license"] : []), ...(permissionsRequested.length > 0 ? [`asks for ${permissionsRequested.join(", ")}`] : [])];
+  return `${nameOf(formatResourceKey(identity))} ${version}${lifecycle === "published" ? "" : ` (${lifecycle})`}${points.length > 0 ? `  ${points.join("; ")}` : ""}`;
+}
+const DIAGNOSTICS = {
+  lockedReleaseReplaced: (name, { version, detail }) => `${name} ${version} was locked but cannot be used any more (${detail}), so another release was chosen.`,
+  pinReleased: (name, { bindingId, version }) => `${bindingId} was pinned to ${name} ${version}, but asks for something else now, so it was chosen again.`,
+  // The list of chosen releases shows it.
+  releaseNotCurrent: () => null,
+  featureNotProvided: (name, { version, detail }) => `${name} ${version} has no feature ${detail}, which the project switches on.`,
+  optionalWithoutFeature: (name, { version }) => `${name} ${version} has an optional dependency that no feature switches on, so it is never installed.`,
+  sourceIncomplete: (_, { detail }) => `${detail} could not be read completely. All that is locked is there.`,
+};
+
+/** Why a lock cannot be used as it stands, by the verifier's rule; any other is shown as it is. */
+const LOCK_PROBLEMS = {
+  "release.revoked": () => "was revoked",
+  "release.permissionNotAllowed": (detail) => `asks for ${detail}, which the policy does not allow`,
+  "release.environment": (detail) => `needs another ${detail} than project.yaml says`,
+  "lock.releaseNotInCatalog": () => "is not in the catalog any more",
+  "lock.releaseNotRead": () => "could not be read",
+  "lock.otherRevision": () => "has other content in the catalog than was locked",
+  "lock.manifestChanged": () => "project.yaml asks for something else now than when the lock was made. --mode install brings it up to date.",
+};
+const lockProblemLine = (nameOf) => ({ rule, resource, version, detail }) =>
+  `  ${resource ? `${nameOf(formatResourceKey(resource))} ${version} ` : ""}${LOCK_PROBLEMS[rule]?.(detail) ?? [rule, detail].filter(Boolean).join(" ")}`;
+
+/** Failures of these codes are certain, if it was not the solver that failed. After any other the question is still open. */
+const PROVEN = ["UNSATISFIABLE", "PERMISSION_DENIED", "UNSUPPORTED_CAPABILITY", "PLAN_INVALID", "PLAN_STALE", "IDENTITY_CONFLICT"];
+const NO_SOLVER = "Build the solver with `cargo build --locked --release` in packages/studio-solver, or name it with STUDIO_SOLVER_PATH. --mode frozen works without it.";
+
+function resolvedLines({ changes, lockDigest, inputs, diagnostics }, releases, nameOf) {
+  const same = lockDigest === inputs.baseLock ? "The lock stays as it is." : "No release changes. The lock would only be brought up to date with project.yaml.";
+  const words = diagnostics.map((diagnostic) => DIAGNOSTICS[diagnostic.code](diagnostic.resource && nameOf(formatResourceKey(diagnostic.resource)), diagnostic)).filter(Boolean);
+  return [
+    ...(changes.length > 0 ? ["Changes to the lock:", ...changes.map(changeLine(nameOf))] : [same]),
+    ...listed("The project uses", releases.map((release) => chosenLine(nameOf, release))),
+    ...(words.length > 0 ? listed("Notes", words) : []),
+  ];
+}
+function failedLines({ error, explanation, lockProblems = [], incompleteLibraries = [], solverFailure }, problems, slugs) {
+  const nameOf = namer(slugs);
+  const named = (text) => Object.keys(slugs).reduce((result, key) => result.replaceAll(key, () => nameOf(key)), text);
+  return [
+    errorText(error),
+    ...(explanation ? describeExplanation(explanation).map((sentence) => `  ${oneLine(named(sentence))}`) : []),
+    ...lockProblems.map(lockProblemLine(nameOf)).map(oneLine),
+    ...(incompleteLibraries.length > 0 ? listed("Needed, but unknown, closed to this project or not completely readable", incompleteLibraries) : []),
+    ...problemSection("What could not be read:", problems.filter(({ libraryId }) => libraryId === undefined || incompleteLibraries.includes(libraryId))),
+    ...(solverFailure === "missing" ? [NO_SOLVER] : []),
+  ];
+}
+async function preview(projectId, { studio, mode = "install", target = [] }) {
+  const type = mode === "update-all" ? "updateAll" : mode;
+  const { result, slugs, releases, problems } = await previewResolution({
+    studioRoot: studio, store: openDiskStore(studio), projectId, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }),
+  });
+  const isResolved = result.status === "resolved";
+  return {
+    code: isResolved ? 0 : PROVEN.includes(result.error.code) && !result.solverFailure ? 1 : 3,
+    json: { result, slugs, problems },
+    lines: [...(isResolved ? resolvedLines(result, releases, namer(slugs)) : failedLines(result, problems, slugs)), "Preview only: nothing was written."],
+  };
+}
+
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
 const ACTIONS = ["publish", "lifecycle"];
+const MODES = ["install", "update", "update-all", "frozen"];
 const isKindIfAny = (kind) => kind === undefined || RESOURCE_KINDS.includes(kind);
 
-/** `library/resource@version`, or null. */
-function parseRelease(text) {
-  const at = text.indexOf("@");
+/** `library/resource`, or null. */
+function parseKey(text) {
   try {
-    return at < 0 ? null : { ...parseResourceKey(text.slice(0, at)), version: text.slice(at + 1) };
+    return parseResourceKey(text);
   } catch {
     return null;
   }
+}
+/** `library/resource@version`, or null. */
+function parseRelease(text) {
+  const at = text.indexOf("@");
+  const key = at < 0 ? null : parseKey(text.slice(0, at));
+  return key && { ...key, version: text.slice(at + 1) };
 }
 
 /** Each: how many operands it takes, the options it needs and may have, what else must hold, and what it does. */
@@ -224,6 +331,28 @@ const COMMANDS = {
       const others = (await readGrants(studio)).filter((grant) => grant.readerId === readerId && grant.ownerId === ownerId && grant.status === "inForce");
       return grantResult(result, others.length > 0 ? [`${readerId} can still read ${ownerId}, because of:`, ...others.map((grant) => `  ${grantLine(grant)}`)] : []);
     },
+  },
+  "project bind": {
+    operands: 2, needs: ["studio"], may: ["range", "pin", "no-pin", "feature", "mount", "apply"],
+    check: ([project, resource], { pin, "no-pin": unpin }) => isId("project", project) && parseKey(resource) && !(pin && unpin),
+    async run([projectId, resource], { studio, range, pin, "no-pin": unpin, feature, mount, apply }) {
+      const { slug, kind, ...change } = await bindResource({
+        studioRoot: studio, store: openDiskStore(studio), projectId, target: parseKey(resource), range, isPinned: pin ? true : unpin ? false : undefined, features: feature, mountPath: mount, apply,
+      });
+      const { code, json, lines } = bindingResult(`${slug}  ${kind}  ${resource}`, change);
+      return { code, json: { slug, kind, ...json }, lines };
+    },
+  },
+  "project unbind": {
+    operands: 2, needs: ["studio"], may: ["apply"],
+    check: ([project, resource]) => isId("project", project) && parseKey(resource),
+    // It may be one that the project can no longer read, so it has no name here.
+    run: async ([projectId, resource], { studio, apply }) => bindingResult(resource, await unbindResource({ studioRoot: studio, projectId, target: parseKey(resource), apply })),
+  },
+  resolve: {
+    operands: 1, needs: ["studio", "preview"], may: ["mode", "target"],
+    check: ([project], { mode = "install", target }) => isId("project", project) && MODES.includes(mode) && (mode === "update") === (target !== undefined) && (target ?? []).every(parseKey),
+    run: ([projectId], options) => preview(projectId, options),
   },
   "resource create": {
     operands: 1, needs: ["library"], may: ["kind", "entry", "name", "slug", "description"],
@@ -322,8 +451,9 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["feature", "target"].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {
@@ -332,7 +462,7 @@ function readCommandLine(args) {
     const words = Object.hasOwn(COMMANDS, positionals[0]) ? 1 : 2;
     const [name, operands] = [positionals.slice(0, words).join(" "), positionals.slice(words)];
     const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null;
-    if (!command || operands.length < command.operands || operands.length > command.operands + (command.optional ?? 0) || operands.includes("") || Object.values(options).includes("")) return null;
+    if (!command || operands.length < command.operands || operands.length > command.operands + (command.optional ?? 0) || operands.includes("") || Object.values(options).flat().includes("")) return null;
     if (command.needs.some((option) => options[option] === undefined) || Object.keys(options).some((option) => ![...command.needs, ...command.may].includes(option))) return null;
     if (Object.entries(ID_OPTIONS).some(([option, kind]) => options[option] !== undefined && !isId(kind, options[option]))) return null;
     if (command.check && !command.check(operands, options)) return null;
@@ -365,6 +495,6 @@ export async function main(args, { out, err }) {
     const known = toStudioError(error).toPublic();
     if (request.json) out(visible(`${JSON.stringify({ ok: false, error: known }, null, 2)}\n`));
     else err(visible(`${errorText(known)}\n`));
-    return ["IDENTITY_CONFLICT", "DIRTY_CONFLICT"].includes(known.code) ? 1 : 3;
+    return ["IDENTITY_CONFLICT", "DIRTY_CONFLICT", "PLAN_INVALID", "UNSATISFIABLE"].includes(known.code) ? 1 : 3;
   }
 }

@@ -324,6 +324,14 @@ test("S06: frozen returns the lock or an error, never another version, and needs
   const without = Object.fromEntries(Object.entries(NEW).filter(([name]) => name !== "b@1.0.0"));
   assert.equal(await code({ snapshot: snapshot(without, { incomplete: { main: "timeout" } }) }), "SOURCE_INCOMPLETE");
   assert.equal(await code({ snapshot: snapshot(without) }), "SOURCE_UNAVAILABLE");
+  // Every reason is told with the locked release it is about, not only the gravest one.
+  const problems = async (over) => (await frozen(over)).lockProblems;
+  const [a, b] = ["a", "b"].map((name) => ({ resource: key(name), version: "1.0.0" }));
+  assert.deepEqual(await problems({ manifest: project({ a: "^1.0.0" }), snapshot: snapshot({ ...without, "a@1.0.0": { ...NEW["a@1.0.0"], lifecycle: "revoked" } }) }), [
+    { rule: "lock.manifestChanged" }, { rule: "lock.releaseNotInCatalog", ...b }, { rule: "release.revoked", ...a },
+  ]);
+  assert.deepEqual(await problems({ snapshot: snapshot({ ...NEW, "a@1.0.0": { title: "other content" } }) }), [{ rule: "lock.otherRevision", ...a }]);
+  assert.deepEqual(await problems({ snapshot: snapshot(without, { incomplete: { main: "timeout" } }) }), [{ rule: "lock.releaseNotRead", ...b }]);
 });
 
 test("M0-S03, S04: a library that was not read completely is SOURCE_INCOMPLETE before anything is solved", async () => {

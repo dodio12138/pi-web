@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, open, rm } from "node:fs/promises";
+import { link, mkdir, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
@@ -82,6 +82,34 @@ export async function publishFile(temporary: string, target: string, beforeLink?
   }
   await rm(temporary);
   await sync(dirname(target));
+}
+
+/**
+ * Puts other content in the place of a file in one step: whoever reads it, or
+ * finds it after a crash, has the old or the new. `beforeRename` runs right
+ * before that step, and its error leaves the file as it was.
+ */
+export async function replaceFile(target: string, bytes: Uint8Array, mode: number, beforeRename: () => Promise<void>): Promise<void> {
+  const temporary = temporaryPath(target);
+  try {
+    const handle = await open(temporary, "wx", mode);
+    try {
+      await handle.writeFile(bytes);
+      // The process's umask counts when a file is made, not here.
+      await handle.chmod(mode);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await beforeRename();
+    await rename(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw fileError(error);
+  }
+  await sync(dirname(target)).catch((cause: unknown) => {
+    throw new StudioError("UNKNOWN", {}, { message: "The file was replaced, but it is not certain that the new one is on the disk.", cause });
+  });
 }
 
 export function fileError(error: unknown): StudioError {

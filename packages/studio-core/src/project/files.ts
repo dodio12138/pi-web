@@ -1,0 +1,70 @@
+// The two files that say what a project is (M2-ADR-0029): what it wants, in
+// project.yaml, and what was chosen for it, in project.lock.yaml.
+
+import { DEFAULT_DECODE_LIMITS, type DecodeLimits } from "#protocol/decode.ts";
+import { parseYamlDocument } from "#protocol/document.ts";
+import { MAX_ISSUES, StudioError } from "#protocol/errors.ts";
+import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
+import type { StudioId } from "#protocol/ids.ts";
+import { lockIssues } from "#protocol/lock.ts";
+import type { ProjectLock, ProjectManifest } from "#protocol/project.ts";
+import { PROJECT_FILE, assertOfStudio, readProject, type Project } from "#registry/projects.ts";
+import { readStudio } from "#registry/studio.ts";
+
+const LOCK_FILE = "project.lock.yaml";
+/** A program writes the lock, with every release that is needed, so it may be longer than what a person writes. */
+const LOCK_LIMITS: DecodeLimits = { maxBytes: 16 * 1024 * 1024, maxDepth: DEFAULT_DECODE_LIMITS.maxDepth, maxNodes: 1_000_000 };
+
+/** Puts the file's name before an error's message: a code and a rule do not say which file it was. `missing` is for one that is not there or cannot be opened. */
+export async function aboutFile<T>(name: string, work: () => Promise<T>, missing?: string): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!(error instanceof StudioError)) throw error;
+    const { code, details, redactedRefs, retryable } = error;
+    throw new StudioError(code, details, { message: `${name}: ${code === "NOT_FOUND_OR_DENIED" ? missing ?? error.message : error.message}`, redactedRefs, retryable, cause: error });
+  }
+}
+
+export interface ManifestFile {
+  project: Project;
+  manifest: ProjectManifest;
+  /** What project.yaml held when it was read. */
+  bytes: Uint8Array;
+}
+
+/** The project.yaml of a registered project. That of another project or Studio is an error, and so is none. */
+export async function readManifestFile(studioRoot: string, projectId: StudioId<"project">): Promise<ManifestFile> {
+  const { studioId } = await readStudio(studioRoot);
+  const project = await readProject(studioRoot, projectId);
+  return aboutFile(PROJECT_FILE, async () => {
+    const bytes = await readFileInsideRoot(project.root, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes);
+    const manifest = parseYamlDocument("ProjectManifest", bytes);
+    assertOfStudio(manifest, studioId);
+    // Another project in its place: this one is not there.
+    if (manifest.projectId !== projectId) throw new StudioError("NOT_FOUND_OR_DENIED", {});
+    return { project, manifest, bytes };
+  }, "This project is no longer where it is registered, or the file cannot be read. If it has moved, register it there.");
+}
+
+/** Null only when there is nothing by that name at all. */
+const readLock = ({ root, projectId }: Project): Promise<ProjectLock | null> => aboutFile(LOCK_FILE, async () => {
+  if ((await resolveInsideRoot(root, LOCK_FILE)).type === "missing") return null;
+  const lock = parseYamlDocument("ProjectLock", await readFileInsideRoot(root, LOCK_FILE, LOCK_LIMITS.maxBytes), {}, LOCK_LIMITS);
+  const issues = lock.projectId === projectId ? lockIssues(lock) : [{ pointer: "/projectId", rule: "lock.otherProject" }];
+  if (issues.length > 0) throw new StudioError("PLAN_INVALID", { issues: issues.slice(0, MAX_ISSUES) });
+  return lock;
+}, "There is one, but it cannot be read.");
+
+export interface ProjectFiles {
+  project: Project;
+  manifest: ProjectManifest;
+  /** Null when nothing was locked yet. One that is damaged, a link or of another project is an error. */
+  lock: ProjectLock | null;
+}
+
+/** What a registered project wants and what is locked for it. Whether the two fit together is for the resolver to say. */
+export async function readProjectFiles(studioRoot: string, projectId: StudioId<"project">): Promise<ProjectFiles> {
+  const { project, manifest } = await readManifestFile(studioRoot, projectId);
+  return { project, manifest, lock: await readLock(project) };
+}
