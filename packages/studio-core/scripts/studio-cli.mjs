@@ -2,13 +2,16 @@
 //
 // Exit codes: 0 it is done, or the draft is valid and publishing it would work
 // or change nothing; 1 the draft is not valid, or the request conflicts with
-// what is recorded; 2 the command line is wrong; 3 there is no answer or no
-// permission, and the error says why.
+// what is there; 2 the command line is wrong; 3 there is no answer, only a part
+// of one, or no permission, and the output says why.
 import { parseArgs } from "node:util";
-import { createId, isId, parseResourceKey, toStudioError } from "../src/index.ts";
-import { approveSource, changeLifecycle, openDiskStore, previewPublish, publishDraft, readSources, validateDraft, withdrawSource } from "../src/registry/index.ts";
+import { RESOURCE_KINDS, createId, isId, parseResourceKey, toStudioError } from "../src/index.ts";
+import {
+  approveSource, catalogLibraries, changeLifecycle, initStudio, openDiskStore, previewPublish, publishDraft, readSources, readStudio, rebuildRegistryIndex, searchRegistry, validateDraft, withdrawSource,
+} from "../src/registry/index.ts";
 
 const USAGE = `Usage:
+  studio init --name <name> --path <dir>
   studio resource validate <dir>
   studio resource publish <dir> --studio <root> --source <id>
   studio resource publish <dir> --preview --studio <root> [--source <id>]
@@ -17,6 +20,10 @@ const USAGE = `Usage:
   studio source approve <library> --allow publish,lifecycle --studio <root> [--source <id>]
   studio source list --studio <root>
   studio source withdraw <id> --studio <root>
+  studio registry rebuild [--verify] --studio <root>
+  studio registry search [<text>] --studio <root> [--kind <kind>] [--library <id>] [--all]
+      <kind>: ${RESOURCE_KINDS.join(", ")}
+      --all: also releases that are yanked, archived or revoked
 Every command takes --json.`;
 
 /** Draft paths may hold characters that move the cursor or reorder text; in JSON the same escape means the same character. */
@@ -74,6 +81,18 @@ async function publish(directory, { studio, source }) {
 const sourceLine = ({ sourceId, libraryId, status, allow }) => `${sourceId}  ${libraryId}  ${status === "approved" ? allow.join(",") : status}`;
 const sourceResult = ({ status, source }) => ({ code: 0, json: { status, source }, lines: [sourceLine(source), ...(status === "unchanged" ? ["Nothing changed."] : [])] });
 
+const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
+/** What could not be read, by the release it belongs to, as far as that is known. */
+function problemLine({ libraryId, resourceId, version, object, error }) {
+  const place = libraryId ? `${[libraryId, resourceId].filter(Boolean).join("/")}${version ? `@${version}` : ""}` : "(any library)";
+  return `  ${place}  ${object ? `${object.kind} ${object.digest}  ` : ""}${error.code}: ${error.message}`;
+}
+const problemSection = (title, problems) => (problems.length > 0 ? [title, ...problems.map(problemLine)] : []);
+const foundLines = ({ libraryId, resourceId, slug, name, kind, version, lifecycle, otherVersions }) => [
+  `${slug} ${version}${lifecycle === "published" ? "" : ` (${lifecycle})`}  ${kind}  ${oneLine(name)}`,
+  `  ${libraryId}/${resourceId}${otherVersions > 0 ? `  and ${count(otherVersions, "other version")}` : ""}`,
+];
+
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
 const ACTIONS = ["publish", "lifecycle"];
 
@@ -87,8 +106,15 @@ function parseRelease(text) {
   }
 }
 
-/** Each: its operands, the options it needs and may have, what else must hold, and what it does. */
+/** Each: how many operands it takes, the options it needs and may have, what else must hold, and what it does. */
 const COMMANDS = {
+  init: {
+    operands: 0, needs: ["name", "path"], may: [],
+    async run(_, options) {
+      const studio = await initStudio(options);
+      return { code: 0, json: { studio }, lines: [`${studio.studioId}  ${oneLine(studio.name)}`] };
+    },
+  },
   "resource validate": {
     operands: 1, needs: [], may: [],
     async run([directory]) {
@@ -136,22 +162,59 @@ const COMMANDS = {
     check: ([source]) => isId("source", source),
     run: async ([sourceId], { studio }) => sourceResult(await withdrawSource({ studioRoot: studio, sourceId })),
   },
+  "registry rebuild": {
+    operands: 0, needs: ["studio"], may: ["verify"],
+    async run(_, { studio, verify = false }) {
+      const { resources, releases, problems, quarantined } = await rebuildRegistryIndex({ studioRoot: studio, store: openDiskStore(studio), verify });
+      return {
+        code: problems.length > 0 ? 3 : 0,
+        json: { resources, releases, verified: verify, problems, quarantined },
+        lines: [
+          `The index holds ${count(releases, "release")} of ${count(resources, "resource")}.`,
+          ...(quarantined ? [`The old index was damaged. It is now .studio/db/${quarantined}.`] : []),
+          ...(verify && problems.length === 0 ? ["All content of these releases is there and sound."] : []),
+          ...problemSection("Missing or damaged:", problems),
+        ],
+      };
+    },
+  },
+  "registry search": {
+    operands: 0, optional: 1, needs: ["studio"], may: ["kind", "library", "all"],
+    check: (_, { kind, library }) => (kind === undefined || RESOURCE_KINDS.includes(kind)) && (library === undefined || isId("library", library)),
+    async run([text], { studio, kind, library, all }) {
+      const libraries = library === undefined ? await catalogLibraries(studio) : [library];
+      const { resources, problems } = await searchRegistry({ studioRoot: studio, store: openDiskStore(studio), libraries, text, kind, all });
+      return {
+        code: problems.length > 0 ? 3 : 0,
+        json: { resources, problems },
+        lines: [...(resources.length > 0 ? resources.flatMap(foundLines) : ["No resource was found."]), ...problemSection("Not everything could be read, so there may be more:", problems)],
+      };
+    },
+  },
 };
 const OPTIONS = {
-  json: { type: "boolean" }, preview: { type: "boolean" }, irreversible: { type: "boolean" },
-  studio: { type: "string" }, source: { type: "string" }, allow: { type: "string" }, reason: { type: "string" },
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "studio", "source", "allow", "reason", "kind", "library"].map((name) => [name, { type: "string" }])),
 };
 
 function readCommandLine(args) {
   try {
-    const { values: { json = false, ...options }, positionals: [noun, verb, ...operands] } = parseArgs({ args, allowPositionals: true, options: OPTIONS });
-    const name = `${noun} ${verb}`;
+    const { values: { json = false, ...options }, positionals } = parseArgs({ args, allowPositionals: true, options: OPTIONS });
+    const words = Object.hasOwn(COMMANDS, positionals[0]) ? 1 : 2;
+    const [name, operands] = [positionals.slice(0, words).join(" "), positionals.slice(words)];
     const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null;
-    if (!command || operands.length !== command.operands || operands.includes("") || Object.values(options).includes("")) return null;
+    if (!command || operands.length < command.operands || operands.length > command.operands + (command.optional ?? 0) || operands.includes("") || Object.values(options).includes("")) return null;
     if (command.needs.some((option) => options[option] === undefined) || Object.keys(options).some((option) => ![...command.needs, ...command.may].includes(option))) return null;
     if (options.source !== undefined && !isId("source", options.source)) return null;
     if (command.check && !command.check(operands, options)) return null;
-    return { json, run: () => command.run(operands, options) };
+    return {
+      json,
+      async run() {
+        // Everything below a mistyped path would be made as if it were a new Studio.
+        if (options.studio !== undefined) await readStudio(options.studio);
+        return command.run(operands, options);
+      },
+    };
   } catch {
     return null;
   }
@@ -173,6 +236,6 @@ export async function main(args, { out, err }) {
     const known = toStudioError(error).toPublic();
     if (request.json) out(visible(`${JSON.stringify({ ok: false, error: known }, null, 2)}\n`));
     else err(visible(`${known.code}: ${[known.message, ...(known.details.issues ?? []).map(({ pointer, rule }) => oneLine(`${pointer} ${rule}`.trim()))].join("\n  ")}\n`));
-    return known.code === "IDENTITY_CONFLICT" ? 1 : 3;
+    return ["IDENTITY_CONFLICT", "DIRTY_CONFLICT"].includes(known.code) ? 1 : 3;
   }
 }

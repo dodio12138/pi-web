@@ -16,6 +16,7 @@ export * from "#protocol/path.ts";
 export * from "#protocol/project.ts";
 export * from "#protocol/scope.ts";
 export * from "#protocol/spans.ts";
+export * from "#protocol/studio.ts";
 export * from "#protocol/version.ts";
 export { isUtcTimestamp } from "#protocol/schema/common.ts";
 export type {

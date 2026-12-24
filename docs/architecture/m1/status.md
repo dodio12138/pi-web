@@ -1,6 +1,6 @@
 # Studio M1 状态
 
-更新：2026-12-24。分支 `feat/studio-m0`。ST-101 基于 `01131108`，ST-102 基于 `3329bfb9`，ST-103 基于 `21ec791f`。M0 的记录见 [m0/status.md](../m0/status.md)。
+更新：2026-12-24。分支 `feat/studio-m0`。ST-101 基于 `01131108`，ST-102 基于 `3329bfb9`，ST-103 基于 `21ec791f`，ST-104 基于 `84bc03a9`。M0 的记录见 [m0/status.md](../m0/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -10,7 +10,7 @@
 | ST-101 | PASS | [ADR-0020](adr/0020-draft-files.md)、[0021](adr/0021-publish-and-catalog.md)、[0022](adr/0022-content-store-port.md)；`packages/studio-core/src/registry/`、`scripts/studio.mjs`、`studio-cli.mjs` | `test/registry-draft.test.mjs`、`registry-publish`、`registry-store`、`registry-cli`；结果见下 | 当时没有长期保存内容的库；命令行只能校验和预览 | ST-102 |
 | ST-102 | PASS | [ADR-0023](adr/0023-disk-content-store.md)；`packages/studio-core/src/registry/disk-store.ts`、`content-store.ts`、`src/storage/files.ts` | `test/registry-disk-store.test.mjs`、`registry-disk-publish`；结果见下 | 没有 GC，残留和隔离的文件会一直留着；断电、真实写满磁盘都没有测 | ST-103 |
 | ST-103 | PASS | [ADR-0024](adr/0024-approved-sources.md)、[0025](adr/0025-lifecycle-and-snapshot.md)；`packages/studio-core/src/registry/sources.ts`、`lifecycle.ts`、`snapshot.ts`、`numbered-log.ts`、`scripts/studio-cli.mjs` | `test/registry-sources.test.mjs`、`registry-lifecycle`、`registry-snapshot`、`registry-cli`；结果见下 | 撤回与发布之间还有一个极短的空隙；日志最后一条丢失多半发现不了（撤销除外） | ST-104 |
-| ST-104 | 未开始 | — | — | 不能照抄 `UNIQUE(library_id, slug)`，见 C-22 | — |
+| ST-104 | PASS | [ADR-0026](adr/0026-registry-index.md)；`packages/studio-core/src/registry/registry-index.ts`、`studio.ts`、`snapshot.ts`、`content-store.ts`、`src/protocol/studio.ts`、`src/storage/search-text.ts`、`scripts/studio-cli.mjs` | `test/registry-index.test.mjs`、`registry-studio`、`registry-cli`；结果见下 | 资源多时检索慢，时间在读取日志上，不在索引上；索引建好后才损坏的内容要用 `--verify` 才能发现 | 审计，然后 ST-105 |
 | ST-105 | 未开始 | — | — | 内容库的 `read` 和快照都不检查授权；项目来源还不能用 | — |
 
 ### ST-101 的验收编号
@@ -150,7 +150,7 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 | `npm run lint` | 25.8.2 | 0 | 无警告、无错误 |
 
 - 逐一破坏实现 95 处，第一轮发现 83 处。没发现的 12 处中，7 处补了测试后都能发现：原因长度按字形计算、重复修改时不确认刷盘、读取顺序的两种颠倒、清单的三种限制。其余 5 处去掉后行为不变，属于多一层保险：按个数还是按最大编号数条目、写之前检查大小、写之前用读取的规则检查、单独判断“已撤回”（撤回后许可本来就是空的）、命令行错误文字的转义（现有错误都不含外来文字）。
-- 测量：500 个资源、2,000 个发布，取一次快照约 5.5 秒（Node 25.8.2，负载约 20；负载 160 时 14 至 22 秒）。时间主要花在逐级检查路径上，由 ST-104 的索引承担。
+- 测量：500 个资源、2,000 个发布，取一次快照约 5.5 秒（Node 25.8.2，负载约 20；负载 160 时 14 至 22 秒）。时间主要花在逐级检查路径上。ST-104 的索引不改变这一点。
 - 改动的原有测试：`registry-publish`、`registry-disk-publish` 和它们的公共设置，来源改为先在磁盘上批准，因为调用方不能再担保；“什么都没写”改为与批准之后的状态比较。`registry-cli` 中“真正发布会被拒绝为不支持”改为真正发布，缺少 `--source` 改为命令写错（2）。`boundary` 允许 registry 引用 `#resolver/types.ts`，并核对解析器的其他文件仍不能引用。内容库合约增加一项，没有放宽。
 - 对已有源码的改动：`catalog.ts` 的编号日志移到 `numbered-log.ts` 共用；`publishFile` 可在硬链接之前再做一次检查；`ContentStore.read` 多接受一种引用。协议 schema 没有改动。
 - 根目录全量测试见下面的审计。Linux、Windows、断电、真实写满磁盘、网络盘、`clean-checkout.mjs`：NOT RUN。
@@ -189,25 +189,96 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 推送后的 Linux CI（`5d45ca8b`，Node 22.22.3，运行 51529802722）全部成功：根目录测试 5052 项中 5021 通过、0 失败、31 跳过。**但 ST-103 用到求解程序的 6 项没有在 Linux 上运行**：常规任务没有编译求解程序，会跳过它们；求解任务只运行 `resolver*` 文件。`scripts/test-solver.mjs` 已改为运行所有用到求解程序的测试文件，下次推送后才能在 Linux 上确认。
 
+### ST-104 的验收编号
+
+| ID | 覆盖 | 没有覆盖 |
+|---|---|---|
+| R02 | 索引缺失、截断、损坏、版本或历史不符后重建，发布与撤销逐行相同；提交前强制结束；`--verify` 指出缺失或损坏的树和文件属于哪个发布 | 断电 |
+| O01（索引） | 重建后 `integrity_check`、外键、FTS 自检通过；损坏的旧文件保留；别的数据库不读也不动 | 权威数据库（M4）、备份恢复（M0 已测机制） |
+| O02（部分） | `init` 的每类步骤注入 `ENOSPC` 后重来 | 真实写满磁盘、断电、网络盘 |
+| R04（部分） | 只返回调用方给出的库，也不透露别的库有问题；从未批准的来源不列出、也不悄悄跳过 | 谁能看哪些库（ST-105） |
+
+另外测了：发布、五种状态、批准、撤回、撤销标记丢失之后立即检索；整份目录换成条数相同的另一份；两个进程同时改动并检索，各自都看到自己刚做的改动；检索途中别的进程写入较旧的索引；中文和带符号的名称。
+
+### ST-104 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 10 至 170（来自其他程序）。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test --test-concurrency=4 "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 340 项全部通过，0 跳过；151 秒、160 秒 |
+| `node --experimental-strip-types --test "packages/studio-adapter-pi/test/*.test.mjs"` | 25.8.2 | 0 | 85 项全部通过；22.22.3 上 NOT RUN |
+| 只跑新增的 `registry-index`、`registry-studio` | 25.8.2 | 0 | 14 项全部通过；负载约 58 时 29 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 无警告、无错误 |
+
+测量：500 个资源、2,000 个发布、约 100 个事件，Node 25.8.2，每项 1 至 5 次。
+
+| 操作 | 负载约 10 至 13 | 负载约 20 至 35 |
+|---|---|---|
+| 只列一遍日志 | 0.8 至 1.5 秒 | 3.1 秒 |
+| 检索，没有变化 | 1.7 至 2.2 秒 | 3.4 至 3.7 秒 |
+| 任何改动后的第一次检索 | 9.8 至 10.5 秒 | 15.7 至 19.2 秒 |
+| 重建 | 6.5 至 9.5 秒 | 12.5 至 13.6 秒 |
+| 重建加 `--verify` | 18 秒 | 23 秒 |
+| 取一次快照（对照） | 3.4 至 5.2 秒 | 11.5 至 12.5 秒 |
+
+- 索引文件 3.7 MB。查询本身约 5 至 12 毫秒，切分全部文字约 0.1 秒，其余是逐级检查路径、列出和读取文件。所以检索的快慢由日志的读取决定，不由索引决定。
+- 顺带发现：发布每次都要看同库的每个资源有没有同名 slug。500 个资源时发布一个约 4 秒（负载约 150）。没有改，索引也不改变这一点。
+- 逐一破坏实现 18 处，第一轮有 1 处没有发现：提交后再打开索引读答案，不重新核对。补了测试（另一个进程恰好在此时写入较旧的索引），现在全部能发现。
+- 改动的原有测试：`registry-cli` 的 4 项先建 `studio.yaml`，因为命令行不再接受不是 Studio 的目录，“什么都没写”改为与建好时的状态比较；错误命令的列表增加了新命令。`boundary` 允许 `registry-index.ts` 一个文件使用 `#storage/index.ts`，并核对 registry 的其他文件仍不能。`records.json` 增加 `StudioManifest` 的样例。`registry-worker.mjs` 增加检索、重建和停在提交之前。没有放宽或删除。
+- 对已有源码的改动：`snapshot.ts` 分出 `readCatalog`，另给出日志的状态，`readCatalogSnapshot` 的结果不变；`content-store.ts` 分出读取整份文档，增加按树读回；`search-text.ts` 增加符号核对；协议增加 `StudioManifest`，schema 重新生成，只有增加。
+- 根目录全量测试、Linux、Windows、断电、真实写满磁盘、网络盘、`clean-checkout.mjs`：NOT RUN。没有拆分驼峰词，也没有限制结果的个数。
+
+### ST-104 的审计
+
+主管通读全部新代码，另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行：
+
+| 攻击 | 检查数 | 结果 |
+|---|---|---|
+| 一个进程不停改动，其他进程同时检索 817 次；期间强制结束 21 次，删除或涂改索引 18 次 | 1,636 | 每个答案都等于当时某一刻的真实状态 |
+| 随机发布、改状态、批准、撤回之后立即检索，与另写的、不经过产品代码的判断对比 | 495 | 一致 |
+| `init` 的名称、链接、抢建；每个内容对象的四种损坏加 `--verify`；命令行 | 136 | 正确 |
+| 重跑 ST-103 的逐文件损坏和真实求解 | 590 | 正确 |
+
+另选 7 处破坏实现，全部被测试发现。实现没有发现错误。
+
+根目录全量测试（机器负载最高约 320，来自其他程序）：
+
+| Node | 总数 | 通过 | 失败 | 跳过 |
+|---|---|---|---|---|
+| 25.8.2 | 5068 | 5063 | 2 | 3 |
+| 22.22.3 | 5068 | 5065 | 0 | 3 |
+
+失败的都是未改动的上游测试：`lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）；`lib/mcp-test.test.mjs` 的一项，高负载时子进程来不及输出，单独重跑 3 次都通过。`tsc` 只有 4 个已知的旧错误，lint 无警告。
+
+**用真实内容试用**（经用户同意，在仓库外用副本）：61 个 Skill 全部通过校验并发布，`--verify` 完好，没有误报密钥，其中一个有 226 个文件、约 180 MB。发现两处要改进，**还没有做**：
+
+1. 检索结果没有简介，只有名称和 ID，看不出该选哪个。
+2. 英文按整词匹配，`tilemap` 找不到 `TileMaps`，`signal` 找不到 `signals`。试了 10 个常用词，4 个有遗漏。打算改为按词的开头匹配，中文和含符号的词不变。
+
 ## 规范中的矛盾
 
 编号接续 [M0 的列表](../m0/status.md#规范与代码规范内部的矛盾)。
 
 | ID | 矛盾 | 处理 |
 |---|---|---|
-| C-22 | 第 8.3 节的 `resources` 表要求 `UNIQUE(library_id, slug)`，第 5.1 节说 slug 只用于展示，不是身份 | ADR-0021：允许同名并警告。ST-104 建索引时去掉这个约束 |
+| C-22 | 第 8.3 节的 `resources` 表要求 `UNIQUE(library_id, slug)`，第 5.1 节说 slug 只用于展示，不是身份 | ADR-0021：允许同名并警告。ADR-0026：索引没有这个约束，同名的都列出 |
 | C-23 | 第 8.1 节要求按 ResourceKey 的写锁和恢复日志，Node 没有进程结束就释放的文件锁 | ADR-0021：用排他编号达到同样的效果，不需要恢复日志 |
 | C-24 | 第 7.1 节的入口表只给文件名，没有入口的键名；“文件清单”“manifest”没有格式 | ADR-0020：只查写明的文件名，键名不限 |
 | C-25 | 第 5.2 节说空目录“仅当需要保留时”才记录，草稿却没有办法说明需要保留 | ADR-0020：全部记录，并警告 |
 | C-26 | 第 4.1 节有 `catalog/resources/`，没有说明存什么；第 4.3 节说身份的权威是目录和 CAS 清单 | ADR-0021：不建这个目录，类型和 slug 随发布记录保存 |
 | C-27 | 第 8.3 节一个资源只有一个 `kind`，第 7.1 节没有说类型能否改变 | ADR-0021：不能改变 |
-| C-28 | 第 24 节的示例用 `--preview` 发布，却没有说明预览怎样知道 Studio 根目录 | 命令行增加必填的 `--studio`，`studio init` 之后再重审 |
+| C-28 | 第 24 节的示例用 `--preview` 发布，却没有说明预览怎样知道 Studio 根目录 | 命令行增加必填的 `--studio`。ADR-0026 重审后保留：它必须指向有 `studio.yaml` 的目录，不从当前目录猜 |
 | C-29 | 第 4.1 节的 `store/` 只有三种对象目录，第 5.2 节却要求同一文件系统内的临时文件，第 7.3 节又要求隔离，都没有写放在哪里 | ADR-0023：在 `store/` 下增加 `incoming/` 和 `quarantine/`。备份只需要对象目录 |
 | C-30 | 第 5.2 节要求提交时不覆盖有效对象，又要校验既有对象；既有对象损坏时怎么换掉没有写。Node 没有“目标未变才替换”的操作 | ADR-0023：用核对过的同一内容原子替换。几个进程同时修复时，可能用相同的字节换掉刚修好的对象 |
 | C-31 | 第 7.1 节的 `SourceDescriptor` 有 `trustPolicyRef`，第 8.3 节的 `sources` 表也有，都没有说明策略是什么 | ADR-0024：配置里直接写两种许可 `publish`、`lifecycle`，不引用策略 |
 | C-32 | 第 7.3 节的顺序是 Deprecated / Revoked → Archived，撤销后似乎还能归档；也没有 yanked。M0-ADR-0015 有五种状态 | ADR-0025：用五种状态。撤销是终点，归档会让它又能按旧锁安装 |
 | C-33 | 第 8.3 节按来源记 generation，第 8.1 节说 catalog generation；一个库可以有几个来源，互相改对方发布的状态 | ADR-0025：按库计数，库中每个来源用同一个数，事件里不另存 |
 | C-34 | 第 8.1 节说每个库的发布权限由来源配置决定，没有说撤回后已有的发布怎么办 | ADR-0025：不再新选，已有的锁不变；停用要明确撤销 |
+| C-35 | 第 8.3、23.1 节为索引列出十几张表，包括镜像、别名、关系、绑定、锁和 pin，这些内容现在还不存在，或没有人从索引读；`revisions`、`dependencies`、`lifecycle_events`、`sources` 的内容，快照已经直接从文件给出 | ADR-0026：只建检索要读的四张表。索引能重建，以后加表不用迁移数据 |
+| C-36 | 第 8.1 节说索引在 catalog 提交后更新，没有说由谁更新，也没有说更新之前能否检索 | ADR-0026：提交者不更新。检索先核对，过时就先重建再回答 |
+| C-37 | 第 4.1 节的 Studio 根目录还有 `AGENTS.md`、`policies/`、`profiles/`、`projects/`，没有说由谁建 | ADR-0026：`studio init` 只建 `studio.yaml` 和 `library/`，其余由用到它们的任务建 |
 
 ## 需要用户决定
 
@@ -215,4 +286,4 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 ## 恢复入口
 
-先核对 `git status`、分支与 HEAD，再看上面的任务表。下一步是 ST-104。
+先核对 `git status`、分支与 HEAD，再看上面的任务表。下一步是 ST-104 审计中列出的两处检索改进，然后 ST-105。

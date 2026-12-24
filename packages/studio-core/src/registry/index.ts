@@ -1,4 +1,4 @@
-// Registry API, apart from the protocol's: drafts, approved sources, releases with their lifecycle, and the resolver's snapshot of them.
+// Registry API, apart from the protocol's: making a Studio, drafts, approved sources, releases with their lifecycle, the resolver's snapshot of them, and the index to search them.
 export { type ReleaseEntry, type ReleaseLog, readReleaseLog } from "#registry/catalog.ts";
 export type { ContentLookup, ContentRef, ContentStore } from "#registry/content-store.ts";
 export { openDiskStore } from "#registry/disk-store.ts";
@@ -8,5 +8,9 @@ export {
   type LifecycleEntry, type LifecycleEvent, type LifecycleOptions, type LifecycleResult, MAX_REASON_LENGTH, type ReleaseState, type ResourceHeads, type ResourceHistory, changeLifecycle, readResource,
 } from "#registry/lifecycle.ts";
 export { type PreviewOptions, type PublishOptions, type PublishOutcome, type PublishPreview, type PublishResult, previewPublish, publishDraft } from "#registry/publish.ts";
-export { type SnapshotOptions, type SnapshotProblem, type SnapshotReport, readCatalogSnapshot } from "#registry/snapshot.ts";
+export {
+  type FoundResource, type IndexProblem, type RebuildIndexOptions, type RebuildReport, type SearchOptions, type SearchReport, rebuildRegistryIndex, searchRegistry,
+} from "#registry/registry-index.ts";
+export { type SnapshotOptions, type SnapshotProblem, type SnapshotReport, catalogLibraries, readCatalogSnapshot } from "#registry/snapshot.ts";
 export { type ApproveOptions, type Source, type SourceAction, type SourceChange, type SourceType, approveSource, readSources, withdrawSource } from "#registry/sources.ts";
+export { type InitOptions, initStudio, readStudio } from "#registry/studio.ts";

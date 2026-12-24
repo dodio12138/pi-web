@@ -511,6 +511,30 @@
       },
       "additionalProperties": false
     },
+    "StudioManifest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "studioId",
+        "name"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "studioId": {
+          "type": "string",
+          "pattern": "^studio_[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
     "ProjectManifest": {
       "type": "object",
       "required": [

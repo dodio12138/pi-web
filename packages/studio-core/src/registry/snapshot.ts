@@ -1,19 +1,24 @@
 // What the resolver may know about releases, read from the disk at one moment:
 // the approved sources, the release records, their lifecycle, and the manifests
-// from the content store (M1-ADR-0025). Reads only.
+// from the content store (M1-ADR-0025). The registry index holds the same
+// (M1-ADR-0026). Reads only.
 
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
 import { canonicalBytes, compareCodeUnits } from "#protocol/canonical.ts";
 import { DEFAULT_DECODE_LIMITS, decodeJson } from "#protocol/decode.ts";
 import { blobDigest, revisionDigestInput } from "#protocol/digest.ts";
 import { StudioError, type PublicError } from "#protocol/errors.ts";
 import { isId, type ResourceKey, type StudioId } from "#protocol/ids.ts";
 import type { ResourceManifest } from "#protocol/manifest.ts";
+import { digestOf } from "#protocol/sha256.ts";
 import { RELEASES_PATH, releaseLog, type ReleaseEntry } from "#registry/catalog.ts";
-import { storeError, type ContentStore } from "#registry/content-store.ts";
+import { readDocument, type ContentStore } from "#registry/content-store.ts";
 import { EVENTS_PATH, headsOf, readResource, type ReleaseState, type ResourceHeads } from "#registry/lifecycle.ts";
-import { namesIn } from "#registry/numbered-log.ts";
+import { entryName, namesIn } from "#registry/numbered-log.ts";
 import { SOURCES, readSources, sourceLog, unsupportedType, type Source } from "#registry/sources.ts";
 import type { CatalogSnapshot, Lifecycle, ResolverPolicy, SnapshotRelease } from "#resolver/types.ts";
+import { fileError } from "#storage/files.ts";
 
 /** Something the snapshot had to leave out. Its library is incomplete; without one, every library is. */
 export interface SnapshotProblem {
@@ -23,9 +28,11 @@ export interface SnapshotProblem {
   sourceId?: StudioId<"source">;
   error: PublicError;
 }
-export interface SnapshotOptions {
+export interface CatalogOptions {
   studioRoot: string;
   store: ContentStore;
+}
+export interface SnapshotOptions extends CatalogOptions {
   /** What the resolver allows; passed on in the snapshot as it is. */
   policy: ResolverPolicy;
 }
@@ -33,6 +40,13 @@ export interface SnapshotReport {
   snapshot: CatalogSnapshot;
   /** Empty exactly when every source is complete. */
   problems: SnapshotProblem[];
+}
+
+/** A snapshot before a resolver's policy is added. */
+export interface Catalog extends Omit<CatalogSnapshot, "policy"> {
+  problems: SnapshotProblem[];
+  /** What `catalogState` said when the logs stood like this. */
+  state: string;
 }
 
 /** Sweeps before giving up on a catalog that never stands still. */
@@ -43,10 +57,11 @@ const WIDTH = 8;
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const MANIFEST_LIMITS = { maxBytes: MAX_MANIFEST_BYTES, maxDepth: DEFAULT_DECODE_LIMITS.maxDepth, maxNodes: 2 * DEFAULT_DECODE_LIMITS.maxNodes };
 
-/** How far every log goes. */
+/** How far every log goes, and where it ends. */
 interface Sweep {
   sources: number;
-  resources: { key: ResourceKey; heads: ResourceHeads }[];
+  sourcesEnd: string;
+  resources: { key: ResourceKey; heads: ResourceHeads; ends: string[] }[];
   problems: SnapshotProblem[];
 }
 
@@ -60,30 +75,66 @@ async function noting(problems: SnapshotProblem[], where: Omit<SnapshotProblem, 
   }
 }
 
+/** The IDs below a directory of releases and the same one of events: a resource of which only events are left was lost. */
+async function idsIn<K extends "library" | "resource">(studioRoot: string, kind: K, path: string, problems: SnapshotProblem[]): Promise<StudioId<K>[]> {
+  const names = new Set<string>();
+  for (const area of [EVENTS_PATH, RELEASES_PATH]) for (const name of await namesIn(studioRoot, `${area}${path}`, releaseLog.damaged)) names.add(name);
+  const ids = [...names].filter((name): name is StudioId<K> => isId(kind, name)).sort(compareCodeUnits);
+  // It may be one of ours that was renamed.
+  if (ids.length < names.size) problems.push({ ...(path ? { libraryId: path.slice(1) as StudioId<"library"> } : {}), error: releaseLog.damaged().toPublic() });
+  return ids;
+}
+
+/**
+ * Which file a log's last entry is. Entries are never changed, but a whole log
+ * can be exchanged for another of the same length, by restoring a copy or by
+ * changing the Git branch, and that one ends in another file.
+ */
+async function endOf(studioRoot: string, path: string, last: number): Promise<string> {
+  if (last === 0) return "";
+  const { ino, ctimeNs } = await lstat(join(studioRoot, path, entryName(last)), { bigint: true }).catch((error: unknown) => { throw fileError(error); });
+  return `${ino}:${ctimeNs}`;
+}
+
 async function sweep(studioRoot: string): Promise<Sweep> {
   const { last: sources } = await sourceLog.list(studioRoot, SOURCES);
+  const sourcesEnd = await endOf(studioRoot, SOURCES.path, sources);
   const problems: SnapshotProblem[] = [];
   const resources: Sweep["resources"] = [];
-  /** The IDs below a directory of releases and the same one of events: a resource of which only events are left was lost. */
-  const idsIn = async <K extends "library" | "resource">(kind: K, path: string): Promise<StudioId<K>[]> => {
-    const names = new Set<string>();
-    for (const area of [EVENTS_PATH, RELEASES_PATH]) for (const name of await namesIn(studioRoot, `${area}${path}`, releaseLog.damaged)) names.add(name);
-    const ids = [...names].filter((name): name is StudioId<K> => isId(kind, name)).sort(compareCodeUnits);
-    // It may be one of ours that was renamed.
-    if (ids.length < names.size) problems.push({ ...(path ? { libraryId: path.slice(1) as StudioId<"library"> } : {}), error: releaseLog.damaged().toPublic() });
-    return ids;
-  };
   await noting(problems, {}, async () => {
-    for (const libraryId of await idsIn("library", "")) {
+    for (const libraryId of await idsIn(studioRoot, "library", "", problems)) {
       await noting(problems, { libraryId }, async () => {
-        for (const resourceId of await idsIn("resource", `/${libraryId}`)) {
+        for (const resourceId of await idsIn(studioRoot, "resource", `/${libraryId}`, problems)) {
           const key = { libraryId, resourceId };
-          await noting(problems, key, async () => { resources.push({ key, heads: (await headsOf(studioRoot, key)).heads }); });
+          await noting(problems, key, async () => {
+            const { heads } = await headsOf(studioRoot, key);
+            const end = (area: string, last: number) => endOf(studioRoot, `${area}/${libraryId}/${resourceId}`, last);
+            resources.push({ key, heads, ends: [await end(RELEASES_PATH, heads.releases), await end(EVENTS_PATH, heads.events)] });
+          });
         }
       });
     }
   });
-  return { sources, resources, problems };
+  return { sources, sourcesEnd, resources, problems };
+}
+
+const stateOf = (found: Sweep) => digestOf(Buffer.from(JSON.stringify(found)));
+
+/**
+ * What tells one state of all logs from another, for whoever keeps something
+ * made from them. One sweep is enough to find that nothing has changed: every
+ * log only grows, so if it now ends where it ended then, it did not change in
+ * between, and all of them stood like that when this sweep began.
+ */
+export async function catalogState(studioRoot: string): Promise<string> {
+  return stateOf(await sweep(studioRoot));
+}
+
+/** Every library with an approved source or a record here. What cannot be listed is a problem that `readCatalog` reports. */
+export async function catalogLibraries(studioRoot: string): Promise<StudioId<"library">[]> {
+  const found = new Set((await readSources(studioRoot)).map(({ libraryId }) => libraryId));
+  await noting([], {}, async () => { for (const libraryId of await idsIn(studioRoot, "library", "", [])) found.add(libraryId); });
+  return [...found].sort(compareCodeUnits);
 }
 
 /**
@@ -101,22 +152,10 @@ async function standingStill(studioRoot: string): Promise<Sweep> {
 }
 
 async function readManifest(store: ContentStore, { record, kind, slug }: ReleaseEntry): Promise<ResourceManifest> {
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for await (const chunk of store.read({ kind: "manifest", digest: record.revisionDigest, maxBytes: MAX_MANIFEST_BYTES })) {
-      length += chunk.length;
-      if (length > MAX_MANIFEST_BYTES) throw new StudioError("BUDGET_EXCEEDED", { dimension: "content.bytes" });
-      chunks.push(chunk);
-    }
-  } catch (error) {
-    throw storeError(error);
-  }
-  const bytes = Buffer.concat(chunks);
-  // The store's word is not enough, nor is a sound manifest of another release.
-  if ((blobDigest(bytes) as string) !== record.revisionDigest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+  const bytes = await readDocument(store, { kind: "manifest", digest: record.revisionDigest, maxBytes: MAX_MANIFEST_BYTES });
   const manifest = revisionDigestInput(decodeJson(bytes, MANIFEST_LIMITS) as unknown as ResourceManifest);
   const { identity } = manifest;
+  // A sound manifest of another release is not enough.
   const isOwn = identity.libraryId === record.libraryId && identity.resourceId === record.resourceId && identity.slug === slug && manifest.kind === kind && manifest.version === record.version;
   if (!isOwn || (blobDigest(canonicalBytes(manifest)) as string) !== record.revisionDigest) throw releaseLog.damaged();
   return manifest;
@@ -126,14 +165,11 @@ async function readManifest(store: ContentStore, { record, kind, slug }: Release
 const standing = (lifecycle: Lifecycle, source: Source): Lifecycle =>
   (source.status === "withdrawn" && (lifecycle === "published" || lifecycle === "deprecated") ? "yanked" : lifecycle);
 
-/**
- * The catalog as the resolver takes it. The same files give the same snapshot.
- * Whatever cannot be read, or comes from a source that was never approved here,
- * is left out, makes its library incomplete and is listed in `problems`.
- * Throws when the approved sources themselves cannot be read.
- */
-export async function readCatalogSnapshot({ studioRoot, store, policy }: SnapshotOptions): Promise<SnapshotReport> {
-  const { sources: changes, resources, problems } = await standingStill(studioRoot);
+/** All that `readCatalogSnapshot` gives, and the state it was read from. */
+export async function readCatalog({ studioRoot, store }: CatalogOptions): Promise<Catalog> {
+  const logs = await standingStill(studioRoot);
+  const state = stateOf(logs);
+  const { sources: changes, resources, problems } = logs;
   const sources = await readSources(studioRoot, changes);
   for (const { sourceId, libraryId, type } of sources) if (type !== "local") problems.push({ libraryId, sourceId, error: unsupportedType(type).toPublic() });
 
@@ -167,16 +203,25 @@ export async function readCatalogSnapshot({ studioRoot, store, policy }: Snapsho
   problems.sort((a, b) => compareCodeUnits(order(a), order(b)));
   releases.sort((a, b) => compareCodeUnits(a.at, b.at));
   return {
-    snapshot: {
-      sources: sources.map(({ sourceId, libraryId }) => {
-        const isIncomplete = problems.some((problem) => problem.libraryId === undefined || problem.libraryId === libraryId);
-        // Counts the entries of the library's logs, which are only ever added: it never falls, and rises with every change. Of what cannot be listed nothing is counted.
-        const generation = resources.reduce((sum, { key, heads }) => (key.libraryId === libraryId ? sum + heads.releases + heads.events : sum), 0);
-        return { sourceId, libraryId, generation, complete: !isIncomplete, ...(isIncomplete ? { incompleteReason: "metadata" as const } : {}) };
-      }),
-      releases: releases.map(({ release }) => release),
-      policy,
-    },
+    sources: sources.map(({ sourceId, libraryId }) => {
+      const isIncomplete = problems.some((problem) => problem.libraryId === undefined || problem.libraryId === libraryId);
+      // Counts the entries of the library's logs, which are only ever added: it never falls, and rises with every change. Of what cannot be listed nothing is counted.
+      const generation = resources.reduce((sum, { key, heads }) => (key.libraryId === libraryId ? sum + heads.releases + heads.events : sum), 0);
+      return { sourceId, libraryId, generation, complete: !isIncomplete, ...(isIncomplete ? { incompleteReason: "metadata" as const } : {}) };
+    }),
+    releases: releases.map(({ release }) => release),
     problems,
+    state,
   };
+}
+
+/**
+ * The catalog as the resolver takes it. The same files give the same snapshot.
+ * Whatever cannot be read, or comes from a source that was never approved here,
+ * is left out, makes its library incomplete and is listed in `problems`.
+ * Throws when the approved sources themselves cannot be read.
+ */
+export async function readCatalogSnapshot({ policy, ...from }: SnapshotOptions): Promise<SnapshotReport> {
+  const { sources, releases, problems } = await readCatalog(from);
+  return { snapshot: { sources, releases, policy }, problems };
 }

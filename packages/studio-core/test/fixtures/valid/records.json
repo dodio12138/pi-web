@@ -1,4 +1,9 @@
 {
+  "StudioManifest": {
+    "schemaVersion": 1,
+    "studioId": "studio_505989e1-0345-4dbc-8212-57f64facbc88",
+    "name": "示例工作室"
+  },
   "Scope": {
     "scopeId": "scope_04a85d55-f76a-439f-894e-a4f51512d1c4",
     "kind": "project",

@@ -12,12 +12,14 @@ import { DependencySpecSchema, ExactReleaseRefSchema, ReleaseRecordSchema, Resou
 import { BindingSchema, ProjectLockSchema, ProjectManifestSchema } from "#protocol/project.ts";
 import { GrantSchema, ScopeSchema } from "#protocol/scope.ts";
 import { SourceSpanSchema } from "#protocol/spans.ts";
+import { StudioManifestSchema } from "#protocol/studio.ts";
 import { SCHEMA_VERSION, assessSchemaVersion } from "#protocol/version.ts";
 
 export const DOCUMENT_SCHEMAS = {
   ResourceManifest: ResourceManifestSchema,
   TreeManifest: TreeManifestSchema,
   ReleaseRecord: ReleaseRecordSchema,
+  StudioManifest: StudioManifestSchema,
   ProjectManifest: ProjectManifestSchema,
   ProjectLock: ProjectLockSchema,
   RuntimeEvent: RuntimeEventSchema,

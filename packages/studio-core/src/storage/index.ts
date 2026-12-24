@@ -9,4 +9,4 @@ export { type DatabaseDefinition, type Migration, defineDatabase, migrationCheck
 export { type SqlConnection, type SqlDriver, type SqlRow, type SqlValue, nodeSqliteDriver } from "#storage/driver.ts";
 export { isBusy, isConstraint } from "#storage/errors.ts";
 export { type MigrateOptions, type MigrationResult, type RebuildOptions, migrateDatabase, rebuildDatabase } from "#storage/migrate.ts";
-export { indexText, matchQuery } from "#storage/search-text.ts";
+export { containsSymbols, indexText, matchQuery } from "#storage/search-text.ts";

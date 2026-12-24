@@ -5,8 +5,10 @@
 import { createHash } from "node:crypto";
 import { canonicalBytes } from "#protocol/canonical.ts";
 import { blobDigest } from "#protocol/digest.ts";
-import { StudioError, toStudioError } from "#protocol/errors.ts";
+import { parseJsonDocument } from "#protocol/document.ts";
+import { StudioError, toStudioError, type PublicError } from "#protocol/errors.ts";
 import { withFileInsideRoot } from "#protocol/fs-path.ts";
+import type { TreeManifest } from "#protocol/manifest.ts";
 import type { BlobDigest, RevisionDigest, TreeDigest } from "#protocol/schema/common.ts";
 import { chunksOf, draftChanged, isReplaced } from "#registry/draft-files.ts";
 import type { ValidatedDraft } from "#registry/draft.ts";
@@ -126,6 +128,57 @@ export async function storeDraft(store: ContentStore, directory: string, draft: 
   } catch (error) {
     throw storeError(error);
   }
+}
+
+/** A whole document, of which only the digest is known. */
+export async function readDocument(store: ContentStore, ref: ContentLookup): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for await (const chunk of store.read(ref)) {
+      length += chunk.length;
+      if (length > ref.maxBytes) throw new StudioError("BUDGET_EXCEEDED", { dimension: "content.bytes" });
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    throw storeError(error);
+  }
+  const bytes = Buffer.concat(chunks);
+  // The store's word is not enough.
+  if ((blobDigest(bytes) as string) !== ref.digest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+  return bytes;
+}
+
+/** An object that is not there, or is not what its digest says. */
+export interface ContentProblem {
+  object: Pick<ContentRef, "kind" | "digest">;
+  error: PublicError;
+}
+
+/** More than the largest tree of a draft: 20,000 paths of up to 3 KiB each. */
+const TREE_LIMITS = { maxBytes: 128 * 1024 * 1024, maxDepth: 3, maxNodes: Infinity };
+
+/** Reads trees back, each with every blob it names. A blob that several of them share is read once. */
+export function treeChecker(store: ContentStore): (digest: TreeDigest) => Promise<ContentProblem[]> {
+  const failures = new Map<string, PublicError | null>();
+  return async (digest) => {
+    let tree: TreeManifest;
+    try {
+      tree = parseJsonDocument("TreeManifest", await readDocument(store, { kind: "tree", digest, maxBytes: TREE_LIMITS.maxBytes }), {}, TREE_LIMITS);
+    } catch (error) {
+      return [{ object: { kind: "tree", digest }, error: storeError(error).toPublic() }];
+    }
+    const problems = new Map<string, ContentProblem>();
+    for (const entry of tree.entries) {
+      if (entry.type !== "file") continue;
+      const { blobDigest: blob, sizeBytes } = entry;
+      const name = `${blob} ${sizeBytes}`;
+      if (!failures.has(name)) failures.set(name, await assertStored(store, { kind: "blob", digest: blob, sizeBytes }).then(() => null, (error) => storeError(error).toPublic()));
+      const error = failures.get(name);
+      if (error) problems.set(name, { object: { kind: "blob", digest: blob }, error });
+    }
+    return [...problems.values()];
+  };
 }
 
 /** What a store threw, in public form. */

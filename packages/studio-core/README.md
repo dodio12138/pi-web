@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，以及资源草稿的校验与发布、发布的状态和本机的可信来源。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio，以及资源草稿的校验与发布、发布的状态、本机的可信来源和资源的检索。不认识任何宿主，不访问网络。
 
 M1 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015 和 `docs/architecture/m1/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -27,6 +27,7 @@ lockDigest(lock);                                     // sha256:…
 | `ids.ts`、`version.ts`、`errors.ts`、`flags.ts` | ID 前缀、schema 版本、错误码、功能开关 |
 | `path.ts`、`fs-path.ts` | 路径文本检查、真实目录检查 |
 | `spans.ts` | SourceSpan |
+| `studio.ts` | `studio.yaml` |
 | `manifest.ts`、`project.ts`、`lock.ts` | 资源与发布、项目与锁、闭包检查 |
 | `scope.ts`、`access.ts`、`events.ts` | 作用域与授权、事件 |
 | `host.ts` | 宿主能力的结构与最保守的默认值 |
@@ -54,7 +55,7 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `definition.ts`、`sql-script.ts` | 数据库定义、迁移历史、迁移与句柄的 SQL 限制 |
 | `migrate.ts` | 新建、升级、重建索引 |
 | `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、逐级建目录并刷盘 |
-| `search-text.ts` | 中文切分与安全的查询 |
+| `search-text.ts` | 中文切分、安全的查询、含符号的词的核对 |
 | `errors.ts` | SQLite 结果码到 `StudioError` |
 | `proof/` | **M0 验证用 schema**，不导出，不是正式数据库 |
 
@@ -88,7 +89,11 @@ else result.error, result.explanation;          // 可公开的错误；无解�
 单独的入口。草稿是一个目录：`resource.yaml` 加上文件。
 
 ```ts
-import { approveSource, changeLifecycle, openDiskStore, previewPublish, publishDraft, readCatalogSnapshot, validateDraft } from "studio-core/registry";
+import {
+  approveSource, changeLifecycle, initStudio, openDiskStore, previewPublish, publishDraft, readCatalogSnapshot, rebuildRegistryIndex, searchRegistry, validateDraft,
+} from "studio-core/registry";
+
+await initStudio({ path: studioRoot, name });            // studio.yaml 和 library/；已有时报错
 
 const report = await validateDraft(directory);           // 只读；所有问题一次给出
 if (report.ok) report.draft;                             // 完整清单、树、revisionDigest
@@ -101,6 +106,10 @@ await publishDraft({ draft, studioRoot, sourceId, store }); // 内容先存，�
 
 await changeLifecycle({ studioRoot, sourceId, release: { libraryId, resourceId, version }, state: "yanked", reason });
 const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy }); // 交给 studio-core/resolver
+
+const found = await searchRegistry({ studioRoot, store, libraries, text: "状态机" }); // 每个资源一条；没有 text 就全部列出
+if (found.problems.length > 0) { /* 有的内容读不到，可能还有没列出的 */ }
+await rebuildRegistryIndex({ studioRoot, store, verify: true }); // 另外读回每个文件
 ```
 
 - 谁可以做什么只看 `<studioRoot>/.studio/local/sources/`，调用方无法担保。`allow` 是全部许可，不是追加；`withdrawSource` 撤回。
@@ -108,10 +117,12 @@ const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, po
 - `problems` 不为空时，有关的库在快照中标为不完整，解析器会拒绝，不会改选别的版本。
 - 撤回来源后，它的发布不再被新选中，已有的锁照常可用。要停用已有的内容，用 `revoked`。
 - `store` 是 `ContentStore`。`openDiskStore` 把内容存在 `<studioRoot>/.studio/store`；测试用的内存实现不导出。
+- 检索从不用过时的索引回答：先与磁盘上的日志核对，不同就先重建。`libraries` 是调用方可以看到的库，没有就没有结果。
+- 索引是 `<studioRoot>/.studio/db/registry-index.sqlite`，可以随时删除。它只用于检索，不会让发布、快照或解析变快。
 - 重新发布同一草稿会修复损坏或丢失的内容，坏文件移到 `.studio/store/quarantine/`。
 - **`store.read` 不检查授权**，拿到 `store` 就能读全部内容。按授权读取是 ST-105。
 - **`store.read` 正常结束之前，已给出的分块没有核对过**，不要提前使用；出错时最后一块不会给出。
-- 还没有 GC：`incoming/` 的残留和 `quarantine/` 都不会自动清理。
+- 还没有 GC：`incoming/` 的残留、`quarantine/` 和 `.studio/db/` 中损坏的旧索引（`*.damaged-*`）都不会自动清理。
 - 结果中的路径可能含控制字符，显示前要转义。
 
 | 文件 | 内容 |
@@ -125,27 +136,32 @@ const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, po
 | `lifecycle.ts` | `.studio/catalog/events/` 中的状态变化、撤销标记 |
 | `sources.ts` | `.studio/local/sources/` 中的可信来源 |
 | `publish.ts` | 预览与发布 |
-| `snapshot.ts` | 从磁盘得到解析器用的快照 |
+| `snapshot.ts` | 从磁盘得到解析器用的快照；日志现在的状态 |
+| `registry-index.ts` | 索引：重建、核对、检索；registry 中唯一使用数据库的文件 |
+| `studio.ts` | 新建 Studio，读取 `studio.yaml` |
 
 ### 命令行
 
 ```bash
-npm run --silent studio -- resource validate <目录> [--json]
+npm run --silent studio -- init --name <名称> --path <目录>
+npm run --silent studio -- resource validate <目录>
 npm run --silent studio -- source approve <库 ID> --allow publish,lifecycle --studio <根目录>   # 打印新来源的 ID
 npm run --silent studio -- source list --studio <根目录>
 npm run --silent studio -- source withdraw <来源 ID> --studio <根目录>
 npm run --silent studio -- resource publish <目录> --studio <根目录> --source <来源 ID>         # 加 --preview 只看结果
 npm run --silent studio -- resource lifecycle <库 ID>/<资源 ID>@<版本> yanked --studio <根目录> --source <来源 ID> [--reason <文字>]
+npm run --silent studio -- registry search [<文字>] --studio <根目录> [--kind <类型>] [--library <库 ID>] [--all]
+npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 ```
 
-都可以加 `--json`。相对路径从本目录算起。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
+都可以加 `--json`。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
 
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功 |
-| 1 | 草稿无效，或与已有的记录冲突，例如内容不同、发布已撤销 |
+| 1 | 草稿无效，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio |
 | 2 | 命令写错 |
-| 3 | 没有许可，或得不到结论；错误说明原因，例如目录不存在、记录损坏、功能不支持 |
+| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印 |
 
 ## 开发
 
@@ -159,7 +175,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts` 或 `#registry/<文件>.ts`，后三种只能在自己的目录里用，例外只有两个：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts` 或 `#registry/<文件>.ts`，后三种只能在自己的目录里用，例外只有三个：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

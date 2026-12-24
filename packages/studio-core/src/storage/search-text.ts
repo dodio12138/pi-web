@@ -50,3 +50,15 @@ export function matchQuery(input: string): string | null {
   const phrases = input.normalize("NFKC").split(/\s+/u).map(indexText).filter((phrase) => phrase !== "");
   return phrases.length === 0 ? null : [...new Set(phrases)].map((phrase) => `"${phrase}"`).join(" AND ");
 }
+
+/**
+ * Whether every word of the query that has symbols in it, such as `C++` or
+ * `.NET`, stands in one of the texts as it was typed, apart from case and width.
+ * `matchQuery` ignores symbols, so what it finds for such a word are only
+ * candidates (M0-ADR-0012, decision 6).
+ */
+export function containsSymbols(input: string, texts: readonly string[]): boolean {
+  const plain = (text: string) => text.normalize("NFKC").toLowerCase();
+  const all = plain(texts.join("\n"));
+  return plain(input).split(/\s+/u).every((word) => !/[^\p{L}\p{N}]/u.test(word) || all.includes(word));
+}

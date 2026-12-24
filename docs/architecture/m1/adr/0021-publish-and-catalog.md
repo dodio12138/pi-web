@@ -79,11 +79,11 @@
 
 ## 后果
 
-- 查一个版本要读该资源的全部记录。几百个以内没有问题，再多由 ST-104 的索引承担。
+- 查一个版本要读该资源的全部记录；检查同名 slug 要看同库的每个资源。发布从不读索引（[M1-ADR-0026](0026-registry-index.md)），所以索引不会让发布变快。
 - 删掉最后一条记录无法发现，除非它有状态事件；中间的可以。
 - 两份目录各自发布后再合并，编号会相撞。目前没有合并功能，Git 会报冲突。
-- ST-104 的索引不能照抄规范的 `UNIQUE(library_id, slug)`；按 slug 查找遇到多个结果时要报错。
-- registry 可以引用 `#storage/files.ts`，不能引用数据库；另可引用 `#resolver/types.ts`（[M1-ADR-0025](0025-lifecycle-and-snapshot.md)）。边界测试会检查。
+- 索引没有规范中的 `UNIQUE(library_id, slug)`，检索会列出全部同名的资源。以后若能用 slug 指定一个资源，遇到多个结果时要报错。
+- registry 可以引用 `#storage/files.ts`；只有索引 `registry-index.ts` 可以引用数据库；另可引用 `#resolver/types.ts`（[M1-ADR-0025](0025-lifecycle-and-snapshot.md)）。边界测试会检查。
 
 ## 验证
 
