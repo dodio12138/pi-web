@@ -1,0 +1,29 @@
+{
+  "files": [
+    { "path": "SKILL.md", "text": "---\nname: godot\n---\n说明 🎮\n", "executable": false },
+    { "path": "scripts/run.sh", "text": "#!/bin/sh\necho ok\n", "executable": true },
+    { "path": "references/～.md", "text": "full-width tilde\n", "executable": false },
+    { "path": "references/🎮.md", "text": "an emoji sorts before it by UTF-16, after it by UTF-8\n", "executable": false },
+    { "path": "empty.txt", "text": "", "executable": false },
+    { "path": "LICENSE", "text": "MIT\n", "executable": false }
+  ],
+  "emptyDirectories": ["assets/later"],
+  "manifest": {
+    "schemaVersion": 1,
+    "identity": {
+      "libraryId": "lib_1aea95be-4263-427f-8a21-d76cbf0057f2",
+      "resourceId": "res_4324472b-939e-4e7f-8170-ed97509bd1a1",
+      "slug": "godot-development"
+    },
+    "kind": "skill",
+    "version": "1.4.0",
+    "metadata": { "name": "Godot 开发", "description": "工程工作流 🎮", "tags": ["～", "🎮", "godot"], "authors": ["乙", "甲"] },
+    "entrypoints": { "skill": "SKILL.md" },
+    "dependencies": [
+      { "type": "required", "target": { "libraryId": "lib_1aea95be-4263-427f-8a21-d76cbf0057f2", "resourceId": "res_37ec91e1-ddf2-4e00-8e45-d3ea5ce9bf8d" }, "range": "^2.1.0" },
+      { "type": "conflict", "target": { "libraryId": "lib_1aea95be-4263-427f-8a21-d76cbf0057f2", "resourceId": "res_37ec91e1-ddf2-4e00-8e45-d3ea5ce9bf8d" }, "range": "2.1.7" }
+    ],
+    "permissionsRequested": ["project.read", "process.execute"],
+    "license": { "expression": "MIT", "status": "declared", "file": "LICENSE" }
+  }
+}

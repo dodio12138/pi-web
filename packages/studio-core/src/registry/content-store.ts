@@ -1,0 +1,100 @@
+// The port to content-addressed storage, and putting a release's content into
+// it. The store itself is ST-102's; what it must do is fixed by the contract
+// tests in test/support/content-store-contract.mjs (M1-ADR-0022).
+
+import { createHash } from "node:crypto";
+import { canonicalBytes } from "#protocol/canonical.ts";
+import { blobDigest } from "#protocol/digest.ts";
+import { StudioError, toStudioError } from "#protocol/errors.ts";
+import { withFileInsideRoot } from "#protocol/fs-path.ts";
+import type { BlobDigest, RevisionDigest, TreeDigest } from "#protocol/schema/common.ts";
+import { chunksOf, draftChanged, isReplaced } from "#registry/draft-files.ts";
+import type { ValidatedDraft } from "#registry/draft.ts";
+import { fileError } from "#storage/files.ts";
+
+/** Each kind is a space of its own: a blob is never answered for as a tree. */
+export type ContentRef = { sizeBytes: number } & (
+  | { kind: "blob"; digest: BlobDigest }
+  | { kind: "tree"; digest: TreeDigest }
+  | { kind: "manifest"; digest: RevisionDigest }
+);
+
+export interface ContentStore {
+  has(ref: ContentRef): Promise<boolean>;
+  /**
+   * Stores `content` durably under `ref`, or fails and leaves nothing visible:
+   * when its bytes or length are not those of `ref`, and when `content` itself
+   * throws, in which case that error is passed on. Storing what is already
+   * there succeeds. The store may keep the chunks.
+   */
+  put(ref: ContentRef, content: AsyncIterable<Uint8Array>): Promise<void>;
+  /** The stored bytes. Missing content is SOURCE_UNAVAILABLE (`missingBlob`), known damage INTEGRITY_FAILED. */
+  read(ref: ContentRef): AsyncIterable<Uint8Array>;
+}
+
+async function* once(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
+  yield bytes;
+}
+
+/** The chunks of a draft's file, ending in an error unless they are the bytes that were validated. */
+async function* unchanged(ref: ContentRef, chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const hash = createHash("sha256");
+  let length = 0;
+  for await (const chunk of chunks) {
+    length += chunk.length;
+    if (length > ref.sizeBytes) throw draftChanged();
+    hash.update(chunk);
+    yield chunk;
+  }
+  if (length !== ref.sizeBytes || `sha256:${hash.digest("hex")}` !== ref.digest) throw draftChanged();
+}
+
+/** Reads content back and compares it. What the store says about itself is not enough. */
+async function assertStored(store: ContentStore, ref: ContentRef): Promise<void> {
+  const hash = createHash("sha256");
+  let length = 0;
+  for await (const chunk of store.read(ref)) {
+    length += chunk.length;
+    if (length > ref.sizeBytes) break;
+    hash.update(chunk);
+  }
+  if (length !== ref.sizeBytes || `sha256:${hash.digest("hex")}` !== ref.digest) {
+    throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "The content store does not hold the bytes that were published." });
+  }
+}
+
+async function putFile(store: ContentStore, ref: ContentRef, directory: string, path: string): Promise<void> {
+  let isOpen = false;
+  try {
+    await withFileInsideRoot(directory, path, { refuseHardLinks: true }, (handle) => {
+      isOpen = true;
+      return store.put(ref, unchanged(ref, chunksOf(handle, ref.sizeBytes)));
+    });
+  } catch (error) {
+    if (!isOpen && error instanceof StudioError && isReplaced(error)) throw draftChanged(error);
+    throw error;
+  }
+}
+
+/** Puts blobs, tree and manifest into the store, then proves that it holds all of them. */
+export async function storeDraft(store: ContentStore, directory: string, draft: ValidatedDraft): Promise<void> {
+  const documents = ([["tree", draft.tree], ["manifest", draft.manifest]] as const).map(([kind, document]) => {
+    const bytes = canonicalBytes(document);
+    // Both documents are in the canonical order of their digest, so their bytes hash to it.
+    return { ref: { kind, digest: blobDigest(bytes) as string, sizeBytes: bytes.length } as ContentRef, bytes };
+  });
+  if (documents[0].ref.digest !== draft.manifest.treeDigest || documents[1].ref.digest !== draft.revisionDigest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+
+  const blobs = new Map<string, { ref: ContentRef; path: string }>();
+  for (const entry of draft.tree.entries) {
+    if (entry.type === "file") blobs.set(entry.blobDigest, { ref: { kind: "blob", digest: entry.blobDigest, sizeBytes: entry.sizeBytes }, path: entry.path });
+  }
+  try {
+    for (const { ref, path } of blobs.values()) if (!await store.has(ref)) await putFile(store, ref, directory, path);
+    for (const { ref, bytes } of documents) if (!await store.has(ref)) await store.put(ref, once(bytes));
+    for (const { ref } of [...blobs.values(), ...documents]) await assertStored(store, ref);
+  } catch (error) {
+    const isSystemError = typeof (error as NodeJS.ErrnoException | null)?.syscall === "string";
+    throw isSystemError ? fileError(error) : toStudioError(error);
+  }
+}

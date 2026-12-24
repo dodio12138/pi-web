@@ -1,8 +1,8 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，以及依赖求解。不认识任何宿主，不读配置，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，以及资源草稿的校验与发布。不认识任何宿主，不读配置，不访问网络。
 
-M0 阶段，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
+M1 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015 和 `docs/architecture/m1/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
 ## 用法
 
@@ -83,6 +83,49 @@ else result.error, result.explanation;          // 可公开的错误；无解�
 | `verify.ts` | 独立校验器，不引用求解一侧的代码 |
 | `resolve.ts` | 从请求到结果 |
 
+## 草稿与发布（`src/registry/`）
+
+单独的入口。草稿是一个目录：`resource.yaml` 加上文件。
+
+```ts
+import { previewPublish, publishDraft, validateDraft } from "studio-core/registry";
+
+const report = await validateDraft(directory);           // 只读；所有问题一次给出
+if (report.ok) report.draft;                             // 完整清单、树、revisionDigest
+else report.problems;                                    // [{ path, rule, pointer?, line?, column? }]
+
+await previewPublish({ draft, studioRoot, source });     // 不写任何东西；outcome：new、identical、conflict
+await publishDraft({ draft, studioRoot, source, store }); // 内容先存，记录最后写；失败后可以直接重来
+```
+
+- `source` 是调用方担保的 `{ sourceId, libraryId }`，只能发布到这个库。
+- `store` 是 `ContentStore`。**目前没有能长期保存内容的实现**，那是 ST-102；测试用的内存实现不导出。
+- 结果中的路径可能含控制字符，显示前要转义。
+
+| 文件 | 内容 |
+|---|---|
+| `draft-files.ts` | 列出并读取草稿的文件：排除、拒绝、限制、读取途中的变化 |
+| `draft.ts` | 从 `resource.yaml` 和文件得到完整清单 |
+| `content-store.ts` | 内容库的端口，存入与读回核对 |
+| `catalog.ts` | `.studio/catalog/releases/` 中的发布记录 |
+| `publish.ts` | 预览与发布 |
+
+### 命令行
+
+```bash
+npm run --silent studio -- resource validate <目录> [--json]
+npm run --silent studio -- resource publish <目录> --preview --studio <根目录> [--json]
+```
+
+相对路径从本目录算起。不带 `--preview` 的 `publish` 会被拒绝，因为还没有内容库。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 草稿有效；发布会成功，或不会有变化 |
+| 1 | 草稿无效，或与已发布的内容冲突 |
+| 2 | 命令写错 |
+| 3 | 得不到结论，错误说明原因，例如目录不存在、记录损坏、功能不支持 |
+
 ## 开发
 
 ```bash
@@ -95,9 +138,10 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts` 或 `#resolver/<文件>.ts`，后两种只能在自己的目录里用。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts` 或 `#registry/<文件>.ts`，后三种只能在自己的目录里用，唯一的例外是 registry 可以用 `#storage/files.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。
 - `test/fixtures/sqlite/` 中检索语料的预期结果先于测量写定，不要按结果去改它。
-- `test/fixtures/canonical/digests.json` 是在包外算出的金标，不要用本包的输出去更新它。
+- `test/fixtures/canonical/digests.json` 是在包外算出的金标，不要用本包的输出去更新它。`test/fixtures/registry/golden.json` 也是，由同目录的 `golden.py` 生成。
+- 新的 `ContentStore` 要通过 `test/support/content-store-contract.mjs`。

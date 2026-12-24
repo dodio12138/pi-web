@@ -37,15 +37,15 @@ export function treeDigest(manifest: TreeManifest): TreeDigest {
 }
 
 /**
- * Covers the whole manifest, extensions included. Lists that mean a set are
- * sorted first; `authors` keeps its order, which credits people.
+ * The manifest in the form its digest covers: everything, extensions included.
+ * Lists that mean a set are sorted; `authors` keeps its order, which credits people.
  */
-export function revisionDigest(manifest: ResourceManifest): RevisionDigest {
+export function revisionDigestInput(manifest: ResourceManifest): ResourceManifest {
   // Critical extensions decide who may use a manifest, not what its content is.
   const knownExtensions = new Set(Object.keys(manifest?.extensions ?? {}));
   const checked = parseDocument("ResourceManifest", manifest, { knownExtensions });
   const { environment, provenance } = checked;
-  const normal: ResourceManifest = {
+  return {
     ...checked,
     metadata: { ...checked.metadata, tags: sorted(checked.metadata.tags) },
     dependencies: sorted(checked.dependencies),
@@ -61,7 +61,10 @@ export function revisionDigest(manifest: ResourceManifest): RevisionDigest {
       },
     } : {}),
   };
-  return digestOf<RevisionDigest>(canonicalBytes(normal));
+}
+
+export function revisionDigest(manifest: ResourceManifest): RevisionDigest {
+  return digestOf<RevisionDigest>(canonicalBytes(revisionDigestInput(manifest)));
 }
 
 /** Everything a lock digest covers. A field missing here does not count, so a new one must be added on purpose. */

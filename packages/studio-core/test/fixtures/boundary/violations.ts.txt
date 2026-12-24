@@ -30,3 +30,4 @@ import { resolveProject } from "#resolver/resolve.ts"; // expect: #resolver/reso
 import { spawn } from "node:child_process"; // expect: node:child_process
 import { importSession } from "../../../studio-adapter-pi/src/index.ts"; // expect: ../../../studio-adapter-pi/src/index.ts
 import { probePiHost } from "studio-adapter-pi/host"; // expect: studio-adapter-pi/host
+import { publishDraft } from "#registry/publish.ts"; // expect: #registry/publish.ts

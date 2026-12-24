@@ -1,7 +1,8 @@
 // M0-ADR-0001: core knows no host. Every import in src/ must be a Node built-in,
 // an approved package, or a file of studio-core itself. Inside, storage and the
 // resolver may use the protocol, never the other way round and never each other
-// (M0-ADR-0010, M0-ADR-0014).
+// (M0-ADR-0010, M0-ADR-0014). The registry may use the protocol and storage's
+// file helpers, not its databases (M1-ADR-0021).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -24,7 +25,8 @@ function isAllowed(specifier, from) {
   if (from === "resolver/verify.ts" && specifier.startsWith("#resolver/") && !["#resolver/input.ts", "#resolver/types.ts"].includes(specifier)) return false;
   // The proof schemas are for tests; nothing may come to depend on them.
   if (specifier.startsWith("#storage/proof/") && !from.startsWith("storage/proof/")) return false;
-  const ownArea = ["storage", "resolver"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`));
+  const ownArea = ["storage", "resolver", "registry"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`))
+    || (specifier === "#storage/files.ts" && from.startsWith("registry/"));
   if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.
     return specifier.endsWith(".ts") && !specifier.split("/").includes("..") && existsSync(join(SOURCE, specifier.slice(1)));
@@ -36,7 +38,7 @@ function isAllowed(specifier, from) {
 test("studio-core imports nothing outside its boundary", () => {
   const files = readdirSync(SOURCE, { recursive: true }).filter((name) => /\.[cm]?[jt]sx?$/.test(name));
   assert.ok(files.length > 15, "the scan found the sources");
-  for (const directory of ["protocol/", "storage/", "storage/proof/", "resolver/"]) assert.ok(files.some((name) => name.startsWith(directory)), directory);
+  for (const directory of ["protocol/", "storage/", "storage/proof/", "resolver/", "registry/"]) assert.ok(files.some((name) => name.startsWith(directory)), directory);
   let count = 0;
   for (const name of files) {
     const specifiers = references(name, readFileSync(join(SOURCE, name), "utf8"));
@@ -75,9 +77,18 @@ test("the resolver knows the protocol only, one file of it starts a process, and
   assert.deepEqual(references("types.ts", readFileSync(join(SOURCE, "resolver/types.ts"), "utf8")).filter((specifier) => specifier.startsWith("#resolver/")), []);
 });
 
-test("package.json maps only #protocol, #storage and #resolver and declares only approved packages", () => {
+test("the registry knows the protocol and storage's file helpers, starts nothing, and nothing depends on it", () => {
+  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts"].filter((from) => isAllowed(specifier, from));
+  assert.deepEqual(allowed("#registry/catalog.ts"), ["registry/a.ts"]);
+  assert.deepEqual(allowed("#storage/files.ts"), ["storage/a.ts", "registry/a.ts"]);
+  assert.deepEqual(allowed("#storage/connection.ts"), ["storage/a.ts"]);
+  assert.deepEqual(allowed("#resolver/input.ts"), ["resolver/a.ts"]);
+  for (const refused of ["node:sqlite", "node:child_process", "#registry/not-there.ts", "#registry/../storage/driver.ts"]) assert.deepEqual(allowed(refused), [], refused);
+});
+
+test("package.json maps only #protocol, #storage, #resolver and #registry and declares only approved packages", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts", "#resolver/*.ts": "./src/resolver/*.ts" });
+  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts", "#resolver/*.ts": "./src/resolver/*.ts", "#registry/*.ts": "./src/registry/*.ts" });
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), [...APPROVED_PACKAGES].sort());
   assert.equal(manifest.private, true);
 });

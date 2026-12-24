@@ -28,7 +28,8 @@ export async function assertFreeTarget(target: string): Promise<void> {
   }
 }
 
-async function sync(path: string): Promise<void> {
+/** Flushes a file, or a directory's list of names, to the disk. */
+export async function sync(path: string): Promise<void> {
   const handle = await open(path, "r");
   try {
     await handle.sync();

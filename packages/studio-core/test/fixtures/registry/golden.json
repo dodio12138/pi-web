@@ -1,0 +1,14 @@
+{
+  "note": "Written by golden.py, not by this package.",
+  "paths": [
+    "LICENSE",
+    "SKILL.md",
+    "assets/later",
+    "empty.txt",
+    "references/🎮.md",
+    "references/～.md",
+    "scripts/run.sh"
+  ],
+  "treeDigest": "sha256:86daf28e2e83b632073154cdc70dd399eb777849f6b20104a3428161817f5ff0",
+  "revisionDigest": "sha256:b61a38d8d3a2f0527bd0335b03ecfe7158622717484ff3020b03ec89ac1791da"
+}

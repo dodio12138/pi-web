@@ -65,9 +65,9 @@ export function wrappedDriver({ exec = () => {}, opened = () => {}, address = (p
 
 const WORKER = fileURLToPath(new URL("./db-worker.mjs", import.meta.url));
 
-/** A separate process running one command of db-worker.mjs. It reports JSON lines and is killed when the test ends. */
-export function startWorker(t, command, options) {
-  const child = spawn(process.execPath, ["--no-warnings", "--experimental-strip-types", WORKER, command, JSON.stringify(options)], { stdio: ["pipe", "pipe", "pipe"] });
+/** A separate process running one command of db-worker.mjs, or of another script of its kind. It reports JSON lines and is killed when the test ends. */
+export function startWorker(t, command, options, script = WORKER) {
+  const child = spawn(process.execPath, ["--no-warnings", "--experimental-strip-types", script, command, JSON.stringify(options)], { stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (text) => { stderr += text; });
   child.stdin.on("error", () => {}); // It may be gone already.
@@ -91,8 +91,8 @@ export function startWorker(t, command, options) {
 }
 
 /** Starts the workers, waits until all are ready, releases them together and returns what each reports. */
-export async function race(t, count, command, optionsOf) {
-  const workers = Array.from({ length: count }, (_, index) => startWorker(t, command, optionsOf(index)));
+export async function race(t, count, command, optionsOf, script = WORKER) {
+  const workers = Array.from({ length: count }, (_, index) => startWorker(t, command, optionsOf(index), script));
   for (const worker of workers) await worker.next();
   for (const worker of workers) worker.go();
   return Promise.all(workers.map((worker) => worker.next()));
