@@ -7,8 +7,8 @@
 
 | Task | 状态 | 文件 | 测试命令与 exit code | 证据/风险 | 下一步 |
 |---|---|---|---|---|---|
-| ST-101 | PASS | [ADR-0020](adr/0020-draft-files.md)、[0021](adr/0021-publish-and-catalog.md)、[0022](adr/0022-content-store-port.md)；`packages/studio-core/src/registry/`、`scripts/studio.mjs`、`studio-cli.mjs` | `test/registry-draft.test.mjs`、`registry-publish`、`registry-store`、`registry-cli`；结果见下 | 当时没有长期保存内容的库；命令行只能校验和预览；只在 macOS 上运行 | ST-102 |
-| ST-102 | PASS | [ADR-0023](adr/0023-disk-content-store.md)；`packages/studio-core/src/registry/disk-store.ts`、`content-store.ts`、`src/storage/files.ts` | `test/registry-disk-store.test.mjs`、`registry-disk-publish`；结果见下 | 没有 GC，残留和隔离的文件会一直留着；断电、真实写满磁盘、Linux 都没有测 | ST-103 |
+| ST-101 | PASS | [ADR-0020](adr/0020-draft-files.md)、[0021](adr/0021-publish-and-catalog.md)、[0022](adr/0022-content-store-port.md)；`packages/studio-core/src/registry/`、`scripts/studio.mjs`、`studio-cli.mjs` | `test/registry-draft.test.mjs`、`registry-publish`、`registry-store`、`registry-cli`；结果见下 | 当时没有长期保存内容的库；命令行只能校验和预览 | ST-102 |
+| ST-102 | PASS | [ADR-0023](adr/0023-disk-content-store.md)；`packages/studio-core/src/registry/disk-store.ts`、`content-store.ts`、`src/storage/files.ts` | `test/registry-disk-store.test.mjs`、`registry-disk-publish`；结果见下 | 没有 GC，残留和隔离的文件会一直留着；断电、真实写满磁盘都没有测 | ST-103 |
 | ST-103 | 未开始 | — | — | `source` 目前由调用方担保，没有可信来源配置 | — |
 | ST-104 | 未开始 | — | — | 不能照抄 `UNIQUE(library_id, slug)`，见 C-22 | — |
 | ST-105 | 未开始 | — | — | 内容库的 `read` 不检查授权 | — |
@@ -123,6 +123,8 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 | 22.22.3 | 5010 | 5007 | 0 | 3 |
 
 唯一的失败是上游的 `lib/plantuml.test.mjs`，已知，与本机 zlib 版本有关。`tsc` 只有 4 个已知的旧错误，lint 通过。
+
+推送后的 Linux CI（`412f2993`，Node 22.22.3，运行 51497541679）全部成功：根目录测试 5010 项中 4985 通过、0 失败、25 跳过，求解程序和端到端测试也通过。跳过的是求解程序没有编译的测试（由另一个任务运行）和平台不符的测试。ST-101、ST-102 的测试都在 Linux 上运行了；主管的攻击脚本没有在 Linux 上运行。
 
 ## 规范中的矛盾
 

@@ -102,7 +102,7 @@
 
 ## 验证
 
-`packages/studio-core/test/registry-disk-store.test.mjs`、`registry-disk-publish.test.mjs`。只在 macOS 的 APFS 上运行。断电、真实写满磁盘、网络盘、Linux：NOT RUN。磁盘错误是注入的；逐步测试只记录刷盘的顺序，不真正刷盘，否则太慢。
+`packages/studio-core/test/registry-disk-store.test.mjs`、`registry-disk-publish.test.mjs`。在 macOS 的 APFS 和 Linux CI 上运行。断电、真实写满磁盘、网络盘：NOT RUN。磁盘错误是注入的；逐步测试只记录刷盘的顺序，不真正刷盘，否则太慢。
 
 ## 何时重审
 
