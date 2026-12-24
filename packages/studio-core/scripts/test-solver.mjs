@@ -1,7 +1,8 @@
 // Everything about the solver with nothing skipped: checks and builds the Rust
-// program, then runs the resolver's tests against it. Needs cargo (rustup.rs);
+// program, then runs every test file that uses it. Needs cargo (rustup.rs);
 // CARGO names it if it is not on PATH.
 import { spawnSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const crate = fileURLToPath(new URL("../../studio-solver/", import.meta.url));
@@ -23,7 +24,9 @@ step(cargo, ["build", "--locked", "--release"], { cwd: crate });
 
 const env = { ...process.env, STUDIO_REQUIRE_SOLVER: "1" };
 delete env.STUDIO_SOLVER_PATH; // The one just built.
-const { stdout } = step(process.execPath, ["--experimental-strip-types", "--test", "--test-reporter=tap", "test/resolver*.test.mjs"], { cwd: core, env, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", maxBuffer: 2 ** 26 });
+// By what they use, not by name: elsewhere these tests are skipped, so a file missed here runs nowhere.
+const files = readdirSync(`${core}test`).filter((name) => name.endsWith(".test.mjs") && readFileSync(`${core}test/${name}`, "utf8").includes("./support/solver.mjs")).map((name) => `test/${name}`);
+const { stdout } = step(process.execPath, ["--experimental-strip-types", "--test", "--test-reporter=tap", ...files], { cwd: core, env, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", maxBuffer: 2 ** 26 });
 const total = (name) => Number(new RegExp(`^# ${name} (\\d+)$`, "m").exec(stdout)?.[1]);
 console.log(`${total("pass")} passed, ${total("fail")} failed, ${total("skipped")} skipped`);
 if (total("skipped") !== 0 || total("fail") !== 0 || !(total("pass") > 30)) process.exit(1);
