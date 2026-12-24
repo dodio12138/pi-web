@@ -10,14 +10,14 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { link, lstat, mkdir, open, readdir, readlink, rename, rm, rmdir, symlink, type FileHandle } from "node:fs/promises";
+import { link, mkdir, open, readdir, readlink, rename, rm, rmdir, symlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { DIGEST_PATTERN } from "#protocol/schema/common.ts";
 import type { ContentLookup, ContentRef, ContentStore } from "#registry/content-store.ts";
 import { chunksOf } from "#registry/draft-files.ts";
-import { ensureDirectory, fileError, sync } from "#storage/files.ts";
+import { codeOf, digestMismatch, disk, ensureDirectory, fileError, statOrNull, sync, writeVerified } from "#storage/files.ts";
 
 const STORE_PATH = ".studio/store";
 const INCOMING_PATH = `${STORE_PATH}/incoming`;
@@ -39,9 +39,7 @@ interface ObjectPlace {
 }
 
 const digestPattern = new RegExp(DIGEST_PATTERN);
-const mismatch = () => new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
 const missing = () => new StudioError("SOURCE_UNAVAILABLE", { reason: "missingBlob" });
-const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code ?? "";
 const isSameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino;
 
 /** Everything a path is made of is checked here, whatever the types promise. */
@@ -58,18 +56,6 @@ function placeOf(ref: ContentRef): ObjectPlace {
 }
 
 const isLookup = (ref: ContentRef | ContentLookup): ref is ContentLookup => Object.hasOwn(Object(ref), "maxBytes");
-
-/** Passes the disk's failures on in public form. */
-const disk = <T>(work: Promise<T>): Promise<T> => work.catch((error: unknown) => { throw fileError(error); });
-
-async function statOrNull(path: string): Promise<BigIntStats | null> {
-  try {
-    return await lstat(path, { bigint: true });
-  } catch (error) {
-    if (codeOf(error) === "ENOENT") return null;
-    throw error;
-  }
-}
 
 /** What stands under an object's name, or null. Without a handle it is no readable regular file, so it is not the object. */
 async function openObject(path: string): Promise<{ stat: BigIntStats; handle: FileHandle | null } | null> {
@@ -103,12 +89,12 @@ async function* verified(handle: FileHandle, { digest, sizeBytes }: ObjectPlace)
   let held: Uint8Array | null = null;
   for await (const chunk of chunksOf(handle, sizeBytes)) {
     length += chunk.length;
-    if (length > sizeBytes) throw mismatch();
+    if (length > sizeBytes) throw digestMismatch();
     hash.update(chunk);
     if (held) yield held;
     held = chunk;
   }
-  if (length !== sizeBytes || `sha256:${hash.digest("hex")}` !== digest) throw mismatch();
+  if (length !== sizeBytes || `sha256:${hash.digest("hex")}` !== digest) throw digestMismatch();
   if (held) yield held;
 }
 
@@ -119,27 +105,6 @@ async function holds(handle: FileHandle, object: ObjectPlace): Promise<boolean> 
   } catch (error) {
     if (error instanceof StudioError) return false;
     throw error;
-  }
-}
-
-/** Writes `content` to a new file and flushes it, or throws: the content's own error as it is. */
-async function writeVerified(path: string, { digest, sizeBytes }: ObjectPlace, content: AsyncIterable<Uint8Array>): Promise<void> {
-  const handle = await disk(open(path, "wx", 0o400));
-  try {
-    const hash = createHash("sha256");
-    let length = 0;
-    for await (const chunk of content) {
-      length += chunk.length;
-      // Before writing, so that a source without end cannot fill the disk.
-      if (length > sizeBytes) throw mismatch();
-      hash.update(chunk);
-      await disk(handle.writeFile(chunk));
-    }
-    if (length !== sizeBytes || `sha256:${hash.digest("hex")}` !== digest) throw mismatch();
-    await disk(handle.chmod(OBJECT_MODE));
-    await disk(handle.sync());
-  } finally {
-    await handle.close();
   }
 }
 
@@ -275,7 +240,7 @@ export function openDiskStore(studioRoot: string): ContentStore {
     const directory = await find(object.directory);
     const found = directory ? await openObject(join(directory, object.name)) : null;
     if (!found) throw missing();
-    if (!found.handle) throw mismatch();
+    if (!found.handle) throw digestMismatch();
     return { handle: found.handle, stat: found.stat };
   }
 
@@ -287,7 +252,7 @@ export function openDiskStore(studioRoot: string): ContentStore {
       const object = placeOf(ref);
       const temporary = join(await disk(ensure(INCOMING_PATH)), `${object.prefix}${randomUUID()}`);
       try {
-        await writeVerified(temporary, object, content);
+        await writeVerified(temporary, object, content, 0o400, OBJECT_MODE);
         await disk(place(temporary, object));
       } finally {
         // Its own file only. Nothing proves that nobody is writing the others (M1-ADR-0023).

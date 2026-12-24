@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { createId, parseYamlDocument } from "../src/index.ts";
-import { bindResource, unbindResource } from "../src/project/index.ts";
+import { bindResource, unbindResource, withProjectLock } from "../src/project/index.ts";
 import { grantRead, readReleaseLog, revokeGrant } from "../src/registry/index.ts";
 import { assertCodeAsync } from "./helpers.mjs";
 import { studio } from "./support/cli.mjs";
@@ -17,6 +17,8 @@ async function setting(t, names = ["a"]) {
   const made = await projectSetting(t, names);
   const { place, studioRoot, store, projects } = made;
   const file = join(place, "a/project.yaml");
+  // Makes the project's .studio/ (ST-203), so that nothing below has to look past it.
+  await withProjectLock(join(place, "a"), async () => {});
   const options = ({ libraryId, resourceId }, more) => ({ studioRoot, store, projectId: projects.a, target: { libraryId, resourceId }, apply: true, ...more });
   return {
     ...made, file,

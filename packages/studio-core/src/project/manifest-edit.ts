@@ -12,6 +12,7 @@ import { StudioError } from "#protocol/errors.ts";
 import { readFileInsideRoot } from "#protocol/fs-path.ts";
 import type { Binding } from "#protocol/project.ts";
 import { aboutFile, type ManifestFile } from "#project/files.ts";
+import { withProjectLock } from "#project/write-lock.ts";
 import { PROJECT_FILE } from "#registry/projects.ts";
 import { replaceFile } from "#storage/files.ts";
 
@@ -44,14 +45,18 @@ export function withBindings({ manifest, bytes }: Pick<ManifestFile, "manifest" 
 
 const stale = (cause?: unknown) => new StudioError("PLAN_STALE", { changed: ["manifest"] }, { message: "Something else changed it in the meantime, so nothing was written. Do it again.", cause });
 
-/** Writes project.yaml if it still is what was read. Between that look and the replacement remains a moment in which another program's change would be lost. */
+/**
+ * Writes project.yaml if it still is what was read. No other Studio process
+ * can change it in between, but an editor can: what it saves after the last look
+ * and before the replacement is lost.
+ */
 export async function replaceManifest({ project: { root }, bytes }: ManifestFile, next: Uint8Array): Promise<void> {
   const target = join(root, PROJECT_FILE);
-  await aboutFile(PROJECT_FILE, async () => {
+  await withProjectLock(root, () => aboutFile(PROJECT_FILE, async () => {
     const { mode } = await lstat(target).catch((error: unknown) => { throw stale(error); });
     await replaceFile(target, next, mode & 0o7777, async () => {
       const now = await readFileInsideRoot(root, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes).catch((error: unknown) => { throw stale(error); });
       if (Buffer.compare(now, bytes) !== 0) throw stale();
     });
-  });
+  }));
 }

@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定与解析预览。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析预览和文件改动的事务。不认识任何宿主，不访问网络。
 
 M2 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -54,7 +54,7 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `connection.ts` | 打开时的检查、读写事务 |
 | `definition.ts`、`sql-script.ts` | 数据库定义、迁移历史、迁移与句柄的 SQL 限制 |
 | `migrate.ts` | 新建、升级、重建索引 |
-| `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、逐级建目录并刷盘 |
+| `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、边写边核对摘要、逐级建目录并刷盘 |
 | `search-text.ts` | 中文切分、安全的查询、含符号的词的核对 |
 | `errors.ts` | SQLite 结果码到 `StudioError` |
 | `proof/` | **M0 验证用 schema**，不导出，不是正式数据库 |
@@ -165,7 +165,7 @@ for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新�
 单独的入口。项目想要什么写在 `project.yaml`，选定了什么写在 `project.lock.yaml`。
 
 ```ts
-import { bindResource, previewResolution, readProjectFiles, unbindResource } from "studio-core/project";
+import { applyChanges, bindResource, previewResolution, readProjectFiles, recoverChanges, unbindResource, withProjectLock } from "studio-core/project";
 
 const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
 
@@ -175,12 +175,22 @@ await unbindResource({ studioRoot, projectId, target, apply: true }); // 资源�
 
 const { result, slugs, releases, problems } = await previewResolution({ studioRoot, store, projectId, mode: { type: "install" }, solver }); // 什么都不写
 if (result.status === "resolved") result.lock;                    // 草案；result.inputs 用来发现预览过时
+
+await withProjectLock(root, (writer) => applyChanges(writer, [      // 全部做完，或和原来一样
+  { path: "assets/hero.png", expected: null, next: { digest, sizeBytes, executable: false, read } }, // expected：现在应有的内容；null 是没有文件
+  { path: "assets/old.png", expected: oldDigest, next: null },     // 删除
+], { removableDirectories: ["assets/pack"] }));                    // 被这次删空时可以一起删掉的目录
+await withProjectLock(root, recoverChanges);                       // { status: "nothing" | "undone" | "finished" }；applyChanges 开始时也会做
 ```
 
 - 改 `project.yaml` 时只替换 `bindings` 那一段，其余每个字节不变。那一段里有注释或别的写法时不改，返回 `refused`。
 - 已经绑定的资源再绑定一次，只改给出的内容，`bindingId` 不变。`features` 给出的就是全部。
 - 策略只有内置的 `default-project`：请求权限和未知许可都不会挡住解析，只会显示出来。
-- 还没有命令会写 `project.lock.yaml` 或装配文件（ST-203）。
+- 还没有命令会写 `project.lock.yaml` 或装配文件（ST-203 的第二部分）。
+- 一个项目同时只有一个写者，`bind` 和 `unbind` 写 `project.yaml` 时也是。别人占用超过 5 秒就返回 `SOURCE_UNAVAILABLE`（`busy`）。
+- `DIRTY_CONFLICT` 列出与 `expected` 不符的文件，什么都没改。`RECOVERY_REQUIRED` 列出被中断的改动撤不回的文件：把它们移到别处，再做一次。
+- 替换和删除之前会再看一次文件，但编辑器恰好在那一瞬间保存的内容会丢失。
+- 项目的 `.studio/` 在第一次写入时建立，Git 看不到它。改动途中不要删它，旧文件在里面。
 
 | 文件 | 内容 |
 |---|---|
@@ -188,6 +198,9 @@ if (result.status === "resolved") result.lock;                    // 草案；re
 | `manifest-edit.ts` | 替换 `bindings` 的文字，核对，一步写入 |
 | `bindings.ts` | 绑定与解除：装配方式、默认范围 |
 | `policy.ts` | `policyRef` 指的策略 |
+| `write-lock.ts` | 项目的写锁；建立 `.studio/`；唯一使用数据库的文件 |
+| `file-changes.ts` | 一次改动许多文件：检查、暂存、逐项改动 |
+| `change-journal.ts` | 改动的日志和暂存目录，撤回与收尾 |
 | `resolution.ts` | 从磁盘到解析结果的预览 |
 
 ## 命令行
@@ -263,7 +276,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts` 或 `#project/<文件>.ts`，后四种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts` 或 `#project/<文件>.ts`，后四种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

@@ -1,4 +1,4 @@
-// A process that makes drafts, changes sources, releases, lifecycles and project.yaml, searches, and opens releases; see
+// A process that makes drafts, changes sources, releases, lifecycles, project.yaml and the files of a project, searches, and opens releases; see
 // startWorker() in databases.mjs. `stopAt` is the number of the disk step before
 // which it reports the step's name and stands still, to be killed there.
 // `stopAtCommit` does so before the first commit to a database.
@@ -7,9 +7,10 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { StudioError } from "../../src/index.ts";
 import { approveSource, changeLifecycle, createDraft, openDiskStore, openRelease, publishDraft, rebuildRegistryIndex, searchRegistry, withdrawSource } from "../../src/registry/index.ts";
-import { unbindResource } from "../../src/project/index.ts";
+import { unbindResource, withProjectLock } from "../../src/project/index.ts";
 import { onDiskSteps } from "./disk-steps.mjs";
 import { memoryStore } from "./memory-store.mjs";
+import { change } from "./project-changes.mjs";
 
 const { stopAt, stopAtCommit, studioRoot, work } = JSON.parse(process.argv[3]);
 const report = (value) => writeSync(1, `${JSON.stringify(value)}\n`);
@@ -42,6 +43,9 @@ const calls = {
     return { status, record };
   },
   rebuild: (options) => rebuildRegistryIndex({ ...options, store: openDiskStore(studioRoot) }),
+  change: ({ studioRoot: root, ...options }) => change(root, options),
+  /** Holds a project's lock until it is killed. */
+  hold: ({ studioRoot: root }) => withProjectLock(root, async () => stop("held")),
   search: (options) => searchRegistry({ ...options, store: openDiskStore(studioRoot) }),
   /** Opens a release again and again, until three times began with the file `marker` there. Each time: whether it was there, and the outcome. */
   async openUntil({ marker, ...options }) {

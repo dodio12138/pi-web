@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { link, mkdir, open, rename, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
+import { link, lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
@@ -66,6 +67,32 @@ export async function ensureDirectory(root: string, relativePath: string, flushe
   return absolute;
 }
 
+export const digestMismatch = () => new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+
+/**
+ * Writes `content` to a new file and flushes it, or throws: the content's own
+ * error as it is. The umask counts for `mode`, but not for `exactMode`.
+ */
+export async function writeVerified(path: string, { digest, sizeBytes }: { digest: string; sizeBytes: number }, content: AsyncIterable<Uint8Array>, mode: number, exactMode?: number): Promise<void> {
+  const handle = await disk(open(path, "wx", mode));
+  try {
+    const hash = createHash("sha256");
+    let length = 0;
+    for await (const chunk of content) {
+      length += chunk.length;
+      // Before writing, so that a source without end cannot fill the disk.
+      if (length > sizeBytes) throw digestMismatch();
+      hash.update(chunk);
+      await disk(handle.writeFile(chunk));
+    }
+    if (length !== sizeBytes || `sha256:${hash.digest("hex")}` !== digest) throw digestMismatch();
+    if (exactMode !== undefined) await disk(handle.chmod(exactMode));
+    await disk(handle.sync());
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Gives a finished temporary file its real name in one step. Unlike rename, a
  * link never replaces a file. `beforeLink` runs right before that step, and its
@@ -111,6 +138,22 @@ export async function replaceFile(target: string, bytes: Uint8Array, mode: numbe
     throw new StudioError("UNKNOWN", {}, { message: "The file was replaced, but it is not certain that the new one is on the disk.", cause });
   });
 }
+
+/** The system's code of an error, or an empty text. */
+export const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code ?? "";
+
+/** What has this name, without following a link; null for nothing. */
+export async function statOrNull(path: string): Promise<BigIntStats | null> {
+  try {
+    return await lstat(path, { bigint: true });
+  } catch (error) {
+    if (codeOf(error) === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/** Passes the disk's failures on in public form. */
+export const disk = <T>(work: Promise<T>): Promise<T> => work.catch((error: unknown) => { throw fileError(error); });
 
 export function fileError(error: unknown): StudioError {
   if (error instanceof StudioError) return error;

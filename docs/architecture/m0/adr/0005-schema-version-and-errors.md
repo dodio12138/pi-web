@@ -61,7 +61,7 @@
 | `PLAN_STALE` | 5.4, 9.3 | `PLAN_STALE` | — | 原样采用 |
 | `DIRTY_CONFLICT` | 5.4 | `DIRTY_CONFLICT` | — | 原样采用 |
 | `INTEGRITY_FAILED` | 5.4 | `INTEGRITY_FAILED` | — | 原样采用 |
-| `RECOVERY_REQUIRED` | 5.4, 10.3 | `RECOVERY_REQUIRED` | — | 原样采用 |
+| `RECOVERY_REQUIRED` | 5.4, 10.3 | `RECOVERY_REQUIRED` | — | 原样采用。`issues` 可以列出文件，见 [M2-ADR-0030](../../m2/adr/0030-file-transactions.md) |
 | `RECONCILIATION_REQUIRED` | 5.4 | `RECONCILIATION_REQUIRED` | — | 原样采用 |
 | `CANCELLED` | 5.4, 9.3, 29 | `CANCELLED` | — | 原样采用 |
 | `UNSUPPORTED_CAPABILITY` | 5.4 | `UNSUPPORTED_CAPABILITY` | — | 原样采用 |

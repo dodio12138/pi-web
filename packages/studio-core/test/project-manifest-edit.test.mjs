@@ -4,7 +4,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, sym
 import { join } from "node:path";
 import test from "node:test";
 import { createId, parseYamlDocument } from "../src/index.ts";
-import { unbindResource } from "../src/project/index.ts";
+import { unbindResource, withProjectLock } from "../src/project/index.ts";
 import { bindingsYaml, withBindings } from "../src/project/manifest-edit.ts";
 import { createProject, initStudio } from "../src/registry/index.ts";
 import { assertCodeAsync } from "./helpers.mjs";
@@ -104,12 +104,13 @@ test("ST-202: whatever stands around the bindings, every other byte stays, and t
   }
 });
 
-/** A Studio with a project inside it whose only binding is of `target`. */
+/** A Studio with a project inside it whose only binding is of `target`. The project has its .studio/ already (ST-203). */
 async function boundProject(t, { target, text = (manifest) => `# mine\n${JSON.stringify(manifest)}` } = {}) {
   const studioRoot = temporaryDirectory(t);
   await initStudio({ path: studioRoot, name: "Test" });
   const root = join(studioRoot, "projects/game");
   mkdirSync(root, { recursive: true });
+  await withProjectLock(root, async () => {});
   const { manifest } = await createProject({ studioRoot, root, name: "x" });
   const file = join(root, "project.yaml");
   const binding = bindingOf(target ? { target } : {});
@@ -138,7 +139,11 @@ test("ST-202: the file is replaced in one step with its mode, and nothing else i
   }
   // Whether the new file outlives a power failure is then not known, and that is said.
   writeFileSync(file, bytes);
-  const restore = onDiskSteps(studioRoot, (step) => { if (step === "sync projects/game") throw systemError("EIO"); });
+  let isReplaced = false;
+  const restore = onDiskSteps(studioRoot, (step) => {
+    isReplaced ||= step.startsWith("rename ");
+    if (isReplaced && step === "sync projects/game") throw systemError("EIO");
+  });
   const { message } = await assertCodeAsync(unbindResource({ studioRoot, projectId, target, apply: true }), "UNKNOWN").finally(restore);
   assert.deepEqual([message, readFileSync(file, "utf8").includes("bindings: []")], ["project.yaml: The file was replaced, but it is not certain that the new one is on the disk.", true]);
 });
@@ -191,12 +196,13 @@ test("ST-202: a write that fails or is killed at any step leaves the old project
     prepare, work, read, old, next, job: (studioRoot) => ["unbind", { projectId: projects.get(studioRoot).projectId, target, apply: true }],
     verify: (studioRoot, message) => {
       const { root } = projects.get(studioRoot);
-      const names = readdirSync(root).filter((name) => !["project.godot", "project.yaml"].includes(name));
+      const names = readdirSync(root).filter((name) => ![".studio", "project.godot", "project.yaml"].includes(name));
       // Only a process that was killed leaves its temporary file.
       assert.ok(names.length === 0 || (names.length === 1 && message.startsWith("killed") && /^\.project\.yaml\.tmp-/.test(names[0])), message);
       assert.equal(readFileSync(join(root, "project.godot"), "utf8"), "config_version=5\n", message);
     },
   });
   const [file, temporary] = ["projects/game/project.yaml", "projects/game/.project.yaml.tmp"];
-  assert.deepEqual(steps, [`create ${temporary}`, `write ${temporary}`, `write the rest ${temporary}`, `chmod ${temporary}`, `sync ${temporary}`, `rename ${temporary} ${file}`, "sync projects/game"]);
+  // The first is of the lock.
+  assert.deepEqual(steps, ["sync projects/game", `create ${temporary}`, `write ${temporary}`, `write the rest ${temporary}`, `chmod ${temporary}`, `sync ${temporary}`, `rename ${temporary} ${file}`, "sync projects/game"]);
 });

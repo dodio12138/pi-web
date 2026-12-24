@@ -7,7 +7,7 @@ function named(root, path) {
   const relative = String(path).replace(root, "").replace(/^\//, "");
   return relative.replace(/^\.studio\/(store|catalog|local)\//, "")
     .replace(/(sha256)\/[0-9a-f]{2}\/[0-9a-f]{64}$/, "$1/<object>").replace(/(sha256)\/[0-9a-f]{2}$/, "$1/<fan-out>")
-    .replace(/(incoming|quarantine)\/.+$/, "$1/<file>").replace(/lib_[^/]+/, "<library>").replace(/res_[^/]+/, "<resource>").replace(/\.(json|yaml)\.tmp-.*$/, ".$1.tmp") || "<root>";
+    .replace(/(incoming|quarantine)\/.+$/, "$1/<file>").replace(/lib_[^/]+/, "<library>").replace(/res_[^/]+/, "<resource>").replace(/op_[^/]+/, "<operation>").replace(/\.(json|yaml|gitignore)\.tmp-.*$/, ".$1.tmp") || "<root>";
 }
 
 /** For one test: no flush is carried out. */
@@ -53,6 +53,7 @@ export function onDiskSteps(root, before) {
     symlink: async (real, to, path) => { await step("symlink", path); return real(to, path); },
     rename: async (real, from, to) => { await step("rename", from, to); return real(from, to); },
     rm: async (real, path, ...rest) => { await step("rm", path); return real(path, ...rest); },
+    unlink: async (real, path) => { await step("unlink", path); return real(path); },
     rmdir: async (real, path) => { await step("rmdir", path); return real(path); },
   });
 }

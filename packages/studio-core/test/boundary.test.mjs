@@ -30,7 +30,7 @@ function isAllowed(specifier, from) {
   if (specifier.startsWith("#storage/proof/") && !from.startsWith("storage/proof/")) return false;
   const ownArea = ["storage", "resolver", "registry", "project"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`))
     || (["#storage/files.ts", "#resolver/types.ts"].includes(specifier) && from.startsWith("registry/"))
-    || (specifier === "#storage/index.ts" && from === "registry/registry-index.ts")
+    || (specifier === "#storage/index.ts" && ["registry/registry-index.ts", "project/write-lock.ts"].includes(from))
     || (from.startsWith("project/") && (specifier.startsWith("#registry/") || specifier === "#storage/files.ts" || (specifier.startsWith("#resolver/") && !["#resolver/process.ts", "#resolver/index.ts"].includes(specifier))));
   if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.

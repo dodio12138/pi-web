@@ -3008,7 +3008,40 @@
             },
             "details": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "issues": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "pointer",
+                      "rule"
+                    ],
+                    "properties": {
+                      "pointer": {
+                        "type": "string",
+                        "maxLength": 512
+                      },
+                      "rule": {
+                        "type": "string",
+                        "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*$",
+                        "maxLength": 64
+                      },
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "column": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "minItems": 1,
+                  "maxItems": 50
+                }
+              },
               "additionalProperties": false
             },
             "redactedRefs": {

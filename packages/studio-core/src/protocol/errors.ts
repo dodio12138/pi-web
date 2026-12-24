@@ -48,7 +48,7 @@ const DETAILS = {
   }),
   DIRTY_CONFLICT: strict({ issues: IssuesSchema }),
   INTEGRITY_FAILED: strict({ reason: reason("digestMismatch", "sourceRevisionMismatch", "quoteHashMismatch", "corruptRecord") }),
-  RECOVERY_REQUIRED: strict({}),
+  RECOVERY_REQUIRED: strict({ issues: Type.Optional(IssuesSchema) }),
   RECONCILIATION_REQUIRED: strict({}),
   RESYNC_REQUIRED: strict({}),
   CANCELLED: strict({ reason: reason("requested", "timeout") }),

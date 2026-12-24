@@ -1,6 +1,6 @@
 # Studio M2 状态
 
-更新：2026-12-24。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`。M1 的记录见 [m1/status.md](../m1/status.md)。
+更新：2026-12-24。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`，ST-203 基于 `7b02fb1b`。M1 的记录见 [m1/status.md](../m1/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -9,9 +9,10 @@
 |---|---|---|---|---|---|
 | ST-200 从目录生成草稿 | PASS | [ADR-0028](adr/0028-new-drafts.md)；`packages/studio-core/src/registry/new-draft.ts`、`draft.ts`、`studio.ts`、`scripts/studio-cli.mjs` | `test/registry-new-draft.test.mjs`、`registry-cli`；结果见下 | 严格解码会拒绝 Pi 接受的一些 SKILL.md 开头，真实 Skill 中还没有遇到 | ST-201 |
 | ST-201 求解程序与版本范围 | PASS（M0 的 ST-005） | [M0-ADR-0014](../m0/adr/0014-rust-pubgrub-solver.md)、[0015](../m0/adr/0015-resolver-semantics.md) | 没有重做；对应的测试见下 | — | — |
-| ST-202 锁与模式 | PASS | [ADR-0029](adr/0029-project-resolution.md)；`packages/studio-core/src/project/`、`scripts/studio-cli.mjs` | `test/project-files.test.mjs`、`project-manifest-edit`、`project-bindings`、`project-resolve`；结果见下 | 核对与改名之间还有极短的空隙，恰好这时保存的改动会丢 | ST-203 |
-| ST-203 预览与应用 | 未开始 | — | NOT RUN | 替项目逐个打开文件较慢，见 [M1 验收](../m1/acceptance.md) | ST-202 |
-| ST-204 冲突、日志与恢复 | 未开始 | — | NOT RUN | — | ST-203 |
+| ST-202 锁与模式 | PASS | [ADR-0029](adr/0029-project-resolution.md)；`packages/studio-core/src/project/`、`scripts/studio-cli.mjs` | `test/project-files.test.mjs`、`project-manifest-edit`、`project-bindings`、`project-resolve`；结果见下 | 核对与改名之间，编辑器恰好这时保存的改动会丢 | ST-203 |
+| ST-203（一）写锁、文件改动的事务与恢复 | PASS | [ADR-0030](adr/0030-file-transactions.md)；`packages/studio-core/src/project/` 的 `write-lock.ts`、`file-changes.ts`、`change-journal.ts` | `test/project-changes.test.mjs`、`project-lock`；结果见下 | 替换和删除之前仍有极短的空隙；每个文件要多次检查路径，几千个文件时较慢 | ST-203（二） |
+| ST-203（二）由锁得出要改的文件，预览与应用 | 未开始 | — | NOT RUN | 替项目逐个打开文件较慢，见 [M1 验收](../m1/acceptance.md) | ST-203（一） |
+| ST-204 冲突时的选择与合并 | 未开始 | — | NOT RUN | 日志与恢复已移到 ST-203（C-52） | ST-203 |
 | ST-205 工作树、快照与导出 | 未开始 | — | NOT RUN | — | ST-204 |
 
 ST-200 不在规范中，由用户于 2026-12-24 同意增加；其余五项来自规范第 28 节。
@@ -115,6 +116,52 @@ S03 和 S06 见 ST-202。S06 中“拒绝旧计划”要等 ST-203 有了计划�
 
 失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 无警告。
 
+### ST-203 第一部分的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 20 至 460（来自其他程序）。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test --test-concurrency=4 "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 427 项全部通过，0 跳过；323 秒、226 秒 |
+| 只跑新增的 `project-changes.test.mjs`、`project-lock.test.mjs`（全量之后又删去了重复的停止点） | 25.8.2、22.22.3 | 0 | 各 28 项全部通过；62 秒、46 秒（负载约 170） |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 无警告、无错误 |
+
+- 新增 28 项测试：`project-changes` 20 项，`project-lock` 8 项。随机测试另用 8 个种子跑过，每个 70 轮。
+- 逐一破坏实现 18 处：15 处立即被发现；其余 3 处（最后一次看文件之后又被保存，两处；保留的不是被替换的那个文件）补了测试后也能发现。
+- 测试发现并修正的一处：别人恰好在这时建了同名目录，改动会以“磁盘出错”结束，现在照常继续。
+- 在 macOS 的 exFAT 磁盘映像上手动试过：写锁可用，改动文件在动手之前就被拒绝。项目中另外挂载一个 exFAT 目录时，随即撤回。
+- 速度（负载约 20 至 110）：200 个小文件，新建 7.7 秒，替换 8.7 秒，删除 4.3 秒，大部分是刷盘；1,000 个，不刷盘，新建 6 秒，替换 13 秒，删除 15 秒，再做一次（什么都不用改）5 秒，大部分是检查路径。
+- 改动的原有测试：`project-bindings`、`project-manifest-edit` 先建好项目的 `.studio/`，后者的步骤列表多了锁的一次刷盘；`boundary` 允许 `project/write-lock.ts` 使用 `#storage/index.ts`。测试工具 `disk-steps.mjs`、`registry-worker.mjs` 增加了 `unlink`、操作的名字和 `change`、`hold`。没有放宽或删除。
+- 对已有源码的改动：`registry/disk-store.ts` 中边写边核对的写入和两个小函数移到 `storage/files.ts`，行为不变；`registry/draft-files.ts` 导出 `fileState`；`manifest-edit.ts` 在写锁之内写入。**协议**：`RECOVERY_REQUIRED` 的 `details` 增加可选的 `issues`，JSON Schema 已重新生成。
+- 根目录全量测试、`studio-adapter-pi` 见下面的审计。Linux、Windows、断电、真实写满磁盘、网络盘：NOT RUN。
+
+### ST-203 第一部分的审计
+
+主管通读全部新代码，另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行。每次之后比对整棵目录树，包括内容、权限位、inode 和修改时间，只允许全旧或全新：
+
+| 攻击 | 次数 | 结果 |
+|---|---|---|
+| 随机项目与清单，在任意一次文件系统调用时“死机”，恢复途中再死机，其间别人改文件 | 1,383 | 全部回到全旧或全新 |
+| 在任意一次调用之前，别人替换、就地改写、删除、换成目录、改权限、移走上级目录或把它换成链接 | 299 | 别人的内容都在；项目以外没有被写 |
+| 用 `SIGKILL` 结束真实进程，恢复途中也反复结束 | 32 | 同上 |
+| 五个进程争着更新同一个项目，每 60 至 310 毫秒随机结束一个 | 74 | 每次接手时 12 个文件都属于同一个版本，版本从不倒退 |
+
+另选 8 处破坏实现，全部被测试发现。
+
+修正一处：新建文件时，最后看一眼与放到位之间隔着一次改名。上级目录恰好在这时被换成链接，新文件会落到项目以外。现在先改名再看，中间没有别的步骤；余下的空隙写在 ADR-0030。
+
+测得刷盘一个小文件约 23 毫秒，并行不会更快，所以上千个文件的素材要几十秒。第二部分决定哪些文件值得逐个刷盘。
+
+根目录全量测试（机器负载约 80 至 500，来自其他程序）：
+
+| Node | 总数 | 通过 | 失败 | 取消 | 跳过 |
+|---|---|---|---|---|---|
+| 25.8.2 | 5155 | 5146 | 5 | 1 | 3 |
+| 22.22.3 | 5155 | 5152 | 0 | 0 | 3 |
+
+失败的都是未改动的上游测试：`lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）；`lib/mcp-test.test.mjs` 2 项、`lib/pi-web-cli-commands.test.mjs` 1 项、`lib/session-membership.integration.test.mjs` 1 项失败和 1 项取消，都是高负载时超时，单独重跑 3 次都通过。`tsc` 只有 4 个已知的旧错误，lint 无警告。
+
 ## 规范中的矛盾
 
 编号接续 [M1 的列表](../m1/status.md#规范中的矛盾)。
@@ -124,11 +171,15 @@ S03 和 S06 见 ST-202。S06 中“拒绝旧计划”要等 ST-203 有了计划�
 | C-45 | 第 24 节的命令只有校验和发布，第 7.3 节从 Draft 开始，都没有说草稿和它的 ID 从哪里来 | ADR-0028：增加 `resource create` |
 | C-46 | 第 7.1 节的 `license.expression` 看起来是许可表达式，Agent Skills 的 `license` 却可以是任意文字 | ADR-0028：照抄原文，不解释 |
 | C-47 | 第 7.1 节的来源要写明 `libraryId`，没有说新库的 ID 由谁产生 | ADR-0028：`source approve new` 产生并打印 |
-
 | C-48 | 第 24 节的 `bind` 只有 `--range`，第 9.1 节的 binding 还要 `features`、`updateMode`、`mount`，没有说没写时怎么办 | ADR-0029：装配方式由类型决定，范围取现在会选的最好版本，其余用选项 |
 | C-49 | 第 9.1 节示例的 `project.yaml` 用花括号和带引号的范围，第 24 节又要求命令能改它 | ADR-0029：只改自己会写的格式，否则不动，打印 YAML |
 | C-50 | 第 9.1 节的 `policyRef: default-project` 没有说允许什么，第 9.3 节第 2 步要按策略检查权限和许可 | ADR-0029：内置一份宽松的，因为解析不授予任何东西 |
 | C-51 | 第 9.3 节的模式是 `update --target`、`update --all`、`remove`，第 24 节是 `--mode install` | ADR-0029：`--mode update` 加 `--target`，`--mode update-all`；`remove` 是 `unbind` 之后 `install` |
+| C-52 | 第 28 节把日志与恢复放在 ST-204，应用放在 ST-203。没有恢复的应用中断后会留下改了一半的项目 | 恢复移到 ST-203 第一部分，ST-204 只留冲突时的选择 |
+| C-53 | 第 4.2 节要求本地的 `.studio` 默认被 Git 忽略，又不许自动改用户的 `.gitignore` | ADR-0030：在 `.studio/` 里面放一个写着 `*` 的 `.gitignore` |
+| C-54 | 第 10.3 节第 3 步要求用相对目录的操作避免检查与使用之间的空隙，Node 没有这类操作 | ADR-0030：新建用不会覆盖的硬链接，没有空隙；替换和删除之前紧接着再看一次，剩下的空隙写明 |
+| C-55 | 第 10.3 节第 5 步的 `RECOVERY_REQUIRED` 要由人修复，M0-ADR-0005 却没有给它任何公开内容，说不出是哪些文件 | ADR-0030：增加可选的 `issues`，与 `DIRTY_CONFLICT` 相同 |
+| C-56 | 第 10.3 节第 1 步要确认没有 Agent 持有这些路径的写租约，而 Agent 的租约到 M3 才有 | ADR-0030：现在只有 Studio 进程之间的写锁 |
 
 ## 恢复入口
 
