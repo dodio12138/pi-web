@@ -7,7 +7,7 @@
 // decides again, so each release was checked against every one before it. There
 // is no lock to be left behind (M1-ADR-0021).
 
-import { mkdir, open, readdir, rm } from "node:fs/promises";
+import { open, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
@@ -22,7 +22,7 @@ import { DIGEST_PATTERN, SchemaVersionSchema } from "#protocol/schema/common.ts"
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { digestOf } from "#protocol/sha256.ts";
 import { SCHEMA_VERSION, assessSchemaVersion } from "#protocol/version.ts";
-import { fileError, publishFile, sync, temporaryPath } from "#storage/files.ts";
+import { ensureDirectory, fileError, publishFile, sync, temporaryPath } from "#storage/files.ts";
 
 export const CATALOG_PATH = ".studio/catalog";
 const RELEASES_PATH = `${CATALOG_PATH}/releases`;
@@ -146,35 +146,13 @@ export async function resourcesWithSlug(studioRoot: string, key: ResourceKey, sl
   return found;
 }
 
-/** Creates a resource's directory and makes every step of the way to it durable. */
-async function ensureDirectory(studioRoot: string, key: ResourceKey): Promise<string> {
-  let absolute = "";
-  let parent = studioRoot;
-  let path = "";
-  for (const component of resourcePath(key).split("/")) {
-    path = path ? `${path}/${component}` : component;
-    const resolved = await resolveInsideRoot(studioRoot, path);
-    absolute = resolved.absolutePath;
-    try {
-      if (resolved.type === "file") throw damaged();
-      if (resolved.type === "missing") await mkdir(absolute).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
-      // Even when it was there: whoever made it may have been stopped before this.
-      await sync(parent);
-    } catch (error) {
-      throw fileError(error);
-    }
-    parent = absolute;
-  }
-  return absolute;
-}
-
 /**
  * Adds the release that follows `sequence - 1`. False when another process took
  * that number first; nothing has changed then. True means the record is on disk.
  */
 export async function appendRelease(studioRoot: string, content: { sequence: number; kind: ReleaseEntry["kind"]; slug: string; record: ReleaseRecord }): Promise<boolean> {
   const { record, sequence } = content;
-  const directory = await ensureDirectory(studioRoot, record);
+  const directory = await ensureDirectory(studioRoot, resourcePath(record));
   const target = join(directory, entryName(sequence));
   const temporary = temporaryPath(target);
   const body = { schemaVersion: SCHEMA_VERSION as 1, ...content };
@@ -214,7 +192,7 @@ async function assertDurable(directory: string): Promise<void> {
 
 /** For a release somebody else recorded: they may have been stopped before it was durable. */
 export async function confirmReleases(studioRoot: string, key: ResourceKey): Promise<void> {
-  await assertDurable(await ensureDirectory(studioRoot, key));
+  await assertDurable(await ensureDirectory(studioRoot, resourcePath(key)));
 }
 
 /**

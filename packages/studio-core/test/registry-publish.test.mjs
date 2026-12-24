@@ -254,14 +254,19 @@ test("O02: a store that lies, loses, refuses or hides an error never leads to a 
   }
 });
 
-test("O02: content that is held but damaged is found on the next publish", async (t) => {
+test("O02: content that is held but damaged is found on the next publish, and stored again", async (t) => {
   const { store, publish, draft } = setting(t);
   await publish(draft);
   for (const name of [...store.content.keys()]) {
     const good = store.content.get(name);
-    store.content.set(name, Buffer.concat([good.subarray(1), Buffer.from("x")]));
-    await assertCodeAsync(publish(draft), "INTEGRITY_FAILED");
-    store.content.set(name, good);
+    const bad = Buffer.concat([good.subarray(1), Buffer.from("x")]);
+    store.content.set(name, bad);
+    // A store that cannot repair it: taking the content is not enough, reading it back decides.
+    const stubborn = { ...store, async put(ref, chunks) { await store.put(ref, chunks); store.content.set(name, bad); } };
+    await assertCodeAsync(publish(draft, { store: stubborn }), "INTEGRITY_FAILED");
+    assert.ok(store.content.get(name).equals(bad));
+    assert.equal((await publish(draft)).status, "identical");
+    assert.ok(store.content.get(name).equals(good));
   }
 });
 

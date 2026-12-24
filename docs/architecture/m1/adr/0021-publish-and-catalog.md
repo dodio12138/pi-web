@@ -64,7 +64,7 @@
 
 预览做同样的判断，不写任何东西，也不保存计划记录。没有给出来源时警告 `source.notChecked`。命令行没有可信来源配置（ST-103），所以总有这条警告。
 
-`resource publish` 不带 `--preview` 时返回 `UNSUPPORTED_CAPABILITY`（`resource.publish`），因为还没有能长期保存内容的库。
+`resource publish` 不带 `--preview` 时返回 `UNSUPPORTED_CAPABILITY`（`resource.publish`），因为还没有可信来源配置（ST-103），无法判断谁可以向这个库发布。磁盘内容库已有，见 [M1-ADR-0023](0023-disk-content-store.md)。
 
 ## 候选
 

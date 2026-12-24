@@ -53,7 +53,7 @@ async function run(command, directory, options) {
     return { code: report.ok ? 0 : 1, json: { report }, lines: reportLines(report) };
   }
   if (!options.preview) {
-    throw new StudioError("UNSUPPORTED_CAPABILITY", { capability: "resource.publish" }, { message: "Publishing is not available yet: there is no durable content store. Use --preview." });
+    throw new StudioError("UNSUPPORTED_CAPABILITY", { capability: "resource.publish" }, { message: "Publishing is not available on the command line yet: nothing says which sources may publish to a library. Use --preview." });
   }
   const { report, outcome } = await previewPublish({ draft: directory, studioRoot: options.studio });
   return {

@@ -1,14 +1,14 @@
 # Studio M1 状态
 
-更新：2026-12-24。分支 `feat/studio-m0`，基于 `01131108`。M0 的记录见 [m0/status.md](../m0/status.md)。
+更新：2026-12-24。分支 `feat/studio-m0`。ST-101 基于 `01131108`，ST-102 基于 `3329bfb9`。M0 的记录见 [m0/status.md](../m0/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
 
 | Task | 状态 | 文件 | 测试命令与 exit code | 证据/风险 | 下一步 |
 |---|---|---|---|---|---|
-| ST-101 | PASS | [ADR-0020](adr/0020-draft-files.md)、[0021](adr/0021-publish-and-catalog.md)、[0022](adr/0022-content-store-port.md)；`packages/studio-core/src/registry/`、`scripts/studio.mjs`、`studio-cli.mjs` | `test/registry-draft.test.mjs`、`registry-publish`、`registry-store`、`registry-cli`；结果见下 | 没有长期保存内容的库，所以命令行只能校验和预览；只在 macOS 上运行 | ST-102 |
-| ST-102 | 未开始 | — | — | 用 `test/support/content-store-contract.mjs` 验收；另需测试刷盘与崩溃 | — |
+| ST-101 | PASS | [ADR-0020](adr/0020-draft-files.md)、[0021](adr/0021-publish-and-catalog.md)、[0022](adr/0022-content-store-port.md)；`packages/studio-core/src/registry/`、`scripts/studio.mjs`、`studio-cli.mjs` | `test/registry-draft.test.mjs`、`registry-publish`、`registry-store`、`registry-cli`；结果见下 | 当时没有长期保存内容的库；命令行只能校验和预览；只在 macOS 上运行 | ST-102 |
+| ST-102 | PASS | [ADR-0023](adr/0023-disk-content-store.md)；`packages/studio-core/src/registry/disk-store.ts`、`content-store.ts`、`src/storage/files.ts` | `test/registry-disk-store.test.mjs`、`registry-disk-publish`；结果见下 | 没有 GC，残留和隔离的文件会一直留着；断电、真实写满磁盘、Linux 都没有测 | ST-103 |
 | ST-103 | 未开始 | — | — | `source` 目前由调用方担保，没有可信来源配置 | — |
 | ST-104 | 未开始 | — | — | 不能照抄 `UNIQUE(library_id, slug)`，见 C-22 | — |
 | ST-105 | 未开始 | — | — | 内容库的 `read` 不检查授权 | — |
@@ -75,6 +75,55 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 `tsc` 只有 `.next/` 中 4 个已知的旧错误，lint 通过。
 
+### ST-102 的验收编号
+
+| ID | 覆盖 | 没有覆盖 |
+|---|---|---|
+| R01 | 磁盘内容库上的发布、重复发布、多进程同时发布，由新进程读回 | — |
+| R02（部分） | `put` 的每一步、发布的每一种会改动磁盘的步骤强制结束后重来；14 种损坏能发现、修复并留下证据 | 索引重建、撤销（ST-103、104） |
+| R03（部分） | 库外的硬链接改不到重新存入的对象；对象只读 | 引用、Fork、授权（ST-105、M2） |
+| O02（部分） | 每一步注入 `ENOSPC`、`EDQUOT`、`EACCES`、`EIO`；刷盘的顺序；损坏的内容 | 真实写满磁盘、断电、网络盘 |
+
+### ST-102 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 200 至 300。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 282 项全部通过，0 跳过 |
+| `node --experimental-strip-types --test "packages/studio-adapter-pi/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 85 项全部通过 |
+| 只跑新增的 `registry-disk-*.test.mjs` | 25.8.2、22.22.3 | 0 | 各 35 项全部通过；负载约 5 时 38 秒（Node 22，之后又减少了步骤） |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 无警告、无错误 |
+
+- 逐一破坏实现 29 处，都有测试发现。其中 2 处起初没有：“不看文件类型”补了测试；“数据来源没有尽头”原来会让测试卡住，改成了直接失败。
+- 根目录全量测试见下面的审计。Linux、Windows、断电、真实写满磁盘、`clean-checkout.mjs`：NOT RUN。
+- 改动了一项原有测试：`registry-publish.test.mjs` 中“内容损坏会让再次发布失败”。现在再次发布会修复，所以改为核对修复后的字节；另加一个修不好的内容库，仍要求 `INTEGRITY_FAILED`。
+- 对已有源码的改动：`catalog.ts` 的逐级建目录移到 `storage/files.ts` 共用；`storeDraft` 增加修复。协议 schema 和 `ContentStore` 的签名没有改动，`has` 的含义写得更严。
+
+### ST-102 的审计
+
+主管另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行：
+
+| 攻击 | 结果 |
+|---|---|
+| 单个内容库 972 项：8 种大小、随机分块、说谎或非法的引用、14 种损坏、各级目录换成链接或文件、同进程并发修复、发布后逐个损坏再重新发布 | 全部正确 |
+| 多个进程同时存入、读取、不停破坏，其间强制结束 21 次写入，两种破坏方式各 22 秒 | 没有读完却错误的内容；不涉及目录的破坏下，对象从未消失；最后全部修复 |
+| 多个进程抢发 4 个版本，强制结束 56 次；再损坏全部 82 个对象，边修复边强制结束 | 608 次核对发布记录，每条记录的内容都完整 |
+
+发现一处限制：对象位置上若是只读目录，macOS 不许移走，修复会报错而不是完成。内容库自己不会造出这种情形，所以只写进 ADR-0023，没有改代码。
+
+执行者提出的几点，主管的判断：修复时可能用相同的字节换掉刚修好的对象（C-30）、最后一次刷盘失败后对象仍可见，都可以接受，因为内容已经核对过，撤回反而可能让别人的记录失去内容。
+
+根目录全量测试：
+
+| Node | 总数 | 通过 | 失败 | 跳过 |
+|---|---|---|---|---|
+| 25.8.2 | 5010 | 5006 | 1 | 3 |
+| 22.22.3 | 5010 | 5007 | 0 | 3 |
+
+唯一的失败是上游的 `lib/plantuml.test.mjs`，已知，与本机 zlib 版本有关。`tsc` 只有 4 个已知的旧错误，lint 通过。
+
 ## 规范中的矛盾
 
 编号接续 [M0 的列表](../m0/status.md#规范与代码规范内部的矛盾)。
@@ -88,6 +137,8 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 | C-26 | 第 4.1 节有 `catalog/resources/`，没有说明存什么；第 4.3 节说身份的权威是目录和 CAS 清单 | ADR-0021：不建这个目录，类型和 slug 随发布记录保存 |
 | C-27 | 第 8.3 节一个资源只有一个 `kind`，第 7.1 节没有说类型能否改变 | ADR-0021：不能改变 |
 | C-28 | 第 24 节的示例用 `--preview` 发布，却没有说明预览怎样知道 Studio 根目录 | 命令行增加必填的 `--studio`，`studio init` 之后再重审 |
+| C-29 | 第 4.1 节的 `store/` 只有三种对象目录，第 5.2 节却要求同一文件系统内的临时文件，第 7.3 节又要求隔离，都没有写放在哪里 | ADR-0023：在 `store/` 下增加 `incoming/` 和 `quarantine/`。备份只需要对象目录 |
+| C-30 | 第 5.2 节要求提交时不覆盖有效对象，又要校验既有对象；既有对象损坏时怎么换掉没有写。Node 没有“目标未变才替换”的操作 | ADR-0023：用核对过的同一内容原子替换。几个进程同时修复时，可能用相同的字节换掉刚修好的对象 |
 
 ## 需要用户决定
 
@@ -95,4 +146,4 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 ## 恢复入口
 
-先核对 `git status`、分支与 HEAD，再看上面的任务表。下一步是 ST-102。
+先核对 `git status`、分支与 HEAD，再看上面的任务表。下一步是 ST-103。

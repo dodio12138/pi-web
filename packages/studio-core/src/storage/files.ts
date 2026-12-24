@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { link, open, rm } from "node:fs/promises";
+import { link, mkdir, open, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
+import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { SIDECARS } from "#storage/connection.ts";
 
 /** A name in the same directory, so that publishing it stays within one file system. */
@@ -36,6 +37,33 @@ export async function sync(path: string): Promise<void> {
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Creates a directory below `root`, follows no link on the way, and makes every
+ * step to it durable. `flushed` remembers which names need no further flush.
+ */
+export async function ensureDirectory(root: string, relativePath: string, flushed: Set<string> = new Set()): Promise<string> {
+  let absolute = "";
+  let parent = root;
+  let path = "";
+  for (const component of relativePath.split("/")) {
+    path = path ? `${path}/${component}` : component;
+    const resolved = await resolveInsideRoot(root, path);
+    absolute = resolved.absolutePath;
+    if (resolved.type === "file") throw new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: "A file stands where Studio keeps a directory." });
+    try {
+      if (resolved.type === "missing") await mkdir(absolute).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+      // Even when it was there: whoever made it may have been stopped before this.
+      if (resolved.type === "missing" || !flushed.has(absolute)) await sync(parent);
+      flushed.add(absolute);
+    } catch (error) {
+      const isForbidden = ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "");
+      throw isForbidden ? new StudioError("SOURCE_UNAVAILABLE", { reason: "unreachable" }, { message: "The Studio directory cannot be written to.", cause: error }) : fileError(error);
+    }
+    parent = absolute;
+  }
+  return absolute;
 }
 
 /** Gives a finished temporary file its real name in one step. Unlike rename, a link never replaces a file. */

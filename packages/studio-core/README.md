@@ -53,7 +53,7 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `connection.ts` | 打开时的检查、读写事务 |
 | `definition.ts`、`sql-script.ts` | 数据库定义、迁移历史、迁移与句柄的 SQL 限制 |
 | `migrate.ts` | 新建、升级、重建索引 |
-| `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件 |
+| `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、逐级建目录并刷盘 |
 | `search-text.ts` | 中文切分与安全的查询 |
 | `errors.ts` | SQLite 结果码到 `StudioError` |
 | `proof/` | **M0 验证用 schema**，不导出，不是正式数据库 |
@@ -88,25 +88,31 @@ else result.error, result.explanation;          // 可公开的错误；无解�
 单独的入口。草稿是一个目录：`resource.yaml` 加上文件。
 
 ```ts
-import { previewPublish, publishDraft, validateDraft } from "studio-core/registry";
+import { openDiskStore, previewPublish, publishDraft, validateDraft } from "studio-core/registry";
 
 const report = await validateDraft(directory);           // 只读；所有问题一次给出
 if (report.ok) report.draft;                             // 完整清单、树、revisionDigest
 else report.problems;                                    // [{ path, rule, pointer?, line?, column? }]
 
 await previewPublish({ draft, studioRoot, source });     // 不写任何东西；outcome：new、identical、conflict
+const store = openDiskStore(studioRoot);                 // 第一次写入时才建目录
 await publishDraft({ draft, studioRoot, source, store }); // 内容先存，记录最后写；失败后可以直接重来
 ```
 
 - `source` 是调用方担保的 `{ sourceId, libraryId }`，只能发布到这个库。
-- `store` 是 `ContentStore`。**目前没有能长期保存内容的实现**，那是 ST-102；测试用的内存实现不导出。
+- `store` 是 `ContentStore`。`openDiskStore` 把内容存在 `<studioRoot>/.studio/store`；测试用的内存实现不导出。
+- 重新发布同一草稿会修复损坏或丢失的内容，坏文件移到 `.studio/store/quarantine/`。
+- **`store.read` 不检查授权**，拿到 `store` 就能读全部内容。按授权读取是 ST-105。
+- **`store.read` 正常结束之前，已给出的分块没有核对过**，不要提前使用；出错时最后一块不会给出。
+- 还没有 GC：`incoming/` 的残留和 `quarantine/` 都不会自动清理。
 - 结果中的路径可能含控制字符，显示前要转义。
 
 | 文件 | 内容 |
 |---|---|
 | `draft-files.ts` | 列出并读取草稿的文件：排除、拒绝、限制、读取途中的变化 |
 | `draft.ts` | 从 `resource.yaml` 和文件得到完整清单 |
-| `content-store.ts` | 内容库的端口，存入与读回核对 |
+| `content-store.ts` | 内容库的端口，存入、读回核对与修复 |
+| `disk-store.ts` | 磁盘上的内容库 |
 | `catalog.ts` | `.studio/catalog/releases/` 中的发布记录 |
 | `publish.ts` | 预览与发布 |
 
@@ -117,7 +123,7 @@ npm run --silent studio -- resource validate <目录> [--json]
 npm run --silent studio -- resource publish <目录> --preview --studio <根目录> [--json]
 ```
 
-相对路径从本目录算起。不带 `--preview` 的 `publish` 会被拒绝，因为还没有内容库。
+相对路径从本目录算起。不带 `--preview` 的 `publish` 会被拒绝，因为还没有配置说明谁可以向一个库发布（ST-103）。
 
 | 退出码 | 含义 |
 |---|---|

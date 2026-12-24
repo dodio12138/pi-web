@@ -1,6 +1,6 @@
 // The port to content-addressed storage, and putting a release's content into
-// it. The store itself is ST-102's; what it must do is fixed by the contract
-// tests in test/support/content-store-contract.mjs (M1-ADR-0022).
+// it. What a store must do is fixed by the contract tests in
+// test/support/content-store-contract.mjs (M1-ADR-0022); disk-store.ts is one.
 
 import { createHash } from "node:crypto";
 import { canonicalBytes } from "#protocol/canonical.ts";
@@ -20,15 +20,25 @@ export type ContentRef = { sizeBytes: number } & (
 );
 
 export interface ContentStore {
+  /**
+   * Whether `put` can be left out: false when the content is missing or plainly
+   * wrong, true only when it is as durable as after `put`. Not a proof: bytes
+   * that changed without a visible trace are found by reading.
+   */
   has(ref: ContentRef): Promise<boolean>;
   /**
    * Stores `content` durably under `ref`, or fails and leaves nothing visible:
    * when its bytes or length are not those of `ref`, and when `content` itself
    * throws, in which case that error is passed on. Storing what is already
-   * there succeeds. The store may keep the chunks.
+   * there succeeds, and replaces what is there but damaged. The store may keep
+   * the chunks.
    */
   put(ref: ContentRef, content: AsyncIterable<Uint8Array>): Promise<void>;
-  /** The stored bytes. Missing content is SOURCE_UNAVAILABLE (`missingBlob`), known damage INTEGRITY_FAILED. */
+  /**
+   * The stored bytes. Missing content is SOURCE_UNAVAILABLE (`missingBlob`), known
+   * damage INTEGRITY_FAILED. **Chunks are verified only once the iteration has
+   * ended without an error**: act on nothing before that. It checks no permission.
+   */
   read(ref: ContentRef): AsyncIterable<Uint8Array>;
 }
 
@@ -76,7 +86,14 @@ async function putFile(store: ContentStore, ref: ContentRef, directory: string, 
   }
 }
 
-/** Puts blobs, tree and manifest into the store, then proves that it holds all of them. */
+/** Whether reading failed because of the content, so that storing it again may help. A store that claims to have what it cannot find is beyond that. */
+async function isRepairable(store: ContentStore, ref: ContentRef, error: unknown): Promise<boolean> {
+  if (!(error instanceof StudioError)) return false;
+  if (error.code === "INTEGRITY_FAILED") return true;
+  return error.code === "SOURCE_UNAVAILABLE" && (error as StudioError<"SOURCE_UNAVAILABLE">).details.reason === "missingBlob" && !await store.has(ref);
+}
+
+/** Puts blobs, tree and manifest into the store, then proves that it holds all of them. Damaged content is stored again, once. */
 export async function storeDraft(store: ContentStore, directory: string, draft: ValidatedDraft): Promise<void> {
   const documents = ([["tree", draft.tree], ["manifest", draft.manifest]] as const).map(([kind, document]) => {
     const bytes = canonicalBytes(document);
@@ -85,14 +102,24 @@ export async function storeDraft(store: ContentStore, directory: string, draft: 
   });
   if (documents[0].ref.digest !== draft.manifest.treeDigest || documents[1].ref.digest !== draft.revisionDigest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
 
-  const blobs = new Map<string, { ref: ContentRef; path: string }>();
+  const blobs = new Map<string, { ref: ContentRef; put: () => Promise<void> }>();
   for (const entry of draft.tree.entries) {
-    if (entry.type === "file") blobs.set(entry.blobDigest, { ref: { kind: "blob", digest: entry.blobDigest, sizeBytes: entry.sizeBytes }, path: entry.path });
+    if (entry.type !== "file") continue;
+    const ref: ContentRef = { kind: "blob", digest: entry.blobDigest, sizeBytes: entry.sizeBytes };
+    blobs.set(entry.blobDigest, { ref, put: () => putFile(store, ref, directory, entry.path) });
   }
+  const all = [...blobs.values(), ...documents.map(({ ref, bytes }) => ({ ref, put: () => store.put(ref, once(bytes)) }))];
   try {
-    for (const { ref, path } of blobs.values()) if (!await store.has(ref)) await putFile(store, ref, directory, path);
-    for (const { ref, bytes } of documents) if (!await store.has(ref)) await store.put(ref, once(bytes));
-    for (const { ref } of [...blobs.values(), ...documents]) await assertStored(store, ref);
+    for (const { ref, put } of all) if (!await store.has(ref)) await put();
+    for (const { ref, put } of all) {
+      try {
+        await assertStored(store, ref);
+      } catch (error) {
+        if (!await isRepairable(store, ref, error)) throw error;
+        await put();
+        await assertStored(store, ref);
+      }
+    }
   } catch (error) {
     const isSystemError = typeof (error as NodeJS.ErrnoException | null)?.syscall === "string";
     throw isSystemError ? fileError(error) : toStudioError(error);

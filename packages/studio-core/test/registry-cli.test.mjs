@@ -78,7 +78,7 @@ test("ST-101: publishing for real is refused as unsupported, and changes nothing
   for (const args of [[draft, "--studio", root], [draft]]) {
     const { status, stdout, stderr } = await studio("resource", "publish", ...args);
     assert.deepEqual([status, stdout], [3, ""]);
-    assert.match(stderr, /^UNSUPPORTED_CAPABILITY: .*--preview/);
+    assert.match(stderr, /^UNSUPPORTED_CAPABILITY: .*which sources may publish.*--preview/);
   }
   const { error, ok } = JSON.parse((await studio("resource", "publish", draft, "--json")).stdout);
   assert.deepEqual([ok, error.code, error.details], [false, "UNSUPPORTED_CAPABILITY", { capability: "resource.publish" }]);
