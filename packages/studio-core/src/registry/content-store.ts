@@ -42,7 +42,8 @@ export interface ContentStore {
   /**
    * The stored bytes. Missing content is SOURCE_UNAVAILABLE (`missingBlob`), known
    * damage INTEGRITY_FAILED. **Chunks are verified only once the iteration has
-   * ended without an error**: act on nothing before that. It checks no permission.
+   * ended without an error**: act on nothing before that. It checks no permission;
+   * release-reader.ts does.
    */
   read(ref: ContentRef | ContentLookup): AsyncIterable<Uint8Array>;
 }
@@ -51,31 +52,26 @@ async function* once(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
   yield bytes;
 }
 
-/** The chunks of a draft's file, ending in an error unless they are the bytes that were validated. */
-async function* unchanged(ref: ContentRef, chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+/** The chunks, ending in an error of this kind unless they are the bytes that `ref` names. */
+async function* verified(ref: ContentRef, chunks: AsyncIterable<Uint8Array>, wrong: () => StudioError): AsyncGenerator<Uint8Array> {
   const hash = createHash("sha256");
   let length = 0;
   for await (const chunk of chunks) {
     length += chunk.length;
-    if (length > ref.sizeBytes) throw draftChanged();
+    if (length > ref.sizeBytes) throw wrong();
     hash.update(chunk);
     yield chunk;
   }
-  if (length !== ref.sizeBytes || `sha256:${hash.digest("hex")}` !== ref.digest) throw draftChanged();
+  if (length !== ref.sizeBytes || `sha256:${hash.digest("hex")}` !== ref.digest) throw wrong();
 }
 
-/** Reads content back and compares it. What the store says about itself is not enough. */
+/** Content read back and compared. What the store says about itself is not enough. */
+const readVerified = (store: ContentStore, ref: ContentRef) => verified(ref, store.read(ref), () =>
+  new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "The content store does not hold the bytes that were published." }));
+
 async function assertStored(store: ContentStore, ref: ContentRef): Promise<void> {
-  const hash = createHash("sha256");
-  let length = 0;
-  for await (const chunk of store.read(ref)) {
-    length += chunk.length;
-    if (length > ref.sizeBytes) break;
-    hash.update(chunk);
-  }
-  if (length !== ref.sizeBytes || `sha256:${hash.digest("hex")}` !== ref.digest) {
-    throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "The content store does not hold the bytes that were published." });
-  }
+  const chunks = readVerified(store, ref);
+  while (!(await chunks.next()).done) { /* Only how it ends matters. */ }
 }
 
 async function putFile(store: ContentStore, ref: ContentRef, directory: string, path: string): Promise<void> {
@@ -83,7 +79,7 @@ async function putFile(store: ContentStore, ref: ContentRef, directory: string, 
   try {
     await withFileInsideRoot(directory, path, { refuseHardLinks: true }, (handle) => {
       isOpen = true;
-      return store.put(ref, unchanged(ref, chunksOf(handle, ref.sizeBytes)));
+      return store.put(ref, verified(ref, chunksOf(handle, ref.sizeBytes), draftChanged));
     });
   } catch (error) {
     if (!isOpen && error instanceof StudioError && isReplaced(error)) throw draftChanged(error);
@@ -149,6 +145,15 @@ export async function readDocument(store: ContentStore, ref: ContentLookup): Pro
   return bytes;
 }
 
+/** One file of a tree. As with `ContentStore.read`: act on nothing before the end. */
+export async function* readBlob(store: ContentStore, digest: BlobDigest, sizeBytes: number): AsyncGenerator<Uint8Array> {
+  try {
+    yield* readVerified(store, { kind: "blob", digest, sizeBytes });
+  } catch (error) {
+    throw storeError(error);
+  }
+}
+
 /** An object that is not there, or is not what its digest says. */
 export interface ContentProblem {
   object: Pick<ContentRef, "kind" | "digest">;
@@ -158,13 +163,17 @@ export interface ContentProblem {
 /** More than the largest tree of a draft: 20,000 paths of up to 3 KiB each. */
 const TREE_LIMITS = { maxBytes: 128 * 1024 * 1024, maxDepth: 3, maxNodes: Infinity };
 
+export async function readTree(store: ContentStore, digest: TreeDigest): Promise<TreeManifest> {
+  return parseJsonDocument("TreeManifest", await readDocument(store, { kind: "tree", digest, maxBytes: TREE_LIMITS.maxBytes }), {}, TREE_LIMITS);
+}
+
 /** Reads trees back, each with every blob it names. A blob that several of them share is read once. */
 export function treeChecker(store: ContentStore): (digest: TreeDigest) => Promise<ContentProblem[]> {
   const failures = new Map<string, PublicError | null>();
   return async (digest) => {
     let tree: TreeManifest;
     try {
-      tree = parseJsonDocument("TreeManifest", await readDocument(store, { kind: "tree", digest, maxBytes: TREE_LIMITS.maxBytes }), {}, TREE_LIMITS);
+      tree = await readTree(store, digest);
     } catch (error) {
       return [{ object: { kind: "tree", digest }, error: storeError(error).toPublic() }];
     }

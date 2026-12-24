@@ -42,17 +42,17 @@ test("R04: approving, changing and withdrawing a source", async (t) => {
   assert.deepEqual([entry.change.action, entry.change.sourceId, entry.change.eventId.slice(0, 4)], ["withdraw", sourceId, "evt_"]);
 });
 
-test("R04: a source keeps its library, and only local sources can be approved", async (t) => {
+test("R04: a source keeps its library, and remote sources cannot be approved", async (t) => {
   const studioRoot = await approvedStudio(t);
   const before = stateOf(studioRoot);
   const error = await assertCodeAsync(approveSource({ studioRoot, sourceId, libraryId: createId("library"), allow: ["publish"] }), "IDENTITY_CONFLICT");
   assert.equal(error.details.reason, "duplicateId");
-  for (const type of ["project", "git", "oci"]) {
+  for (const type of ["git", "oci"]) {
     const unsupported = await assertCodeAsync(approveSource({ studioRoot, sourceId: createId("source"), libraryId: LIBRARY, type, allow: ["publish"] }), "UNSUPPORTED_CAPABILITY");
     assert.deepEqual(unsupported.details, { capability: `source.${type}` });
   }
   const good = { sourceId: createId("source"), libraryId: LIBRARY, allow: ["publish"] };
-  for (const wrong of [{ allow: [] }, { allow: ["all"] }, { allow: ["publish", "publish"] }, { allow: "publish" }, { allow: undefined }, { type: "ftp" }, { type: null }, { libraryId: sourceId }, { libraryId: undefined }, { sourceId: "../x" }, { sourceId: undefined }]) {
+  for (const wrong of [{ allow: [] }, { allow: ["all"] }, { allow: ["publish", "publish"] }, { allow: "publish" }, { allow: undefined }, { type: "ftp" }, { type: null }, { type: "project" }, { libraryId: sourceId }, { libraryId: undefined }, { sourceId: "../x" }, { sourceId: undefined }]) {
     await assertCodeAsync(approveSource({ studioRoot, ...good, ...wrong }), "INVALID_SCHEMA");
   }
   await assertCodeAsync(withdrawSource({ studioRoot, sourceId: "src_1" }), "INVALID_SCHEMA");
@@ -111,10 +111,13 @@ test("R04: nothing in a draft or the catalog approves anything", async (t) => {
 test("R04: a source of another type, however it got there, is unsupported", async (t) => {
   const studioRoot = await approvedStudio(t);
   const file = join(studioRoot, PATH, fileName(1));
-  for (const type of ["project", "git", "oci"]) {
+  for (const type of ["git", "oci"]) {
     writeFileSync(file, rewritten(readFileSync(file, "utf8"), ({ change }) => { change.type = type; }));
     assert.deepEqual((await assertCodeAsync(publish(studioRoot, draftDirectory(t)), "UNSUPPORTED_CAPABILITY")).details, { capability: `source.${type}` });
   }
+  // One that belongs to a project has to say to which.
+  writeFileSync(file, rewritten(readFileSync(file, "utf8"), ({ change }) => { change.type = "project"; }));
+  await assertCodeAsync(publish(studioRoot, draftDirectory(t)), "INTEGRITY_FAILED");
 });
 
 test("R04: a damaged configuration is an error, never an empty or a generous one", async (t) => {

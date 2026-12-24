@@ -5,21 +5,25 @@
 // Every approval and withdrawal is an entry; the last one about a source says
 // how it stands. A source without one may do nothing. Only a call to
 // `approveSource` approves: nothing in a draft or the catalog can.
+//
+// They also say whose a library is (M1-ADR-0027): `local` sources make one that
+// all projects share, `project` sources one that is private to their project.
 
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
 import { compareCodeUnits } from "#protocol/canonical.ts";
 import { schemaIssues } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
-import { EventIdSchema, LibraryIdSchema, SourceIdSchema, createId, type StudioId } from "#protocol/ids.ts";
-import { UtcTimestampSchema } from "#protocol/schema/common.ts";
+import { EventIdSchema, LibraryIdSchema, ProjectIdSchema, SourceIdSchema, createId, type StudioId } from "#protocol/ids.ts";
+import { UtcTimestampSchema, withRule } from "#protocol/schema/common.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { LOG_FIELDS, numberedLog, type LogPlace } from "#registry/numbered-log.ts";
+import { readProject } from "#registry/projects.ts";
 
 /** `publish`: add releases to the library. `lifecycle`: change the state of any release in it. */
 const SourceActionSchema = Type.Union([Type.Literal("publish"), Type.Literal("lifecycle")]);
 export type SourceAction = Static<typeof SourceActionSchema>;
-/** The spec's four (section 7.1). Only `local` works. */
+/** The spec's four (section 7.1). Only `local` and `project` work. */
 const SourceTypeSchema = Type.Union([Type.Literal("local"), Type.Literal("project"), Type.Literal("git"), Type.Literal("oci")]);
 export type SourceType = Static<typeof SourceTypeSchema>;
 
@@ -27,14 +31,17 @@ const approvalFields = {
   sourceId: SourceIdSchema,
   libraryId: LibraryIdSchema,
   type: SourceTypeSchema,
+  /** The project that a `project` source belongs to. */
+  projectId: Type.Optional(ProjectIdSchema),
   /** Everything it may do, not an addition to an earlier approval. */
   allow: Type.Array(SourceActionSchema, { minItems: 1, uniqueItems: true }),
 };
+const namesItsProject = ({ type, projectId }: { type: SourceType; projectId?: string }) => (type === "project") === (projectId !== undefined);
 const recorded = { eventId: EventIdSchema, recordedAt: UtcTimestampSchema };
 const SourceEntrySchema = strictObject({
   ...LOG_FIELDS,
   change: Type.Union([
-    strictObject({ ...recorded, action: Type.Literal("approve"), ...approvalFields }),
+    withRule(strictObject({ ...recorded, action: Type.Literal("approve"), ...approvalFields }), "source.projectAndType", namesItsProject),
     strictObject({ ...recorded, action: Type.Literal("withdraw"), sourceId: SourceIdSchema }),
   ]),
 });
@@ -45,6 +52,8 @@ export interface Source {
   /** The one library it was approved for. This never changes. */
   libraryId: StudioId<"library">;
   type: SourceType;
+  /** Only of a `project` source, and as fixed as its library. */
+  projectId?: StudioId<"project">;
   status: "approved" | "withdrawn";
   /** Empty once withdrawn. */
   allow: SourceAction[];
@@ -54,35 +63,44 @@ export interface Source {
 export const sourceLog = numberedLog<SourceEntry>({ subject: "record of the approved sources", documentType: "SourceEntry", schema: SourceEntrySchema });
 export const SOURCES: LogPlace<SourceEntry> = { path: ".studio/local/sources" };
 
-function applied(sources: Map<string, Source>, { change }: SourceEntry): void {
-  const known = sources.get(change.sourceId);
-  const { sourceId, recordedAt: changedAt } = change;
-  if (change.action === "withdraw") {
-    if (!known) throw sourceLog.damaged();
-    sources.set(sourceId, { ...known, status: "withdrawn", allow: [], changedAt });
-  } else {
-    if (known && !isSameSource(known, change)) throw sourceLog.damaged();
-    sources.set(sourceId, { sourceId, libraryId: change.libraryId, type: change.type, status: "approved", allow: change.allow, changedAt });
-  }
-}
-const isSameSource = (a: Pick<Source, "libraryId" | "type">, b: Pick<Source, "libraryId" | "type">) => a.libraryId === b.libraryId && a.type === b.type;
+type Origin = Pick<Source, "libraryId" | "type" | "projectId">;
+const isSameSource = (a: Origin, b: Origin) => a.libraryId === b.libraryId && a.type === b.type && a.projectId === b.projectId;
+/** Whether a library would be shared and private at once, or private to two projects. A withdrawn approval counts: what was published under it is still there. */
+const isOfAnother = (sources: Iterable<Source>, { libraryId, projectId }: Origin) => [...sources].some((source) => source.libraryId === libraryId && source.projectId !== projectId);
 
-/** The sources after the first `last` changes, in the order of their IDs; after all of them if unstated. */
-export async function readSources(studioRoot: string, last?: number): Promise<Source[]> {
+/** What these changes, from the first one on, make of the sources, in the order of their IDs. */
+function sourcesOf(entries: readonly SourceEntry[]): Source[] {
   const sources = new Map<string, Source>();
-  for (const entry of await sourceLog.read(studioRoot, SOURCES, last ?? (await sourceLog.list(studioRoot, SOURCES)).last)) applied(sources, entry);
+  for (const { change } of entries) {
+    const known = sources.get(change.sourceId);
+    const { sourceId, recordedAt: changedAt } = change;
+    if (change.action === "withdraw") {
+      if (!known) throw sourceLog.damaged();
+      sources.set(sourceId, { ...known, status: "withdrawn", allow: [], changedAt });
+    } else {
+      const { libraryId, type, projectId, allow } = change;
+      if ((known && !isSameSource(known, change)) || isOfAnother(sources.values(), change)) throw sourceLog.damaged();
+      sources.set(sourceId, { sourceId, libraryId, type, ...(projectId === undefined ? {} : { projectId }), status: "approved", allow, changedAt });
+    }
+  }
   return [...sources.values()].sort((a, b) => compareCodeUnits(a.sourceId, b.sourceId));
 }
 
+/** The sources after the first `last` changes; after all of them if unstated. */
+export async function readSources(studioRoot: string, last?: number): Promise<Source[]> {
+  return sourcesOf(await (last === undefined ? sourceLog.readAll(studioRoot, SOURCES) : sourceLog.read(studioRoot, SOURCES, last)));
+}
+
 const denied = (message: string) => new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message });
-export const unsupportedType = (type: SourceType) => new StudioError("UNSUPPORTED_CAPABILITY", { capability: `source.${type}` }, { message: "Only local sources are supported." });
+export const isSupported = (type: SourceType) => type === "local" || type === "project";
+export const unsupportedType = (type: SourceType) => new StudioError("UNSUPPORTED_CAPABILITY", { capability: `source.${type}` }, { message: "Only local and project sources are supported." });
 
 /** Throws unless the source may do this to the library now. It is asked again right before anything becomes visible. */
 export async function assertSourceMay(studioRoot: string, sourceId: string, action: SourceAction, libraryId: string): Promise<void> {
   const source = (await readSources(studioRoot)).find((entry) => entry.sourceId === sourceId);
   if (!source) throw denied("This source is not approved.");
   if (source.status === "withdrawn") throw denied("The approval of this source was withdrawn.");
-  if (source.type !== "local") throw unsupportedType(source.type);
+  if (!isSupported(source.type)) throw unsupportedType(source.type);
   if (source.libraryId !== libraryId) throw denied("This source is approved for another library.");
   if (!source.allow.includes(action)) throw denied(action === "publish" ? "This source may not publish." : "This source may not change the lifecycle of a release.");
 }
@@ -93,22 +111,18 @@ export interface SourceChange {
   source: Source;
 }
 
-/** Adds the change that `decide` makes of the source as it stands, deciding again whenever another process was faster. */
-async function change(studioRoot: string, sourceId: string, decide: (known: Source | undefined) => SourceEntry["change"] | null): Promise<SourceChange> {
-  for (;;) {
-    const { last } = await sourceLog.list(studioRoot, SOURCES);
-    const sources = await readSources(studioRoot, last);
-    const known = sources.find((source) => source.sourceId === sourceId);
-    const decision = decide(known);
-    if (decision && !await sourceLog.append(studioRoot, SOURCES, last + 1, { change: decision })) continue;
-    if (!decision) await sourceLog.confirm(studioRoot, SOURCES);
-    await sourceLog.clearLeftovers(studioRoot, SOURCES);
-    const source = decision ? (await readSources(studioRoot, last + 1)).find((entry) => entry.sourceId === sourceId)! : known!;
-    return { status: decision ? "changed" : "unchanged", source };
-  }
+/** Adds the change that `decide` makes of the source as it stands among all the others. */
+async function change(studioRoot: string, sourceId: string, decide: (known: Source | undefined, sources: Source[]) => SourceEntry["change"] | null): Promise<SourceChange> {
+  const find = (sources: Source[]) => sources.find((source) => source.sourceId === sourceId);
+  const { isChanged, entries } = await sourceLog.change(studioRoot, SOURCES, (before) => {
+    const sources = sourcesOf(before);
+    const decision = decide(find(sources), sources);
+    return decision && { change: decision };
+  });
+  return { status: isChanged ? "changed" : "unchanged", source: find(sourcesOf(entries))! };
 }
 
-const approvalValidator = Compile(strictObject(approvalFields));
+const approvalValidator = Compile(withRule(strictObject(approvalFields), "source.projectAndType", namesItsProject));
 const withdrawalValidator = Compile(strictObject({ sourceId: SourceIdSchema }));
 
 export interface ApproveOptions {
@@ -116,20 +130,24 @@ export interface ApproveOptions {
   /** From `createId("source")` for a new one. Approving it again replaces what it may do. */
   sourceId: StudioId<"source">;
   libraryId: StudioId<"library">;
-  /** `local` if unstated, and nothing else for now. */
+  /** `project` when a project is given, otherwise `local`. Nothing else works for now. */
   type?: SourceType;
+  /** The registered project whose private library this is. Without one the library is shared by all. */
+  projectId?: StudioId<"project">;
   allow: SourceAction[];
 }
 
-/** Lets a source act on one library. Safe to repeat. */
-export async function approveSource({ studioRoot, sourceId, libraryId, type = "local", allow }: ApproveOptions): Promise<SourceChange> {
-  const approval = { sourceId, libraryId, type, allow };
+/** Lets a source act on one library. The first approval also settles for good whether that is shared or private, and whose. Safe to repeat. */
+export async function approveSource({ studioRoot, sourceId, libraryId, projectId, type = projectId === undefined ? "local" : "project", allow }: ApproveOptions): Promise<SourceChange> {
+  const approval = { sourceId, libraryId, type, ...(projectId === undefined ? {} : { projectId }), allow };
   if (!approvalValidator.Check(approval)) throw invalid(schemaIssues(approvalValidator.Errors(approval)), "SourceApproval");
-  if (type !== "local") throw unsupportedType(type);
+  if (!isSupported(type)) throw unsupportedType(type);
+  if (projectId !== undefined) await readProject(studioRoot, projectId);
   const wanted = [...allow].sort(compareCodeUnits);
-  return change(studioRoot, sourceId, (known) => {
+  return change(studioRoot, sourceId, (known, sources) => {
     // Its releases say where they came from, so the ID must go on meaning the same source.
-    if (known && !isSameSource(known, approval)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This source is already approved for another library or type." });
+    if (known && !isSameSource(known, approval)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This source is already approved for another library, type or project." });
+    if (isOfAnother(sources, approval)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This library is already shared, or private to another project. That cannot change." });
     if (known && known.allow.join() === wanted.join()) return null;
     return { eventId: createId("event"), recordedAt: new Date().toISOString(), action: "approve", ...approval, allow: wanted };
   });

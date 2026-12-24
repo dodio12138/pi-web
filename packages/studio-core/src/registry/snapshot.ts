@@ -14,9 +14,10 @@ import type { ResourceManifest } from "#protocol/manifest.ts";
 import { digestOf } from "#protocol/sha256.ts";
 import { RELEASES_PATH, releaseLog, type ReleaseEntry } from "#registry/catalog.ts";
 import { readDocument, type ContentStore } from "#registry/content-store.ts";
+import { readableLibraries } from "#registry/grants.ts";
 import { EVENTS_PATH, headsOf, readResource, type ReleaseState, type ResourceHeads } from "#registry/lifecycle.ts";
 import { entryName, namesIn } from "#registry/numbered-log.ts";
-import { SOURCES, readSources, sourceLog, unsupportedType, type Source } from "#registry/sources.ts";
+import { SOURCES, isSupported, readSources, sourceLog, unsupportedType, type Source } from "#registry/sources.ts";
 import type { CatalogSnapshot, Lifecycle, ResolverPolicy, SnapshotRelease } from "#resolver/types.ts";
 import { fileError } from "#storage/files.ts";
 
@@ -35,6 +36,8 @@ export interface CatalogOptions {
 export interface SnapshotOptions extends CatalogOptions {
   /** What the resolver allows; passed on in the snapshot as it is. */
   policy: ResolverPolicy;
+  /** The project that reads: nothing in its snapshot says that there are other libraries. Null is the person who owns the Studio and sees everything; it is never assumed. */
+  projectId: StudioId<"project"> | null;
 }
 export interface SnapshotReport {
   snapshot: CatalogSnapshot;
@@ -151,7 +154,7 @@ async function standingStill(studioRoot: string): Promise<Sweep> {
   throw new StudioError("SOURCE_UNAVAILABLE", { reason: "busy" }, { message: "The catalog kept changing while it was read.", retryable: true });
 }
 
-async function readManifest(store: ContentStore, { record, kind, slug }: ReleaseEntry): Promise<ResourceManifest> {
+export async function readManifest(store: ContentStore, { record, kind, slug }: ReleaseEntry): Promise<ResourceManifest> {
   const bytes = await readDocument(store, { kind: "manifest", digest: record.revisionDigest, maxBytes: MAX_MANIFEST_BYTES });
   const manifest = revisionDigestInput(decodeJson(bytes, MANIFEST_LIMITS) as unknown as ResourceManifest);
   const { identity } = manifest;
@@ -162,28 +165,38 @@ async function readManifest(store: ContentStore, { record, kind, slug }: Release
 }
 
 /** What a release may be used for now. Without its source's approval nothing new is built on it, but what was built stays. */
-const standing = (lifecycle: Lifecycle, source: Source): Lifecycle =>
+export const standing = (lifecycle: Lifecycle, source: Source): Lifecycle =>
   (source.status === "withdrawn" && (lifecycle === "published" || lifecycle === "deprecated") ? "yanked" : lifecycle);
 
-/** All that `readCatalogSnapshot` gives, and the state it was read from. */
+/**
+ * A source that wrote the release or one of its events and was never approved
+ * here for the library; such a release is not trusted. An event may loosen a
+ * state, so its source counts like the release's own.
+ */
+export function strangerOf(sources: readonly Source[], { entry: { record }, events }: ReleaseState): StudioId<"source"> | undefined {
+  const isApproved = (id: string) => sources.some((source) => source.sourceId === id && source.libraryId === record.libraryId);
+  return [record.sourceId, ...events.map(({ event }) => event.sourceId)].find((id) => !isApproved(id));
+}
+export const neverApproved = () => new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This source was never approved for the library." });
+
+/** All that `readCatalogSnapshot` gives a caller who may see everything, and the state it was read from. */
 export async function readCatalog({ studioRoot, store }: CatalogOptions): Promise<Catalog> {
   const logs = await standingStill(studioRoot);
   const state = stateOf(logs);
   const { sources: changes, resources, problems } = logs;
   const sources = await readSources(studioRoot, changes);
-  for (const { sourceId, libraryId, type } of sources) if (type !== "local") problems.push({ libraryId, sourceId, error: unsupportedType(type).toPublic() });
+  for (const { sourceId, libraryId, type } of sources) if (!isSupported(type)) problems.push({ libraryId, sourceId, error: unsupportedType(type).toPublic() });
 
   const releases: { at: string; release: SnapshotRelease }[] = [];
-  const add = async (key: ResourceKey, { entry, lifecycle, events }: ReleaseState, sequence: number) => {
+  const add = async (key: ResourceKey, state: ReleaseState, sequence: number) => {
+    const { entry, lifecycle } = state;
     const { version, sourceId, revisionDigest } = entry.record;
-    const approved = (id: string) => sources.find((source) => source.sourceId === id && source.libraryId === key.libraryId);
-    const source = approved(sourceId);
-    // An event may loosen a state as well, so its source counts like the release's own.
-    const stranger = [sourceId, ...events.map(({ event }) => event.sourceId)].find((id) => !approved(id));
-    if (!source || stranger) {
-      problems.push({ ...key, version, sourceId: stranger, error: new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This source was never approved for the library." }).toPublic() });
+    const stranger = strangerOf(sources, state);
+    if (stranger) {
+      problems.push({ ...key, version, sourceId: stranger, error: neverApproved().toPublic() });
       return;
     }
+    const source = sources.find((known) => known.sourceId === sourceId)!;
     await noting(problems, { ...key, version }, async () => {
       const manifest = await readManifest(store, entry);
       releases.push({ at: `${key.libraryId}/${key.resourceId}/${String(sequence).padStart(8, "0")}`, release: { sourceId, revisionDigest, lifecycle: standing(lifecycle, source), manifest } });
@@ -221,7 +234,16 @@ export async function readCatalog({ studioRoot, store }: CatalogOptions): Promis
  * is left out, makes its library incomplete and is listed in `problems`.
  * Throws when the approved sources themselves cannot be read.
  */
-export async function readCatalogSnapshot({ policy, ...from }: SnapshotOptions): Promise<SnapshotReport> {
+export async function readCatalogSnapshot({ policy, projectId, ...from }: SnapshotOptions): Promise<SnapshotReport> {
   const { sources, releases, problems } = await readCatalog(from);
-  return { snapshot: { sources, releases, policy }, problems };
+  // Left out by mistake, it is no project, and that is an error below.
+  if (projectId === null) return { snapshot: { sources, releases, policy }, problems };
+  const readable = await readableLibraries(from.studioRoot, projectId);
+  return {
+    snapshot: { sources: sources.filter(({ libraryId }) => readable.has(libraryId)), releases: releases.filter(({ manifest }) => readable.has(manifest.identity.libraryId)), policy },
+    problems: problemsIn(readable, problems),
+  };
 }
+
+/** Those about these libraries, and those that may concern any library and name none. */
+export const problemsIn = (libraries: ReadonlySet<string>, problems: readonly SnapshotProblem[]) => problems.filter(({ libraryId }) => libraryId === undefined || libraries.has(libraryId));

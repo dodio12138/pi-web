@@ -1,12 +1,12 @@
-// A process that changes sources, releases and lifecycles, and searches; see
+// A process that changes sources, releases and lifecycles, searches, and opens releases; see
 // startWorker() in databases.mjs. `stopAt` is the number of the disk step before
 // which it reports the step's name and stands still, to be killed there.
 // `stopAtCommit` does so before the first commit to a database.
-import { writeSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { StudioError } from "../../src/index.ts";
-import { approveSource, changeLifecycle, openDiskStore, publishDraft, rebuildRegistryIndex, searchRegistry, withdrawSource } from "../../src/registry/index.ts";
+import { approveSource, changeLifecycle, openDiskStore, openRelease, publishDraft, rebuildRegistryIndex, searchRegistry, withdrawSource } from "../../src/registry/index.ts";
 import { onDiskSteps } from "./disk-steps.mjs";
 import { memoryStore } from "./memory-store.mjs";
 
@@ -40,6 +40,16 @@ const calls = {
   },
   rebuild: (options) => rebuildRegistryIndex({ ...options, store: openDiskStore(studioRoot) }),
   search: (options) => searchRegistry({ ...options, store: openDiskStore(studioRoot) }),
+  /** Opens a release again and again, until three times began with the file `marker` there. Each time: whether it was there, and the outcome. */
+  async openUntil({ marker, ...options }) {
+    const attempts = [];
+    while (attempts.filter(({ isLate }) => isLate).length < 3) {
+      const isLate = existsSync(marker);
+      const outcome = await openRelease({ ...options, store: openDiskStore(studioRoot) }).then(() => "opened", (error) => (error instanceof StudioError ? error.code : String(error?.stack)));
+      if (attempts.push({ isLate, outcome }) === 1) report("begun");
+    }
+    return { status: "done", attempts };
+  },
 };
 
 report("ready");

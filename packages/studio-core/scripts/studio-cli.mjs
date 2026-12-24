@@ -5,25 +5,36 @@
 // what is there; 2 the command line is wrong; 3 there is no answer, only a part
 // of one, or no permission, and the output says why.
 import { parseArgs } from "node:util";
-import { RESOURCE_KINDS, createId, isId, parseResourceKey, toStudioError } from "../src/index.ts";
+import { RESOURCE_KINDS, createId, isId, isUtcTimestamp, parseResourceKey, toStudioError } from "../src/index.ts";
 import {
-  approveSource, catalogLibraries, changeLifecycle, initStudio, openDiskStore, previewPublish, publishDraft, readSources, readStudio, rebuildRegistryIndex, searchRegistry, validateDraft, withdrawSource,
+  approveSource, catalogLibraries, changeLifecycle, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
+  registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
 
 const USAGE = `Usage:
   studio init --name <name> --path <dir>
+  studio project create --root <dir> --name <name> --studio <root>
+  studio project register --root <dir> --studio <root>
+      for a directory that has the project.yaml of this Studio's project already, such as a clone
+  studio project list --studio <root>
+  studio project grant <project> --reads <project> [--expires <time>] --studio <root>
+      lets the first read the private libraries of the second; <time> is UTC, like 2030-01-31T00:00:00Z
+  studio project revoke <grant> --studio <root>
   studio resource validate <dir>
   studio resource publish <dir> --studio <root> --source <id>
   studio resource publish <dir> --preview --studio <root> [--source <id>]
   studio resource lifecycle <library>/<resource>@<version> <state> --studio <root> --source <id> [--reason <text>]
       <state>: published, deprecated, yanked, archived, or revoked, which is final and needs --irreversible
-  studio source approve <library> --allow publish,lifecycle --studio <root> [--source <id>]
+  studio source approve <library> --allow publish,lifecycle --studio <root> [--source <id>] [--project <id>]
+      --project: the library is private to this project; otherwise all projects share it
   studio source list --studio <root>
   studio source withdraw <id> --studio <root>
   studio registry rebuild [--verify] --studio <root>
-  studio registry search [<text>] --studio <root> [--kind <kind>] [--library <id>] [--all]
+  studio registry search [<text>] --studio <root> [--kind <kind>] [--library <id>] [--project <id>] [--all]
       <kind>: ${RESOURCE_KINDS.join(", ")}
       --all: also releases that are yanked, archived or revoked
+  studio registry show <library>/<resource>@<version> --studio <root> [--project <id>]
+      --project: what this project sees, instead of everything
 Every command takes --json.`;
 
 /** Draft paths may hold characters that move the cursor or reorder text; in JSON the same escape means the same character. */
@@ -37,6 +48,11 @@ function findingLine({ path, rule, pointer, line, column }) {
 }
 const section = (title, findings) => (findings.length > 0 ? [`${title}:`, ...findings.map(findingLine)] : []);
 
+const fileLines = ({ entries }) => [
+  `Files (${entries.length}):`,
+  ...entries.map((entry) => (entry.type === "directory" ? `  ${oneLine(entry.path)}/` : `  ${oneLine(entry.path)}  ${entry.sizeBytes} bytes${entry.executable ? ", executable" : ""}`)),
+];
+
 function reportLines(report) {
   const found = [...section("Problems", report.problems), ...section("Warnings", report.warnings), ...section("Not in the package", report.exclusions)];
   if (!report.ok) return ["The draft is not valid.", ...found];
@@ -45,8 +61,7 @@ function reportLines(report) {
   return [
     "The draft is valid.",
     `  ${kind} ${identity.slug} ${version}`, `  resource ${identity.libraryId}/${identity.resourceId}`, `  revision ${revisionDigest}`, `  tree     ${treeDigest}`,
-    `Files (${tree.entries.length}):`,
-    ...tree.entries.map((entry) => (entry.type === "directory" ? `  ${oneLine(entry.path)}/` : `  ${oneLine(entry.path)}  ${entry.sizeBytes} bytes${entry.executable ? ", executable" : ""}`)),
+    ...fileLines(tree),
     ...found,
   ];
 }
@@ -78,7 +93,7 @@ async function publish(directory, { studio, source }) {
   return { code: 0, json: { report, status, record, lifecycle }, lines: [...reportLines(report), line] };
 }
 
-const sourceLine = ({ sourceId, libraryId, status, allow }) => `${sourceId}  ${libraryId}  ${status === "approved" ? allow.join(",") : status}`;
+const sourceLine = ({ sourceId, libraryId, projectId, status, allow }) => `${sourceId}  ${libraryId}  ${status === "approved" ? allow.join(",") : status}${projectId ? `  private to ${projectId}` : ""}`;
 const sourceResult = ({ status, source }) => ({ code: 0, json: { status, source }, lines: [sourceLine(source), ...(status === "unchanged" ? ["Nothing changed."] : [])] });
 
 const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
@@ -98,6 +113,34 @@ const foundLines = ({ libraryId, resourceId, slug, name, description, kind, vers
   ...(summary(description) ? [`  ${summary(description)}`] : []),
   `  ${libraryId}/${resourceId}${otherVersions > 0 ? `  and ${count(otherVersions, "other version")}` : ""}`,
 ];
+
+const projectLine = ({ projectId, root }) => `${projectId}  ${oneLine(root)}`;
+const projectResult = ({ status, manifest, project, previousRoot }) => ({
+  code: 0, json: { status, manifest, project, previousRoot },
+  lines: [projectLine(project), ...(status === "unchanged" ? ["Nothing changed."] : previousRoot === null ? [] : [`It was at ${oneLine(previousRoot)} before.`])],
+});
+const GRANT_STATES = { inForce: "in force", withdrawn: "withdrawn", lapsed: "no longer in force" };
+const grantLine = ({ grantId, readerId, ownerId, expiresAt, status }) => `${grantId}  ${readerId} reads ${ownerId}${expiresAt ? ` until ${expiresAt}` : ""}  ${GRANT_STATES[status]}`;
+const grantResult = ({ status, grant }, more = []) => ({ code: 0, json: { status, grant }, lines: [grantLine(grant), ...(status === "unchanged" ? ["Nothing changed."] : []), ...more] });
+
+function licenseLine({ status, expression, file, redistribution }) {
+  const terms = [expression, ...(file ? [`see ${file}`] : [])].filter(Boolean).join(", ");
+  const about = status === "unknown" ? "unknown, so nobody has said what may be done with it" : terms || "declared, but without its terms";
+  return `License: ${oneLine(about)}${redistribution ? ` (redistribution ${redistribution})` : ""}`;
+}
+const listed = (title, items) => (items.length > 0 ? [`${title}:`, ...items.map((item) => `  ${oneLine(item)}`)] : [`${title}: none`]);
+function releaseLines({ record, lifecycle, source, manifest, tree }) {
+  const { identity: { libraryId, resourceId, slug }, kind, version, metadata: { name, description }, license, permissionsRequested, dependencies } = manifest;
+  return [
+    ...foundLines({ libraryId, resourceId, slug, name, description, kind, version, lifecycle, otherVersions: 0 }),
+    `  revision ${record.revisionDigest}`,
+    `Source: ${source.sourceId}, ${source.projectId ? `private to ${source.projectId}` : "shared"}, ${source.status}`,
+    licenseLine(license),
+    ...listed("Permissions it asks for", permissionsRequested),
+    ...listed("Dependencies", dependencies.map(({ target, range, type, feature }) => `${type} ${target.libraryId}/${target.resourceId} ${range}${feature ? `, only with ${feature}` : ""}`)),
+    ...fileLines(tree),
+  ];
+}
 
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
 const ACTIONS = ["publish", "lifecycle"];
@@ -119,6 +162,37 @@ const COMMANDS = {
     async run(_, options) {
       const studio = await initStudio(options);
       return { code: 0, json: { studio }, lines: [`${studio.studioId}  ${oneLine(studio.name)}`] };
+    },
+  },
+  "project create": {
+    operands: 0, needs: ["root", "name", "studio"], may: [],
+    run: async (_, { root, name, studio }) => projectResult(await createProject({ studioRoot: studio, root, name })),
+  },
+  "project register": {
+    operands: 0, needs: ["root", "studio"], may: [],
+    run: async (_, { root, studio }) => projectResult(await registerProject({ studioRoot: studio, root })),
+  },
+  "project list": {
+    operands: 0, needs: ["studio"], may: [],
+    async run(_, { studio }) {
+      const grants = await readGrants(studio);
+      const projects = await readProjects(studio);
+      return { code: 0, json: { projects, grants }, lines: projects.length > 0 ? [...projects.map(projectLine), ...grants.map(grantLine)] : ["No project is registered."] };
+    },
+  },
+  "project grant": {
+    operands: 1, needs: ["reads", "studio"], may: ["expires"],
+    check: ([reader], { expires }) => isId("project", reader) && (expires === undefined || isUtcTimestamp(expires)),
+    run: async ([readerId], { studio, reads, expires }) => grantResult(await grantRead({ studioRoot: studio, readerId, ownerId: reads, expiresAt: expires })),
+  },
+  "project revoke": {
+    operands: 1, needs: ["studio"], may: [],
+    check: ([grant]) => isId("grant", grant),
+    async run([grantId], { studio }) {
+      const result = await revokeGrant({ studioRoot: studio, grantId });
+      const { readerId, ownerId } = result.grant;
+      const others = (await readGrants(studio)).filter((grant) => grant.readerId === readerId && grant.ownerId === ownerId && grant.status === "inForce");
+      return grantResult(result, others.length > 0 ? [`${readerId} can still read ${ownerId}, because of:`, ...others.map((grant) => `  ${grantLine(grant)}`)] : []);
     },
   },
   "resource validate": {
@@ -152,9 +226,9 @@ const COMMANDS = {
     },
   },
   "source approve": {
-    operands: 1, needs: ["studio", "allow"], may: ["source"],
+    operands: 1, needs: ["studio", "allow"], may: ["source", "project"],
     check: ([library], { allow }) => isId("library", library) && allow.split(",").every((action, index, all) => ACTIONS.includes(action) && all.indexOf(action) === index),
-    run: async ([libraryId], { studio, allow, source = createId("source") }) => sourceResult(await approveSource({ studioRoot: studio, sourceId: source, libraryId, allow: allow.split(",") })),
+    run: async ([libraryId], { studio, allow, project, source = createId("source") }) => sourceResult(await approveSource({ studioRoot: studio, sourceId: source, libraryId, projectId: project, allow: allow.split(",") })),
   },
   "source list": {
     operands: 0, needs: ["studio"], may: [],
@@ -185,11 +259,11 @@ const COMMANDS = {
     },
   },
   "registry search": {
-    operands: 0, optional: 1, needs: ["studio"], may: ["kind", "library", "all"],
-    check: (_, { kind, library }) => (kind === undefined || RESOURCE_KINDS.includes(kind)) && (library === undefined || isId("library", library)),
-    async run([text], { studio, kind, library, all }) {
-      const libraries = library === undefined ? await catalogLibraries(studio) : [library];
-      const { resources, problems } = await searchRegistry({ studioRoot: studio, store: openDiskStore(studio), libraries, text, kind, all });
+    operands: 0, optional: 1, needs: ["studio"], may: ["kind", "library", "project", "all"],
+    check: (_, { kind }) => kind === undefined || RESOURCE_KINDS.includes(kind),
+    async run([text], { studio, kind, library, project, all }) {
+      const libraries = library !== undefined ? [library] : project === undefined ? await catalogLibraries(studio) : undefined;
+      const { resources, problems } = await searchRegistry({ studioRoot: studio, store: openDiskStore(studio), libraries, projectId: project, text, kind, all });
       return {
         code: problems.length > 0 ? 3 : 0,
         json: { resources, problems },
@@ -197,10 +271,21 @@ const COMMANDS = {
       };
     },
   },
+  "registry show": {
+    operands: 1, needs: ["studio"], may: ["project"],
+    check: ([release]) => parseRelease(release),
+    async run([release], { studio, project = null }) {
+      const opened = await openRelease({ studioRoot: studio, store: openDiskStore(studio), projectId: project, release: parseRelease(release) });
+      const { record, lifecycle, source, manifest, tree } = opened;
+      return { code: 0, json: { record, lifecycle, source, manifest, tree }, lines: releaseLines(opened) };
+    },
+  },
 };
+/** The options that are IDs, and of what. */
+const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "studio", "source", "allow", "reason", "kind", "library"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires"].map((name) => [name, { type: "string" }])),
 };
 
 function readCommandLine(args) {
@@ -211,7 +296,7 @@ function readCommandLine(args) {
     const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null;
     if (!command || operands.length < command.operands || operands.length > command.operands + (command.optional ?? 0) || operands.includes("") || Object.values(options).includes("")) return null;
     if (command.needs.some((option) => options[option] === undefined) || Object.keys(options).some((option) => ![...command.needs, ...command.may].includes(option))) return null;
-    if (options.source !== undefined && !isId("source", options.source)) return null;
+    if (Object.entries(ID_OPTIONS).some(([option, kind]) => options[option] !== undefined && !isId(kind, options[option]))) return null;
     if (command.check && !command.check(operands, options)) return null;
     return {
       json,

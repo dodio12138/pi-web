@@ -173,7 +173,7 @@ test("R02: an index that is missing, damaged or of another kind comes back with 
   assert.deepEqual(rows.releases.filter(({ resource_id: id }) => id === KEY.resourceId).map(({ version, lifecycle }) => [version, lifecycle]), [["1.0.0", "published"], ["1.1.0", "revoked"]]);
   const expected = await search("一二");
   assert.deepEqual(shown(expected), ["sample@1.0.0 published +0"]);
-  assert.equal(rows.releases.length, (await readCatalogSnapshot({ studioRoot, store: openDiskStore(studioRoot), policy: {} })).snapshot.releases.length);
+  assert.equal(rows.releases.length, (await readCatalogSnapshot({ studioRoot, store: openDiskStore(studioRoot), policy: {}, projectId: null })).snapshot.releases.length);
 
   const edit = (sql) => () => { const db = new DatabaseSync(database); db.exec(sql); db.close(); };
   const damages = {

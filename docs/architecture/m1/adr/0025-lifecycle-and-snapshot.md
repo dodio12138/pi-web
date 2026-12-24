@@ -44,7 +44,7 @@
 
 ### 快照
 
-`readCatalogSnapshot` 只读，给出解析器已有的 `CatalogSnapshot`，另附 `problems` 说明少了什么。
+`readCatalogSnapshot` 只读，给出解析器已有的 `CatalogSnapshot`，另附 `problems` 说明少了什么。必须写明 `projectId`：只含这个项目现在能读的库，`null` 才是全部（[M1-ADR-0027](0027-projects-and-reading.md)）。
 
 1. **同一时刻**：先列出所有日志各有多少条，再列一遍，两遍相同才继续。日志只增不减，所以两遍相同就证明中间某一刻正是这样。之后再读内容，文件不会改变。一直在变时，100 遍后返回 `SOURCE_UNAVAILABLE`（`busy`，可重试）。
 2. **确定**：同样的文件给出同样的快照，与文件创建的顺序无关。

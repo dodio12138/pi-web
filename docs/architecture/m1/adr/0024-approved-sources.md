@@ -21,10 +21,10 @@ ST-101 发布时，“谁可以向这个库发布”由调用方一句话担保�
 ```
 
 1. 与发布记录相同的编号日志：临时文件、刷盘、硬链接到下一个编号，没抢到就重读重判。两个进程同时修改，两个修改都在；强制结束不会留下半份配置。
-2. 一条批准写明 `sourceId`、一个 `libraryId`、`type` 和 `allow`。撤回只写 `sourceId`。同一来源以最后一条为准，`allow` 是全部许可，不是追加。
+2. 一条批准写明 `sourceId`、一个 `libraryId`、`type` 和 `allow`；`project` 来源还写明 `projectId`。撤回只写 `sourceId`。同一来源以最后一条为准，`allow` 是全部许可，不是追加。
 3. `allow` 有两种：`publish` 可以新增发布；`lifecycle` 可以改变这个库**任何**发布的状态，不限于自己发布的。这样来源被撤回后，别的来源仍能撤销它的发布。
-4. 一个来源的库和类型不能改变（`IDENTITY_CONFLICT`，`duplicateId`），因为发布记录靠 `sourceId` 说明出处。一个库可以有多个来源。撤回后可以再批准。
-5. 只有 `local` 能用。`project`、`git`、`oci` 返回 `UNSUPPORTED_CAPABILITY`（`source.<类型>`）；配置里已有这样的来源时也一样。
+4. 一个来源的库、类型和项目不能改变（`IDENTITY_CONFLICT`，`duplicateId`），因为发布记录靠 `sourceId` 说明出处。一个库可以有多个来源，但不能既共享又属于某个项目（[M1-ADR-0027](0027-projects-and-reading.md)）。撤回后可以再批准。
+5. `local` 和 `project` 能用。`git`、`oci` 返回 `UNSUPPORTED_CAPABILITY`（`source.<类型>`）；配置里已有这样的来源时也一样。
 
 ### 谁能批准
 
@@ -81,4 +81,4 @@ ST-101 发布时，“谁可以向这个库发布”由调用方一句话担保�
 
 ## 何时重审
 
-支持项目来源或远程来源；需要多个用户共用一个 Studio；Node 提供文件锁。
+支持远程来源；需要多个用户共用一个 Studio；Node 提供文件锁。

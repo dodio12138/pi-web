@@ -1,6 +1,6 @@
 # Studio M1 状态
 
-更新：2026-12-24。分支 `feat/studio-m0`。ST-101 基于 `01131108`，ST-102 基于 `3329bfb9`，ST-103 基于 `21ec791f`，ST-104 基于 `84bc03a9`。M0 的记录见 [m0/status.md](../m0/status.md)。
+更新：2026-12-24。分支 `feat/studio-m0`。ST-101 基于 `01131108`，ST-102 基于 `3329bfb9`，ST-103 基于 `21ec791f`，ST-104 基于 `84bc03a9`，ST-105 基于 `8928d980`。M0 的记录见 [m0/status.md](../m0/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -10,8 +10,8 @@
 | ST-101 | PASS | [ADR-0020](adr/0020-draft-files.md)、[0021](adr/0021-publish-and-catalog.md)、[0022](adr/0022-content-store-port.md)；`packages/studio-core/src/registry/`、`scripts/studio.mjs`、`studio-cli.mjs` | `test/registry-draft.test.mjs`、`registry-publish`、`registry-store`、`registry-cli`；结果见下 | 当时没有长期保存内容的库；命令行只能校验和预览 | ST-102 |
 | ST-102 | PASS | [ADR-0023](adr/0023-disk-content-store.md)；`packages/studio-core/src/registry/disk-store.ts`、`content-store.ts`、`src/storage/files.ts` | `test/registry-disk-store.test.mjs`、`registry-disk-publish`；结果见下 | 没有 GC，残留和隔离的文件会一直留着；断电、真实写满磁盘都没有测 | ST-103 |
 | ST-103 | PASS | [ADR-0024](adr/0024-approved-sources.md)、[0025](adr/0025-lifecycle-and-snapshot.md)；`packages/studio-core/src/registry/sources.ts`、`lifecycle.ts`、`snapshot.ts`、`numbered-log.ts`、`scripts/studio-cli.mjs` | `test/registry-sources.test.mjs`、`registry-lifecycle`、`registry-snapshot`、`registry-cli`；结果见下 | 撤回与发布之间还有一个极短的空隙；日志最后一条丢失多半发现不了（撤销除外） | ST-104 |
-| ST-104 | PASS | [ADR-0026](adr/0026-registry-index.md)；`packages/studio-core/src/registry/registry-index.ts`、`studio.ts`、`snapshot.ts`、`content-store.ts`、`src/protocol/studio.ts`、`src/storage/search-text.ts`、`scripts/studio-cli.mjs` | `test/registry-index.test.mjs`、`registry-studio`、`registry-cli`；结果见下 | 资源多时检索慢，时间在读取日志上，不在索引上；索引建好后才损坏的内容要用 `--verify` 才能发现 | 审计，然后 ST-105 |
-| ST-105 | 未开始 | — | — | 内容库的 `read` 和快照都不检查授权；项目来源还不能用 | — |
+| ST-104 | PASS | [ADR-0026](adr/0026-registry-index.md)；`packages/studio-core/src/registry/registry-index.ts`、`studio.ts`、`snapshot.ts`、`content-store.ts`、`src/protocol/studio.ts`、`src/storage/search-text.ts`、`scripts/studio-cli.mjs` | `test/registry-index.test.mjs`、`registry-studio`、`registry-cli`；结果见下 | 资源多时检索慢，时间在读取日志上，不在索引上；索引建好后才损坏的内容要用 `--verify` 才能发现 | ST-105 |
+| ST-105 | PASS | [ADR-0027](adr/0027-projects-and-reading.md)；`packages/studio-core/src/registry/projects.ts`、`grants.ts`、`release-reader.ts`、`sources.ts`、`snapshot.ts`、`registry-index.ts`、`scripts/studio-cli.mjs` | `test/registry-projects.test.mjs`、`registry-access`、`two-projects`；结果见下 | 不是沙箱：同一用户的程序可以直接读文件；授权日志最后一条丢失发现不了；每个文件都重新检查授权，文件多时慢 | 审计，然后 M1 验收 |
 
 ### ST-101 的验收编号
 
@@ -259,6 +259,76 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 改动后重跑 Studio 的全部测试：Node 25.8.2、22.22.3 上各 340 项全部通过。根目录全量测试没有因此重跑，改动只在 `studio-core` 内。第一次重跑时 `decode.test.mjs` 的“bombs are refused quickly”在两边都超时：它用墙上时间衡量运算量，机器负载约 240 时会误报。已改为量 CPU 时间，上限不变。
 
+### ST-105 的验收编号
+
+| ID | 覆盖 | 没有覆盖 |
+|---|---|---|
+| R03 | A、B 读同一素材，内容只存一份；A 改副本并发布为自己的私有资源后，B 的素材、锁和已有对象都不变，B 看不到副本 | Fork 命令、装配后的文件（M2） |
+| R04 | 默认没有授权；撤回、过期、给错项目、反方向、转手；私有与共享混用；授权、项目日志的各种损坏；看不到的与不存在的答复相同；另一进程读取时撤回 | 镜像（还没有远程来源）；未知许可只显示，限制导出是 M2 的 W03 |
+| A01（只有 scope 过滤） | 检索、快照只含能读的库，别的项目发布、撤销、损坏都不改变答复，也不改变顺序 | HTTP、事件流 |
+| O02（部分） | 登记失败后重来；登记和授权日志损坏 | 真实写满磁盘、断电、网络盘 |
+| 第 3.1 节第 1、2 项 | 已有 Git 项目里只多一个 `project.yaml`；`registry show` 显示来源、状态、许可、请求的权限、依赖和文件 | — |
+
+### ST-105 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 20 至 260（多数来自其他程序）。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test --test-concurrency=4 "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 362 项全部通过，0 跳过；191 秒、133 秒 |
+| `node --experimental-strip-types --test "packages/studio-adapter-pi/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 85 项全部通过 |
+| 只跑新增的三个文件 | 25.8.2 | 0 | 22 项全部通过；负载约 260 时 24 秒（当时 21 项） |
+| `node packages/studio-core/scripts/clean-checkout.mjs <新增的三个文件>`（没有求解程序） | 25.8.2 | 0 | 22 项：21 通过，1 跳过（要求解程序的那项） |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 无警告、无错误 |
+
+- 逐一破坏实现 19 处，全部被测试发现。
+- 读取一个有 227 个小文件的发布，逐个检查授权约 8 秒，直接读内容库约 0.6 秒（负载约 180，各一次）。
+- 改动的原有测试：`registry-sources` 中“只有 local 能批准”的两项，把 `project` 从不支持的类型中去掉，改为没有写明项目时拒绝；`registry-cli` 的两份命令列表增加了新命令；`registry-worker.mjs` 增加反复打开发布。没有放宽或删除。
+- 对已有源码的改动：`numbered-log.ts` 收进原来只在 `sources.ts` 中的“判断、写入、没抢到就重来”；`studio.ts` 分出写新文件和读文档；`content-store.ts` 把两处核对字节合成一处，增加读树和读文件；`snapshot.ts` 分出“来源是否批准过”。协议 schema 没有改动。
+- 根目录全量测试、Linux、Windows、断电、真实写满磁盘、网络盘：NOT RUN。
+
+### ST-105 的审计
+
+主管通读全部新代码，另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行：
+
+| 攻击 | 检查数 | 结果 |
+|---|---|---|
+| 三个项目随机授权、撤回、过期、发布、改状态；检索、快照、打开发布与另写的、直接读文件的判断对比 | 约 4,000 | 一致 |
+| A 的私有库发布同词内容、撤销、换来源、损坏、整个丢失，B 的 30 多个答复逐字比较 | 371 | 全部不变 |
+| 一个进程反复授权、撤回、发布，另外三个进程同时检索、取快照、打开并读文件 | 1,431 | 没有一次在没有授权时给出私有内容 |
+| 项目、授权、来源日志的逐文件损坏；抢建项目、链接、路径越界、改动交出的树 | 727 | 只有“最后一条撤回被删掉”会多出权限，ADR-0027 已写明 |
+
+第一项起初有 1 次异常：一条限时授权恰好在脚本两次判断之间到期。专门造出 17 次这种时刻重测，处理都正确。另选 7 处破坏实现，6 处被测试发现；剩下 1 处是主管自己加的多余检查，已删掉。
+
+修正一处：`readCatalogSnapshot` 漏写 `projectId` 时会给出全部内容。权限接口不应默认放行，现在漏写是错误，`null` 才是 Studio 的主人。
+
+修正后的根目录全量测试（机器负载约 10 至 35）：
+
+| Node | 总数 | 通过 | 失败 | 跳过 |
+|---|---|---|---|---|
+| 25.8.2 | 5090 | 5086 | 1 | 3 |
+| 22.22.3 | 5090 | 5087 | 0 | 3 |
+
+失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 无警告。
+
+**用真实内容试用**（经用户同意，在仓库外用副本）：两个临时 Git 项目，共享 6 个真实 Skill，另一个有 226 个文件的设为其中一个项目私有。默认看不到，授权后能读，撤回后又不能；两个仓库都只多了 `project.yaml`。不方便的地方：`resource.yaml` 和 ID 要自己写，建议 M2 增加从目录生成草稿的命令。
+
+## M1 的 gate
+
+规范第 28 节：Registry 可重建，拒绝同版本不同内容，ACL 与 digest 验证。交付物是命令行和两个项目的 fixture。
+
+| 项目 | 在哪里证明 |
+|---|---|
+| 命令行 init、validate、publish、registry | `registry-cli.test.mjs`、`two-projects.test.mjs` |
+| 两个项目的 fixture | `two-projects.test.mjs`：两个临时 Git 仓库，只用命令行；再用真正的求解程序核对 |
+| Registry 可重建 | `registry-index.test.mjs` 的 R02，`registry rebuild --verify` |
+| 拒绝同版本不同内容 | `registry-publish.test.mjs`、`registry-disk-publish.test.mjs` 的 R01，含多进程同时发布 |
+| ACL | 写：`registry-sources.test.mjs`。读：`registry-access.test.mjs`、`two-projects.test.mjs` |
+| digest 验证 | `registry-disk-store.test.mjs`、`registry-access.test.mjs` 的 R02（树、清单、文件都核对） |
+
+五项任务都已通过审计。M1 的结论、限制和待决定的事见 [acceptance.md](acceptance.md)，等待用户验收。
+
 ## 规范中的矛盾
 
 编号接续 [M0 的列表](../m0/status.md#规范与代码规范内部的矛盾)。
@@ -281,6 +351,13 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 | C-35 | 第 8.3、23.1 节为索引列出十几张表，包括镜像、别名、关系、绑定、锁和 pin，这些内容现在还不存在，或没有人从索引读；`revisions`、`dependencies`、`lifecycle_events`、`sources` 的内容，快照已经直接从文件给出 | ADR-0026：只建检索要读的四张表。索引能重建，以后加表不用迁移数据 |
 | C-36 | 第 8.1 节说索引在 catalog 提交后更新，没有说由谁更新，也没有说更新之前能否检索 | ADR-0026：提交者不更新。检索先核对，过时就先重建再回答 |
 | C-37 | 第 4.1 节的 Studio 根目录还有 `AGENTS.md`、`policies/`、`profiles/`、`projects/`，没有说由谁建 | ADR-0026：`studio init` 只建 `studio.yaml` 和 `library/`，其余由用到它们的任务建 |
+| C-38 | 第 6.1 节的 `Grant` 要有操作者和策略摘要，没有说项目由哪个操作者代表，M1 也还没有策略文件 | ADR-0027：登记项目时在本机给它一个 `actorId` 和 `scopeId`；策略摘要取自“`scope.read` 能读什么”这条固定规则 |
+| C-39 | 第 6.1 节的读取范围还要与任务范围、资源绑定、当前策略取交集，这些 M1 都没有 | ADR-0027：现在只有授权一项。绑定（M2）、任务和策略（M3、M4）以后只会让范围变小 |
+| C-40 | 第 8.2 节的 `getManifest`、`fetchBlob` 只收摘要，第 5.2 节第 6 条不许凭摘要跨项目读取 | ADR-0027：替项目读取只能从确切的发布开始，没有只收摘要的接口 |
+| C-41 | 第 7.1 节的 `project` 来源没有写属于哪个项目，也没有说库的共享或私有由什么决定 | ADR-0027：批准时写明项目；库归谁由来源决定，第一次批准后不变 |
+| C-42 | 第 9.1 节的 `project.yaml` 必须有 `policyRef`、`runtimeProfileRef`，而 `policies/`、`profiles/` 还不存在（C-37） | ADR-0027：写入规范示例中的名称，现在没有人读 |
+| C-43 | 第 4.2 节要求已有项目先 dry-run、Git 不干净时报告影响，第 24 节的 `project create` 没有这一步，也没有 `--studio` | ADR-0027：只新增一个文件，已有时拒绝，所以没有要预览的影响，也不运行 Git。`--studio` 必填，理由同 C-28 |
+| C-44 | R04 同时要求“不当分发”被阻止和未知许可，M1 没有分发 | ADR-0027：未知许可在发布时警告、在 `registry show` 中写明；限制导出是 W03 |
 
 ## 需要用户决定
 
@@ -288,4 +365,4 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 ## 恢复入口
 
-先核对 `git status`、分支与 HEAD，再看上面的任务表。下一步是 ST-105。
+先核对 `git status`、分支与 HEAD，再看上面的任务表。M1 等待用户验收，验收之后才开始 M2。

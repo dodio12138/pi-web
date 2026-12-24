@@ -47,7 +47,7 @@ interface ContentStore {
 - 已有但损坏的内容，重新发布时会从草稿再存一次，见 [M1-ADR-0023](0023-disk-content-store.md)。修不好才失败。
 - `has` 为 true 表示可以跳过 `put`，所以内容必须与 `put` 之后一样持久。
 - `read` 的分块在正常结束之前没有核对过。
-- `read` 不检查授权。规范第 5.2 节要求按授权的引用读取，由 ST-105 在外层实现。
+- `read` 不检查授权。规范第 5.2 节要求按授权的引用读取，由外层的 `openRelease` 做到，见 [M1-ADR-0027](0027-projects-and-reading.md)。
 - 合约测试无法检查 `put` 是否真的刷盘，磁盘实现另有测试。
 
 ## 验证

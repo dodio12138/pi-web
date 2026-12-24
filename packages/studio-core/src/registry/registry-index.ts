@@ -11,10 +11,11 @@ import { basename } from "node:path";
 import semver from "semver";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
-import type { ResourceKey } from "#protocol/ids.ts";
+import type { ResourceKey, StudioId } from "#protocol/ids.ts";
 import type { ResourceKind, ResourceManifest } from "#protocol/manifest.ts";
 import { treeChecker, type ContentProblem } from "#registry/content-store.ts";
-import { catalogState, readCatalog, type Catalog, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
+import { readableLibraries } from "#registry/grants.ts";
+import { catalogState, problemsIn, readCatalog, type Catalog, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
 import type { Lifecycle, SnapshotRelease } from "#resolver/types.ts";
 import { ensureDirectory } from "#storage/files.ts";
 import { containsSymbols, defineDatabase, indexText, matchQuery, openDatabase, rebuildDatabase, type ReadHandle, type WriteHandle } from "#storage/index.ts";
@@ -73,8 +74,10 @@ function addRelease(handle: WriteHandle, { lifecycle, manifest }: SnapshotReleas
 }
 
 export interface SearchQuery {
-  /** The libraries the caller may see. None means no results: this function decides about nobody's rights. */
-  libraries: readonly string[];
+  /** The libraries to look in. None means no results. May be left out for a project only. */
+  libraries?: readonly string[];
+  /** Answers as this project sees it: from the libraries it may read now, and with nothing that depends on others. Without it the caller has decided about the libraries. */
+  projectId?: StudioId<"project">;
   /** Words that must all occur in a resource's name, slug, tags or description; words in an alphabet also as the beginning of longer ones. Without it every resource is listed. */
   text?: string;
   kind?: ResourceKind;
@@ -105,8 +108,12 @@ const EVERY_STATE: Lifecycle[] = [...DISCOVERABLE, "yanked", "archived", "revoke
 
 interface FoundRow { library_id: string; resource_id: string; version: string; lifecycle: Lifecycle; kind: ResourceKind; slug: string; metadata: string; versions: number }
 
-/** No score is returned: bm25 counts words over every library, so its value would tell something about the others (M0-ADR-0012). */
-function find(handle: ReadHandle, { libraries, text, kind, all = false }: SearchQuery, match: string | null): SearchReport {
+/**
+ * No score is returned: bm25 counts words over every library, so its value would
+ * tell something about the others (M0-ADR-0012). So would the order it gives. A
+ * project gets those first whose name or slug has all the words, then by slug.
+ */
+function find(handle: ReadHandle, { libraries = [], projectId, text, kind, all = false }: SearchQuery, match: string | null): SearchReport {
   const allowed = JSON.stringify(libraries);
   const problems = handle.all<{ problem: string }>("SELECT problem FROM problems WHERE library_id IS NULL OR library_id IN (SELECT value FROM json_each(?)) ORDER BY ord", allowed)
     .map(({ problem }) => JSON.parse(problem) as SnapshotProblem);
@@ -121,8 +128,8 @@ function find(handle: ReadHandle, { libraries, text, kind, all = false }: Search
     SELECT releases.*, shown.versions FROM shown JOIN releases USING (library_id, resource_id, ord)
     ${match === null ? "" : "JOIN release_text ON release_text.rowid = releases.release_rowid"}
     WHERE releases.kind = coalesce(?, releases.kind) ${match === null ? "" : "AND release_text MATCH ?"}
-    ORDER BY ${match === null ? "" : "bm25(release_text, 4.0, 4.0, 2.0, 1.0),"} slug, library_id, resource_id`,
-  allowed, JSON.stringify(all ? EVERY_STATE : DISCOVERABLE), kind ?? null, ...(match === null ? [] : [match]));
+    ORDER BY ${match === null ? "" : projectId === undefined ? "bm25(release_text, 4.0, 4.0, 2.0, 1.0)," : "release_rowid NOT IN (SELECT rowid FROM release_text WHERE release_text MATCH ?),"} slug, library_id, resource_id`,
+  allowed, JSON.stringify(all ? EVERY_STATE : DISCOVERABLE), kind ?? null, ...(match === null ? [] : [match]), ...(match === null || projectId === undefined ? [] : [`{name slug} : (${match})`]));
 
   const resources = rows.flatMap((row): FoundResource[] => {
     const { name, description, tags } = JSON.parse(row.metadata) as ResourceManifest["metadata"];
@@ -171,11 +178,20 @@ export interface SearchOptions extends CatalogOptions, SearchQuery {}
  * processes do to the index before or after.
  */
 export async function searchRegistry({ studioRoot, store, ...query }: SearchOptions): Promise<SearchReport> {
-  if (!Array.isArray(query.libraries)) throw invalid([{ pointer: "/libraries", rule: "schema.type" }], "SearchOptions");
+  const { libraries, projectId } = query;
+  if (!Array.isArray(libraries) && (libraries !== undefined || projectId === undefined)) throw invalid([{ pointer: "/libraries", rule: "schema.type" }], "SearchOptions");
   // Before anything is opened: a text that is refused says nothing about the index.
   const match = query.text === undefined ? null : matchQuery(query.text, { beginnings: true });
-  const read = (handle: ReadHandle) => find(handle, query, match);
-  return await readIfCurrent(studioRoot, await catalogState(studioRoot), read) ?? (await remake({ studioRoot, store }, read)).result;
+  const search = async (among: readonly string[]) => {
+    const read = (handle: ReadHandle) => find(handle, { ...query, libraries: among }, match);
+    return await readIfCurrent(studioRoot, await catalogState(studioRoot), read) ?? (await remake({ studioRoot, store }, read)).result;
+  };
+  if (projectId === undefined) return search(libraries!);
+  const readable = await readableLibraries(studioRoot, projectId);
+  const { resources, problems } = await search([...readable].filter((libraryId) => libraries?.includes(libraryId) ?? true));
+  // Asked again now that all is read, since a grant may have ended meanwhile.
+  const still = await readableLibraries(studioRoot, projectId);
+  return { resources: resources.filter(({ libraryId }) => still.has(libraryId)), problems: problemsIn(still, problems) };
 }
 
 export interface RebuildIndexOptions extends CatalogOptions {

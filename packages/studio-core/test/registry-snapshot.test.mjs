@@ -20,7 +20,7 @@ const MAIN = named("main");
 const { libraryId } = key("a");
 const [EVENTS, RELEASES, SOURCES] = [".studio/catalog/events", ".studio/catalog/releases", ".studio/local/sources"];
 const at = (name) => { const [resource, version] = name.split("@"); return { ...key(resource), version }; };
-const snapshotOf = (studioRoot, store = openDiskStore(studioRoot)) => readCatalogSnapshot({ studioRoot, store, policy: POLICY });
+const snapshotOf = (studioRoot, store = openDiskStore(studioRoot)) => readCatalogSnapshot({ studioRoot, store, policy: POLICY, projectId: null });
 const releaseNames = ({ releases }) => releases.map(({ manifest, lifecycle }) => `${manifest.identity.slug}@${manifest.version} ${lifecycle}`).sort();
 
 /** A Studio in which `main` published these releases, as `{ "a@1.0.0": { b: "^1.0.0" } }` with what each requires. */

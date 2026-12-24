@@ -1,0 +1,125 @@
+// The projects of this Studio on this machine (M1-ADR-0027):
+//
+//   .studio/local/projects/00000001.json     one registration
+//
+// What a project is and wants stands in its own project.yaml, which travels
+// with it. Here is what holds for this machine only: where the project is, and
+// the IDs under which grants know it. Its last registration says where it is.
+
+import { dirname } from "node:path";
+import { Type, type Static } from "typebox";
+import { DEFAULT_DECODE_LIMITS } from "#protocol/decode.ts";
+import { parseDocument } from "#protocol/document.ts";
+import { StudioError, invalid } from "#protocol/errors.ts";
+import { resolveInsideRoot } from "#protocol/fs-path.ts";
+import { ActorIdSchema, EventIdSchema, ProjectIdSchema, ScopeIdSchema, createId, isId, type StudioId } from "#protocol/ids.ts";
+import type { ProjectManifest } from "#protocol/project.ts";
+import { UtcTimestampSchema } from "#protocol/schema/common.ts";
+import { strictObject } from "#protocol/schema/strict-object.ts";
+import { LOG_FIELDS, numberedLog, type LogPlace } from "#registry/numbered-log.ts";
+import { createFile, readDocumentFile, readStudio, yamlOf } from "#registry/studio.ts";
+
+const PROJECT_FILE = "project.yaml";
+
+const ProjectEntrySchema = strictObject({
+  ...LOG_FIELDS,
+  registration: strictObject({
+    eventId: EventIdSchema,
+    recordedAt: UtcTimestampSchema,
+    projectId: ProjectIdSchema,
+    /** Absolute. No other file of the Studio or the project holds it. */
+    root: Type.String({ pattern: "^/" }),
+    /** What a grant opens, and to whom it is given. Fixed by the first registration. */
+    scopeId: ScopeIdSchema,
+    actorId: ActorIdSchema,
+  }),
+});
+type ProjectEntry = Static<typeof ProjectEntrySchema>;
+
+export interface Project {
+  projectId: StudioId<"project">;
+  root: string;
+  scopeId: StudioId<"scope">;
+  actorId: StudioId<"actor">;
+  registeredAt: string;
+}
+
+const projectLog = numberedLog<ProjectEntry>({ subject: "record of the projects", documentType: "ProjectEntry", schema: ProjectEntrySchema });
+const PROJECTS: LogPlace<ProjectEntry> = { path: ".studio/local/projects" };
+
+/** In the order in which they were first registered. */
+function projectsOf(entries: readonly ProjectEntry[]): Project[] {
+  const projects = new Map<string, Project>();
+  for (const { registration: { projectId, root, scopeId, actorId, recordedAt: registeredAt } } of entries) {
+    // A project keeps its IDs, and no two have one in common: a grant would open the wrong one.
+    if ([...projects.values()].some((other) => new Set([other.projectId === projectId, other.scopeId === scopeId, other.actorId === actorId]).size > 1)) throw projectLog.damaged();
+    projects.set(projectId, { projectId, root, scopeId, actorId, registeredAt });
+  }
+  return [...projects.values()];
+}
+
+export async function readProjects(studioRoot: string): Promise<Project[]> {
+  return projectsOf(await projectLog.readAll(studioRoot, PROJECTS));
+}
+
+/** The one with this ID. That it is not registered here is no secret: it says nothing about any library. */
+export function projectIn(projects: readonly Project[], projectId: unknown): Project {
+  if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");
+  const project = projects.find((known) => known.projectId === projectId);
+  if (!project) throw new StudioError("NOT_FOUND_OR_DENIED", {}, { message: "No project with this ID is registered in this Studio." });
+  return project;
+}
+export const readProject = async (studioRoot: string, projectId: unknown): Promise<Project> => projectIn(await readProjects(studioRoot), projectId);
+
+export interface RegisterOptions {
+  studioRoot: string;
+  /** The project's directory. */
+  root: string;
+}
+export interface Registration {
+  /** `unchanged`: it was registered there already, and nothing was written. */
+  status: "changed" | "unchanged";
+  project: Project;
+  /** Where it was registered before; null if nowhere. */
+  previousRoot: string | null;
+}
+
+async function register(studioRoot: string, projectId: StudioId<"project">, root: string): Promise<Registration> {
+  let previousRoot: string | null = null;
+  const { isChanged, entries } = await projectLog.change(studioRoot, PROJECTS, (before) => {
+    const known = projectsOf(before).find((project) => project.projectId === projectId);
+    previousRoot = known?.root ?? null;
+    if (previousRoot === root) return null;
+    const { scopeId, actorId } = known ?? { scopeId: createId("scope"), actorId: createId("actor") };
+    return { registration: { eventId: createId("event"), recordedAt: new Date().toISOString(), projectId, root, scopeId, actorId } };
+  });
+  return { status: isChanged ? "changed" : "unchanged", project: projectIn(projectsOf(entries), projectId), previousRoot };
+}
+
+/** The directory's own path, without links, so that it is known by one name only. */
+const realRoot = async (root: string) => dirname((await resolveInsideRoot(root, PROJECT_FILE)).absolutePath);
+
+/**
+ * Makes a project of an existing directory: writes project.yaml, touches
+ * nothing else there, and registers it. If it is stopped in between,
+ * `registerProject` does the rest.
+ */
+export async function createProject({ studioRoot, root, name }: RegisterOptions & { name: string }): Promise<Registration & { manifest: ProjectManifest }> {
+  const { studioId } = await readStudio(studioRoot);
+  // A damaged log stops this before there is a project.yaml.
+  await readProjects(studioRoot);
+  const manifest = parseDocument("ProjectManifest", {
+    // The two references are the specification's example (section 9.1). Nothing reads them yet.
+    schemaVersion: 1, projectId: createId("project"), studioId, name, bindings: [], environment: {}, policyRef: "default-project", runtimeProfileRef: "pi-local",
+  });
+  await createFile(root, PROJECT_FILE, yamlOf("ProjectManifest", manifest));
+  return { manifest, ...await register(studioRoot, manifest.projectId, await realRoot(root)) };
+}
+
+/** Registers a directory whose project.yaml names this Studio, as after cloning it. Safe to repeat. */
+export async function registerProject({ studioRoot, root }: RegisterOptions): Promise<Registration & { manifest: ProjectManifest }> {
+  const { studioId } = await readStudio(studioRoot);
+  const manifest = await readDocumentFile("ProjectManifest", root, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes, "This is not a project: there is no readable project.yaml.");
+  if (manifest.studioId !== studioId) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This project belongs to another Studio." });
+  return { manifest, ...await register(studioRoot, manifest.projectId, await realRoot(root)) };
+}

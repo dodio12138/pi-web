@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { main } from "../scripts/studio-cli.mjs";
+import { createId } from "../src/index.ts";
 import { approveSource, changeLifecycle, initStudio, publishDraft, readReleaseLog, readResource, readStudio } from "../src/registry/index.ts";
 import { temporaryDirectory } from "./support/databases.mjs";
 import { withoutFlushes } from "./support/disk-steps.mjs";
@@ -177,6 +178,7 @@ test("ST-101: a wrong command line exits 2, and a question without an answer 3",
   const id = SOURCE.sourceId;
   const as = ["--studio", root, "--source", id];
   const release = `${KEY.libraryId}/${KEY.resourceId}@1.0.0`;
+  const [a, b] = [createId("project"), createId("project")];
   for (const args of [[], ["resource", "remove", draft], ["resource", "validate", draft, "--yes"], ["resource", "publish", draft, "--preview"], ["resource", "validate", draft, "--preview"],
     ["resource", "publish", draft], ["resource", "publish", draft, "--studio", root], ["resource", "publish", draft, "--source", id], ["resource", "publish", draft, "--studio", root, "--source", "src_1"], ["resource", "publish", draft, "--studio", root, "--source", ""],
     ["resource", "publish", draft, "--studio", root, "--source", id, "--irreversible"],
@@ -186,6 +188,11 @@ test("ST-101: a wrong command line exits 2, and a question without an answer 3",
     ["init", "--path", root], ["init", "--name", "", "--path", root], ["init", "x", "--name", "x", "--path", root], ["init", "--name", "x", "--path", root, "--studio", root],
     ["registry", "rebuild"], ["registry", "rebuild", "x", "--studio", root], ["registry", "search", "x"], ["registry", "search", "x", "y", "--studio", root], ["registry", "search", "", "--studio", root],
     ["registry", "search", "--studio", root, "--kind", "game"], ["registry", "search", "--studio", root, "--library", "lib_1"], ["registry", "search", "--studio", root, "--verify"],
+    ["project", "create", "--root", draft, "--studio", root], ["project", "create", "--name", "x", "--studio", root], ["project", "register", "--studio", root], ["project", "list", "x", "--studio", root],
+    ["project", "grant", a, "--studio", root], ["project", "grant", "--reads", a, "--studio", root], ["project", "grant", a, "--reads", "b", "--studio", root], ["project", "grant", "a", "--reads", b, "--studio", root],
+    ["project", "grant", a, "--reads", b, "--expires", "2999-01-01", "--studio", root], ["project", "revoke", a, "--studio", root],
+    ["registry", "show", "--studio", root], ["registry", "show", release], ["registry", "show", release, "--project", "a", "--studio", root], ["registry", "show", `sha256:${"0".repeat(64)}`, "--studio", root], ["registry", "show", release.split("@")[0], "--studio", root],
+    ["registry", "search", "--project", LIBRARY, "--studio", root], ["source", "approve", LIBRARY, "--allow", "publish", "--project", "a", "--studio", root], ["source", "list", "--project", a, "--studio", root],
     ["source", "list"], ["source", "list", "x", "--studio", root], ["source", "withdraw", "--studio", root], ["source", "withdraw", LIBRARY, "--studio", root], ["constructor", "name"]]) {
     const { status, stderr } = await studio(...args);
     assert.equal(status, 2, args.map((arg) => basename(arg)).join(" "));
@@ -210,7 +217,9 @@ test("ST-104: init makes a Studio, and no other command takes a directory that i
   const draft = draftDirectory(t);
   const at = ["--studio", other];
   const commands = [["resource", "publish", draft, "--preview", ...at], ["resource", "publish", draft, ...at, "--source", SOURCE.sourceId], ["resource", "lifecycle", `${LIBRARY}/${KEY.resourceId}@1.0.0`, "yanked", ...at, "--source", SOURCE.sourceId],
-    ["source", "approve", LIBRARY, "--allow", "publish", ...at], ["source", "list", ...at], ["source", "withdraw", SOURCE.sourceId, ...at], ["registry", "rebuild", ...at], ["registry", "search", ...at]];
+    ["source", "approve", LIBRARY, "--allow", "publish", ...at], ["source", "list", ...at], ["source", "withdraw", SOURCE.sourceId, ...at], ["registry", "rebuild", ...at], ["registry", "search", ...at],
+    ["registry", "show", `${LIBRARY}/${KEY.resourceId}@1.0.0`, ...at], ["project", "create", "--root", draft, "--name", "x", ...at], ["project", "register", "--root", draft, ...at], ["project", "list", ...at],
+    ["project", "grant", createId("project"), "--reads", createId("project"), ...at], ["project", "revoke", createId("grant"), ...at]];
   for (const args of commands) {
     const refused = await studio(...args);
     assert.deepEqual([refused.status, refused.stderr], [3, "NOT_FOUND_OR_DENIED: This is not a Studio: there is no readable studio.yaml.\n"], args.slice(0, 2).join(" "));

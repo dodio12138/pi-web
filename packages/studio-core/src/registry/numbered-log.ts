@@ -5,8 +5,8 @@
 // A file is written under a temporary name and then linked to the next free
 // number, which only one process can do. Whoever loses reads what won and
 // decides again, so each entry was checked against every one before it. There
-// is no lock to be left behind (M1-ADR-0021). Releases, their lifecycle and the
-// approved sources are all kept this way.
+// is no lock to be left behind (M1-ADR-0021). Releases, their lifecycle, the
+// approved sources, the projects and their grants are all kept this way.
 
 import { open, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -147,6 +147,11 @@ export function numberedLog<T extends LogEntry>({ subject, documentType, schema 
     return entries;
   }
 
+  /** All entries there are now. */
+  async function readAll(studioRoot: string, place: LogPlace<T>): Promise<T[]> {
+    return read(studioRoot, place, (await list(studioRoot, place)).last);
+  }
+
   /**
    * Adds the entry with this number. False when another process took the number
    * first; nothing has changed then. True means the entry is on the disk.
@@ -207,5 +212,22 @@ export function numberedLog<T extends LogEntry>({ subject, documentType, schema 
     }
   }
 
-  return { damaged, list, read, readOne, readFile, append, confirm, clearLeftovers };
+  /**
+   * Adds the entry that `decide` makes of all earlier ones, deciding again
+   * whenever another process was faster. Null adds nothing. Gives the entries
+   * that there are then, all of them on the disk.
+   */
+  async function change(studioRoot: string, place: LogPlace<T>, decide: (entries: T[]) => Content | null): Promise<{ isChanged: boolean; entries: T[] }> {
+    for (;;) {
+      const { last } = await list(studioRoot, place);
+      const entries = await read(studioRoot, place, last);
+      const content = decide(entries);
+      if (content && !await append(studioRoot, place, last + 1, content)) continue;
+      if (!content) await confirm(studioRoot, place);
+      await clearLeftovers(studioRoot, place);
+      return { isChanged: content !== null, entries: content ? [...entries, await readOne(studioRoot, place, last + 1)] : entries };
+    }
+  }
+
+  return { damaged, list, read, readAll, readOne, readFile, append, confirm, clearLeftovers, change };
 }

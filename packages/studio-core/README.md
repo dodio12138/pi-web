@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio，以及资源草稿的校验与发布、发布的状态、本机的可信来源和资源的检索。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的校验与发布、发布的状态、本机的可信来源和资源的检索，以及项目之间按授权的读取。不认识任何宿主，不访问网络。
 
 M1 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015 和 `docs/architecture/m1/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -90,7 +90,7 @@ else result.error, result.explanation;          // 可公开的错误；无解�
 
 ```ts
 import {
-  approveSource, changeLifecycle, initStudio, openDiskStore, previewPublish, publishDraft, readCatalogSnapshot, rebuildRegistryIndex, searchRegistry, validateDraft,
+  approveSource, changeLifecycle, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readCatalogSnapshot, rebuildRegistryIndex, revokeGrant, searchRegistry, validateDraft,
 } from "studio-core/registry";
 
 await initStudio({ path: studioRoot, name });            // studio.yaml 和 library/；已有时报错
@@ -105,11 +105,22 @@ const store = openDiskStore(studioRoot);                 // 第一次写入时�
 await publishDraft({ draft, studioRoot, sourceId, store }); // 内容先存，记录最后写；失败后可以直接重来
 
 await changeLifecycle({ studioRoot, sourceId, release: { libraryId, resourceId, version }, state: "yanked", reason });
-const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy }); // 交给 studio-core/resolver
+const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy, projectId: null }); // 交给 studio-core/resolver
 
 const found = await searchRegistry({ studioRoot, store, libraries, text: "状态机" }); // 每个资源一条；没有 text 就全部列出
 if (found.problems.length > 0) { /* 有的内容读不到，可能还有没列出的 */ }
 await rebuildRegistryIndex({ studioRoot, store, verify: true }); // 另外读回每个文件
+
+const { project: { projectId } } = await createProject({ studioRoot, root, name }); // 在已有目录里只写 project.yaml
+await approveSource({ studioRoot, sourceId, libraryId, projectId, allow: ["publish"] }); // 有 projectId：这个项目的私有库
+const { grant } = await grantRead({ studioRoot, readerId, ownerId: projectId, expiresAt }); // 让另一个项目读它；expiresAt 可省略
+await revokeGrant({ studioRoot, grantId: grant.grantId });
+
+await searchRegistry({ studioRoot, store, projectId, text });             // 只含这个项目现在能读的库
+await readCatalogSnapshot({ studioRoot, store, policy, projectId });      // 同上
+const release = await openRelease({ studioRoot, store, projectId, release: { libraryId, resourceId, version } });
+release.manifest; release.tree;
+for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新检查授权 */ }
 ```
 
 - 谁可以做什么只看 `<studioRoot>/.studio/local/sources/`，调用方无法担保。`allow` 是全部许可，不是追加；`withdrawSource` 撤回。
@@ -117,11 +128,13 @@ await rebuildRegistryIndex({ studioRoot, store, verify: true }); // 另外读回
 - `problems` 不为空时，有关的库在快照中标为不完整，解析器会拒绝，不会改选别的版本。
 - 撤回来源后，它的发布不再被新选中，已有的锁照常可用。要停用已有的内容，用 `revoked`。
 - `store` 是 `ContentStore`。`openDiskStore` 把内容存在 `<studioRoot>/.studio/store`；测试用的内存实现不导出。
-- 检索从不用过时的索引回答：先与磁盘上的日志核对，不同就先重建。`libraries` 是调用方可以看到的库，没有就没有结果。
+- 检索从不用过时的索引回答：先与磁盘上的日志核对，不同就先重建。`libraries` 是要看的库，没有给项目时必须写，空的就没有结果。
+- 库或者共享，或者属于一个项目，第一次批准时就定下，不能改变。项目能读共享的库、自己的库，以及现在有授权的项目的库。
+- **替项目读取时只用 `searchRegistry`、`readCatalogSnapshot`、`openRelease`，并给出 `projectId`。** 后两个必须写明 `projectId`，`null` 才是 Studio 的主人，漏写会报错；`searchRegistry` 不给时，必须写明 `libraries`。看不到的和不存在的返回同一个错误。
 - 索引是 `<studioRoot>/.studio/db/registry-index.sqlite`，可以随时删除。它只用于检索，不会让发布、快照或解析变快。
 - 重新发布同一草稿会修复损坏或丢失的内容，坏文件移到 `.studio/store/quarantine/`。
-- **`store.read` 不检查授权**，拿到 `store` 就能读全部内容。按授权读取是 ST-105。
-- **`store.read` 正常结束之前，已给出的分块没有核对过**，不要提前使用；出错时最后一块不会给出。
+- **`store.read` 不检查授权**，拿到 `store` 就能读全部内容。以同一用户身份运行的程序也能直接读这些文件，这里不是沙箱。
+- **`store.read` 和 `release.read` 正常结束之前，已给出的分块没有核对过**，不要提前使用。
 - 还没有 GC：`incoming/` 的残留、`quarantine/` 和 `.studio/db/` 中损坏的旧索引（`*.damaged-*`）都不会自动清理。
 - 结果中的路径可能含控制字符，显示前要转义。
 
@@ -131,10 +144,13 @@ await rebuildRegistryIndex({ studioRoot, store, verify: true }); // 另外读回
 | `draft.ts` | 从 `resource.yaml` 和文件得到完整清单 |
 | `content-store.ts` | 内容库的端口，存入、读回核对与修复 |
 | `disk-store.ts` | 磁盘上的内容库 |
-| `numbered-log.ts` | 只增不减的编号日志，下面三种记录共用 |
+| `numbered-log.ts` | 只增不减的编号日志，发布、状态、来源、项目和授权共用 |
 | `catalog.ts` | `.studio/catalog/releases/` 中的发布记录 |
 | `lifecycle.ts` | `.studio/catalog/events/` 中的状态变化、撤销标记 |
-| `sources.ts` | `.studio/local/sources/` 中的可信来源 |
+| `sources.ts` | `.studio/local/sources/` 中的可信来源，库归谁 |
+| `projects.ts` | `.studio/local/projects/` 中登记的项目，新建 `project.yaml` |
+| `grants.ts` | `.studio/local/grants/` 中项目之间的授权；`readableLibraries` 决定项目能读哪些库 |
+| `release-reader.ts` | 按授权打开一个发布，读它的清单、树和文件 |
 | `publish.ts` | 预览与发布 |
 | `snapshot.ts` | 从磁盘得到解析器用的快照；日志现在的状态 |
 | `registry-index.ts` | 索引：重建、核对、检索；registry 中唯一使用数据库的文件 |
@@ -144,22 +160,30 @@ await rebuildRegistryIndex({ studioRoot, store, verify: true }); // 另外读回
 
 ```bash
 npm run --silent studio -- init --name <名称> --path <目录>
+npm run --silent studio -- project create --root <已有目录> --name <名称> --studio <根目录>     # 打印项目的 ID
+npm run --silent studio -- project register --root <目录> --studio <根目录>                    # 已有 project.yaml，例如刚克隆的
+npm run --silent studio -- project list --studio <根目录>                                      # 项目和授权
+npm run --silent studio -- project grant <读者的项目 ID> --reads <对方的项目 ID> [--expires 2030-01-31T00:00:00Z] --studio <根目录>
+npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
 npm run --silent studio -- resource validate <目录>
-npm run --silent studio -- source approve <库 ID> --allow publish,lifecycle --studio <根目录>   # 打印新来源的 ID
+npm run --silent studio -- source approve <库 ID> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印新来源的 ID
 npm run --silent studio -- source list --studio <根目录>
 npm run --silent studio -- source withdraw <来源 ID> --studio <根目录>
 npm run --silent studio -- resource publish <目录> --studio <根目录> --source <来源 ID>         # 加 --preview 只看结果
 npm run --silent studio -- resource lifecycle <库 ID>/<资源 ID>@<版本> yanked --studio <根目录> --source <来源 ID> [--reason <文字>]
-npm run --silent studio -- registry search [<文字>] --studio <根目录> [--kind <类型>] [--library <库 ID>] [--all]
+npm run --silent studio -- registry search [<文字>] --studio <根目录> [--kind <类型>] [--library <库 ID>] [--project <项目 ID>] [--all]
+npm run --silent studio -- registry show <库 ID>/<资源 ID>@<版本> --studio <根目录> [--project <项目 ID>]
 npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 ```
 
 都可以加 `--json`。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
 
+`source approve` 加 `--project`，库就是这个项目私有的，否则所有项目共享，以后不能改。`registry search` 和 `registry show` 加 `--project`，看到的就是这个项目能看到的；不加时看到全部。
+
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功 |
-| 1 | 草稿无效，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio |
+| 1 | 草稿无效，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目 |
 | 2 | 命令写错 |
 | 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印 |
 
