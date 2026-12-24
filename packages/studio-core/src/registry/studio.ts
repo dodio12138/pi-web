@@ -18,7 +18,7 @@ const LIBRARY_DIRECTORIES = ["assets", "knowledge", "skills", "templates", "bund
 async function assertFree(directory: string, name: string): Promise<void> {
   if ((await resolveInsideRoot(directory, name)).type !== "missing") throw alreadyThere(name);
 }
-const alreadyThere = (name: string) => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "file.exists" }] }, { message: `There is a ${name} here already. Nothing was changed.` });
+export const alreadyThere = (name: string) => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "file.exists" }] }, { message: `There is a ${name} here already. Nothing was changed.` });
 
 /** A document as YAML that reads back. */
 export function yamlOf<T extends DocumentType>(type: T, document: DocumentOf<T>): string {

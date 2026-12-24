@@ -1,8 +1,8 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的校验与发布、发布的状态、本机的可信来源和资源的检索，以及项目之间按授权的读取。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，以及项目之间按授权的读取。不认识任何宿主，不访问网络。
 
-M1 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015 和 `docs/architecture/m1/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
+M2 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
 ## 用法
 
@@ -90,10 +90,13 @@ else result.error, result.explanation;          // 可公开的错误；无解�
 
 ```ts
 import {
-  approveSource, changeLifecycle, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readCatalogSnapshot, rebuildRegistryIndex, revokeGrant, searchRegistry, validateDraft,
+  approveSource, changeLifecycle, createDraft, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readCatalogSnapshot, rebuildRegistryIndex, revokeGrant, searchRegistry, validateDraft,
 } from "studio-core/registry";
 
 await initStudio({ path: studioRoot, name });            // studio.yaml 和 library/；已有时报错
+
+const made = await createDraft({ directory, libraryId }); // 只新增 resource.yaml；kind、entry、name、slug、description 可另给
+if (!made.created) made.missing;                         // 目录里没有写明、必须给出的；此时什么都没写
 
 const report = await validateDraft(directory);           // 只读；所有问题一次给出
 if (report.ok) report.draft;                             // 完整清单、树、revisionDigest
@@ -142,6 +145,7 @@ for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新�
 |---|---|
 | `draft-files.ts` | 列出并读取草稿的文件：排除、拒绝、限制、读取途中的变化 |
 | `draft.ts` | 从 `resource.yaml` 和文件得到完整清单 |
+| `new-draft.ts` | 从目录写明的内容生成 `resource.yaml` |
 | `content-store.ts` | 内容库的端口，存入、读回核对与修复 |
 | `disk-store.ts` | 磁盘上的内容库 |
 | `numbered-log.ts` | 只增不减的编号日志，发布、状态、来源、项目和授权共用 |
@@ -158,6 +162,19 @@ for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新�
 
 ### 命令行
 
+从一个 Skill 目录到发布，ID 都由命令打印，不用自己编：
+
+```bash
+npm run --silent studio -- init --name <名称> --path <根目录>
+npm run --silent studio -- source approve new --allow publish,lifecycle --studio <根目录>   # 打印来源 ID 和库 ID
+npm run --silent studio -- resource create <Skill 目录> --library <库 ID>                   # 写 resource.yaml 并校验；缺什么会说明
+npm run --silent studio -- resource publish <Skill 目录> --studio <根目录> --source <来源 ID>
+```
+
+`resource create` 用目录里写明的内容：主入口文件决定类型，名称、说明和许可取自 SKILL.md 开头。没有写明的不猜，会列出要加的选项。已有 `resource.yaml` 时不改。版本、许可、权限和依赖要自己再看一遍。
+
+全部命令：
+
 ```bash
 npm run --silent studio -- init --name <名称> --path <目录>
 npm run --silent studio -- project create --root <已有目录> --name <名称> --studio <根目录>     # 打印项目的 ID
@@ -165,8 +182,9 @@ npm run --silent studio -- project register --root <目录> --studio <根目录>
 npm run --silent studio -- project list --studio <根目录>                                      # 项目和授权
 npm run --silent studio -- project grant <读者的项目 ID> --reads <对方的项目 ID> [--expires 2030-01-31T00:00:00Z] --studio <根目录>
 npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
+npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
 npm run --silent studio -- resource validate <目录>
-npm run --silent studio -- source approve <库 ID> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印新来源的 ID
+npm run --silent studio -- source approve <库 ID，新库写 new> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印来源和库的 ID
 npm run --silent studio -- source list --studio <根目录>
 npm run --silent studio -- source withdraw <来源 ID> --studio <根目录>
 npm run --silent studio -- resource publish <目录> --studio <根目录> --source <来源 ID>         # 加 --preview 只看结果
@@ -183,7 +201,7 @@ npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功 |
-| 1 | 草稿无效，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml` |
 | 2 | 命令写错 |
 | 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印 |
 

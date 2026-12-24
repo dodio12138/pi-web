@@ -8,6 +8,7 @@ export { type GrantChange, type GrantOptions, type ReadGrant, grantRead, readGra
 export {
   type LifecycleEntry, type LifecycleEvent, type LifecycleOptions, type LifecycleResult, MAX_REASON_LENGTH, type ReleaseState, type ResourceHeads, type ResourceHistory, changeLifecycle, readResource,
 } from "#registry/lifecycle.ts";
+export { type NewDraft, type NewDraftOptions, createDraft } from "#registry/new-draft.ts";
 export { type Project, type RegisterOptions, type Registration, createProject, readProjects, registerProject } from "#registry/projects.ts";
 export { type PreviewOptions, type PublishOptions, type PublishOutcome, type PublishPreview, type PublishResult, previewPublish, publishDraft } from "#registry/publish.ts";
 export {

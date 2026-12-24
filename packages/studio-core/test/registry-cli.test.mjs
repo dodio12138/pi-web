@@ -7,11 +7,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { main } from "../scripts/studio-cli.mjs";
 import { createId } from "../src/index.ts";
-import { approveSource, changeLifecycle, initStudio, publishDraft, readReleaseLog, readResource, readStudio } from "../src/registry/index.ts";
+import { approveSource, changeLifecycle, createProject, initStudio, publishDraft, readReleaseLog, readResource, readStudio } from "../src/registry/index.ts";
 import { temporaryDirectory } from "./support/databases.mjs";
 import { withoutFlushes } from "./support/disk-steps.mjs";
 import { objectPath } from "./support/disk-stores.mjs";
-import { KEY, KINDS, LIBRARY, SOURCE, approvedStudio, draftDirectory, newKey, stateOf } from "./support/drafts.mjs";
+import { KEY, KINDS, LIBRARY, SOURCE, approvedStudio, draftDirectory, newKey, stateOf, writeFiles } from "./support/drafts.mjs";
+import { faults, systemError } from "./support/fs-faults.mjs";
 import { memoryStore } from "./support/memory-store.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/studio.mjs", import.meta.url));
@@ -86,6 +87,78 @@ test("ST-101: publish --preview tells the outcome and writes nothing", async (t)
   assert.deepEqual([other.status, JSON.parse(other.stdout).ok, JSON.parse(other.stdout).outcome.reason], [1, false, "content"]);
   assert.match((await preview(draft)).stdout, /Conflict: this version is already published with other content/);
   assert.deepEqual(stateOf(root), before);
+});
+
+test("ST-200: create writes a draft's resource.yaml, reports on the draft, and names every option that is missing", async (t) => {
+  withoutFlushes(t);
+  const place = temporaryDirectory(t);
+  const make = (name, files) => { writeFiles(join(place, name), files); return join(place, name); };
+  const create = (directory, ...rest) => studio("resource", "create", directory, "--library", LIBRARY, ...rest);
+  const reminder = /\nLook at the version, license, permissions and dependencies in resource\.yaml yourself\.\n$/;
+
+  const good = make("combat", { "SKILL.md": "---\nname: Combat\ndescription: Fights.\n---\n" });
+  const made = await create(good);
+  assert.equal(made.status, 0);
+  assert.match(made.stdout, /^Made resource\.yaml\.\nThe draft is valid\.\n {2}skill combat 1\.0\.0\n/);
+  assert.match(made.stdout, reminder);
+  const before = stateOf(good);
+  const again = await create(good);
+  assert.deepEqual([again.status, again.stdout, again.stderr], [1, "", "DIRTY_CONFLICT: There is a resource.yaml here already. Nothing was changed.\n  file.exists\n"]);
+  const { ok, error } = JSON.parse((await create(good, "--json")).stdout);
+  assert.deepEqual([ok, error.code, stateOf(good)], [false, "DIRTY_CONFLICT", before]);
+
+  const poor = make("战斗", { "SKILL.md": "---\nname: 战斗\nupdated: 2026-01-01\n---\n", "bundle.yaml": "x" });
+  const asked = await create(poor);
+  assert.deepEqual([asked.status, asked.stderr, asked.stdout.split("\n").map((line) => /^ {2}(?:--[a-z]+|SKILL.*)/.exec(line)?.[0] ?? line)], [1, "", [
+    "Nothing was written. The directory does not say everything. Add:", "  --kind", "  --slug", "  --description", "Fields of SKILL.md were not used, because of:", "  SKILL.md:3:10 /updated  yaml.ambiguousScalar", "",
+  ]]);
+  const problem = { path: "SKILL.md", pointer: "/updated", rule: "yaml.ambiguousScalar", line: 3, column: 10 };
+  assert.deepEqual(JSON.parse((await create(poor, "--json", "--kind", "asset", "--slug", "x")).stdout), { ok: false, created: false, missing: ["entry", "description"], problems: [problem] });
+  assert.deepEqual(readdirSync(poor).sort(), ["SKILL.md", "bundle.yaml"]);
+
+  // The file is made even if the draft is not valid yet, and the output says both.
+  const options = ["--kind", "asset", "--slug", "x", "--description", "a\u202eb", "--entry", "none.png"];
+  const invalid = await create(poor, ...options);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stdout, /^Made resource\.yaml\.\nFields of SKILL\.md were not used, because of:\n.*\nThe draft is not valid\.\nProblems:\n {2}resource\.yaml \/entrypoints\/asset {2}entrypoint\.notInTree\n/);
+  assert.match(invalid.stdout, reminder);
+  const json = await create(make("sprites", { "a.png": "x" }), ...options, "--name", "精灵", "--json");
+  const { created, manifest, problems, report, ...rest } = JSON.parse(json.stdout);
+  assert.deepEqual([json.status, rest, created, problems, report.ok, manifest.metadata], [1, { ok: false }, true, [], false, { name: "精灵", description: "a\u202eb", tags: [] }]);
+  assert.ok(!json.stdout.includes("\u202e"));
+
+  // Whatever stops the report, the file is there.
+  const stopped = [make("one", { "SKILL.md": "---\ndescription: x\n---\n" }), make("two", { "SKILL.md": "---\ndescription: x\n---\n" })];
+  const restore = faults(t, { opendir: async () => { throw systemError("EIO"); } });
+  const text = await create(stopped[0]);
+  const other = JSON.parse((await create(stopped[1], "--json")).stdout);
+  restore();
+  assert.deepEqual([text.status, text.stdout.split("\n").slice(0, 2)], [3, ["Made resource.yaml.", "SOURCE_UNAVAILABLE: The source or its content is not available."]]);
+  assert.deepEqual([other.ok, other.created, other.manifest.metadata.name, other.error.code], [false, true, "two", "SOURCE_UNAVAILABLE"]);
+  for (const directory of stopped) assert.equal((await studio("resource", "validate", directory)).status, 0);
+
+  assert.deepEqual([(await create(join(place, "none"))).status, (await create(make("three", { "a.md": "x" }), "--kind", "knowledge", "--entry", "../a.md", "--description", "x")).status], [3, 3]);
+  assert.deepEqual(readdirSync(join(place, "three")), ["a.md"]);
+});
+
+test("ST-200: from a directory to a found resource, with no ID that was not printed", async (t) => {
+  withoutFlushes(t);
+  const root = join(temporaryDirectory(t), "studio");
+  const draft = join(temporaryDirectory(t), "combat-design");
+  writeFiles(draft, { "SKILL.md": "---\nname: 战斗设计\ndescription: 设计回合制战斗。\nlicense: MIT\n---\n# 战斗\n" });
+  const printed = async (...args) => { const { status, stdout, stderr } = await studio(...args); assert.deepEqual([status, stderr], [0, ""], args.slice(0, 2).join(" ")); return stdout; };
+  await printed("init", "--name", "Test", "--path", root);
+  const at = ["--studio", root];
+  const [source, library] = /^(src_\S+) {2}(lib_\S+) {2}publish\n$/.exec(await printed("source", "approve", "new", "--allow", "publish", ...at)).slice(1);
+  const [, resource] = new RegExp(`\\n {2}resource ${library}/(res_\\S+)\\n`).exec(await printed("resource", "create", draft, "--library", library));
+  await printed("resource", "publish", draft, "--source", source, ...at);
+  assert.equal(await printed("registry", "search", "回合", ...at), `combat-design 1.0.0  skill  战斗设计\n  设计回合制战斗。\n  ${library}/${resource}\n`);
+  assert.match(await printed("registry", "show", `${library}/${resource}@1.0.0`, ...at), /\nLicense: MIT\n/);
+
+  const { project: { projectId } } = await createProject({ studioRoot: root, root: temporaryDirectory(t), name: "x" });
+  const second = JSON.parse(await printed("source", "approve", "new", "--allow", "publish", "--project", projectId, "--json", ...at)).source;
+  assert.deepEqual([second.libraryId === library, second.projectId], [false, projectId], "each time another library");
+  assert.equal((await studio("source", "approve", library, "--allow", "publish,lifecycle", "--source", source, ...at)).status, 0, "a library that is there keeps its ID");
 });
 
 const published = ({ stdout }) => /Published as (rel_[0-9a-f-]+)\.\n$/.exec(stdout)?.[1];
@@ -179,7 +252,9 @@ test("ST-101: a wrong command line exits 2, and a question without an answer 3",
   const as = ["--studio", root, "--source", id];
   const release = `${KEY.libraryId}/${KEY.resourceId}@1.0.0`;
   const [a, b] = [createId("project"), createId("project")];
-  for (const args of [[], ["resource", "remove", draft], ["resource", "validate", draft, "--yes"], ["resource", "publish", draft, "--preview"], ["resource", "validate", draft, "--preview"],
+  for (const args of [[], ["resource", "create", draft], ["resource", "create", "--library", LIBRARY], ["resource", "create", draft, "--library", "lib_1"], ["resource", "create", draft, "--library", LIBRARY, "--kind", "game"], ["resource", "create", draft, "--library", LIBRARY, "--description", ""],
+    ["resource", "create", draft, "--library", LIBRARY, "--studio", root], ["resource", "validate", draft, "--kind", "skill"], ["source", "approve", "new", "--studio", root], ["source", "approve", "new", "--allow", "publish", ...as], ["source", "withdraw", "new", "--studio", root],
+    ["resource", "remove", draft], ["resource", "validate", draft, "--yes"], ["resource", "publish", draft, "--preview"], ["resource", "validate", draft, "--preview"],
     ["resource", "publish", draft], ["resource", "publish", draft, "--studio", root], ["resource", "publish", draft, "--source", id], ["resource", "publish", draft, "--studio", root, "--source", "src_1"], ["resource", "publish", draft, "--studio", root, "--source", ""],
     ["resource", "publish", draft, "--studio", root, "--source", id, "--irreversible"],
     ["resource", "lifecycle", release, "yanked", "--studio", root], ["resource", "lifecycle", release, "gone", ...as], ["resource", "lifecycle", release, "yanked", ...as, "--irreversible"], ["resource", "lifecycle", release, "revoked", ...as],

@@ -1,13 +1,14 @@
 // The Studio command line, as far as it exists; USAGE lists it.
 //
 // Exit codes: 0 it is done, or the draft is valid and publishing it would work
-// or change nothing; 1 the draft is not valid, or the request conflicts with
-// what is there; 2 the command line is wrong; 3 there is no answer, only a part
-// of one, or no permission, and the output says why.
+// or change nothing; 1 the draft is not valid, the directory does not say enough
+// to make one, or the request conflicts with what is there; 2 the command line
+// is wrong; 3 there is no answer, only a part of one, or no permission, and the
+// output says why.
 import { parseArgs } from "node:util";
 import { RESOURCE_KINDS, createId, isId, isUtcTimestamp, parseResourceKey, toStudioError } from "../src/index.ts";
 import {
-  approveSource, catalogLibraries, changeLifecycle, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
+  approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
 
@@ -20,12 +21,15 @@ const USAGE = `Usage:
   studio project grant <project> --reads <project> [--expires <time>] --studio <root>
       lets the first read the private libraries of the second; <time> is UTC, like 2030-01-31T00:00:00Z
   studio project revoke <grant> --studio <root>
+  studio resource create <dir> --library <id> [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>]
+      writes the directory's resource.yaml from what is there, and says which of the options it needs
   studio resource validate <dir>
   studio resource publish <dir> --studio <root> --source <id>
   studio resource publish <dir> --preview --studio <root> [--source <id>]
   studio resource lifecycle <library>/<resource>@<version> <state> --studio <root> --source <id> [--reason <text>]
       <state>: published, deprecated, yanked, archived, or revoked, which is final and needs --irreversible
   studio source approve <library> --allow publish,lifecycle --studio <root> [--source <id>] [--project <id>]
+      <library>: its ID, or new for a new library, whose ID is printed
       --project: the library is private to this project; otherwise all projects share it
   studio source list --studio <root>
   studio source withdraw <id> --studio <root>
@@ -74,6 +78,31 @@ const OUTCOMES = {
     ? `Conflict: this resource is already published as another kind (${record.version}, ${record.releaseId}).`
     : `Conflict: this version is already published with other content (${record.revisionDigest}).`),
 };
+
+const errorText = ({ code, message, details }) => `${code}: ${[message, ...(details.issues ?? []).map(({ pointer, rule }) => oneLine(`${pointer} ${rule}`.trim()))].join("\n  ")}`;
+
+const NEEDED = {
+  kind: "--kind <kind>  There is no SKILL.md, template.yaml, bundle.yaml or workflow.yaml, or more than one. An asset needs --entry, too, and so does knowledge without an index.md.",
+  entry: "--entry <path>  The file it starts from, or the folder of an asset.",
+  slug: "--slug <slug>  Neither the name nor the directory's name has letters a to z or digits to make one of.",
+  description: "--description <text>  What it is for. Search finds it by this.",
+};
+async function create(directory, { library, ...given }) {
+  const { created, manifest, missing, problems } = await createDraft({ directory, libraryId: library, ...given });
+  const notUsed = section("Fields of SKILL.md were not used, because of", problems);
+  if (!created) return { code: 1, json: { created, missing, problems }, lines: ["Nothing was written. The directory does not say everything. Add:", ...missing.map((option) => `  ${NEEDED[option]}`), ...notUsed] };
+  const made = (code, more, lines) => ({
+    code, json: { created, manifest, problems, ...more }, lines: ["Made resource.yaml.", ...notUsed, ...lines, "Look at the version, license, permissions and dependencies in resource.yaml yourself."],
+  });
+  try {
+    const report = await validateDraft(directory);
+    return made(report.ok ? 0 : 1, { report }, reportLines(report));
+  } catch (error) {
+    // The error alone would hide that the file is there now.
+    const known = toStudioError(error).toPublic();
+    return made(3, { error: known }, [errorText(known)]);
+  }
+}
 
 const invalidDraft = (report) => ({ code: 1, json: { report }, lines: reportLines(report) });
 
@@ -144,6 +173,7 @@ function releaseLines({ record, lifecycle, source, manifest, tree }) {
 
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
 const ACTIONS = ["publish", "lifecycle"];
+const isKindIfAny = (kind) => kind === undefined || RESOURCE_KINDS.includes(kind);
 
 /** `library/resource@version`, or null. */
 function parseRelease(text) {
@@ -195,6 +225,11 @@ const COMMANDS = {
       return grantResult(result, others.length > 0 ? [`${readerId} can still read ${ownerId}, because of:`, ...others.map((grant) => `  ${grantLine(grant)}`)] : []);
     },
   },
+  "resource create": {
+    operands: 1, needs: ["library"], may: ["kind", "entry", "name", "slug", "description"],
+    check: (_, { kind }) => isKindIfAny(kind),
+    run: ([directory], options) => create(directory, options),
+  },
   "resource validate": {
     operands: 1, needs: [], may: [],
     async run([directory]) {
@@ -227,8 +262,11 @@ const COMMANDS = {
   },
   "source approve": {
     operands: 1, needs: ["studio", "allow"], may: ["source", "project"],
-    check: ([library], { allow }) => isId("library", library) && allow.split(",").every((action, index, all) => ACTIONS.includes(action) && all.indexOf(action) === index),
-    run: async ([libraryId], { studio, allow, project, source = createId("source") }) => sourceResult(await approveSource({ studioRoot: studio, sourceId: source, libraryId, projectId: project, allow: allow.split(",") })),
+    // A new library has no source yet that could be changed.
+    check: ([library], { allow, source }) => (library === "new" ? source === undefined : isId("library", library)) && allow.split(",").every((action, index, all) => ACTIONS.includes(action) && all.indexOf(action) === index),
+    run: async ([library], { studio, allow, project, source = createId("source") }) => sourceResult(await approveSource({
+      studioRoot: studio, sourceId: source, libraryId: library === "new" ? createId("library") : library, projectId: project, allow: allow.split(","),
+    })),
   },
   "source list": {
     operands: 0, needs: ["studio"], may: [],
@@ -260,7 +298,7 @@ const COMMANDS = {
   },
   "registry search": {
     operands: 0, optional: 1, needs: ["studio"], may: ["kind", "library", "project", "all"],
-    check: (_, { kind }) => kind === undefined || RESOURCE_KINDS.includes(kind),
+    check: (_, { kind }) => isKindIfAny(kind),
     async run([text], { studio, kind, library, project, all }) {
       const libraries = library !== undefined ? [library] : project === undefined ? await catalogLibraries(studio) : undefined;
       const { resources, problems } = await searchRegistry({ studioRoot: studio, store: openDiskStore(studio), libraries, projectId: project, text, kind, all });
@@ -285,7 +323,7 @@ const COMMANDS = {
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description"].map((name) => [name, { type: "string" }])),
 };
 
 function readCommandLine(args) {
@@ -326,7 +364,7 @@ export async function main(args, { out, err }) {
     // The public form only: the cause may hold paths of this machine.
     const known = toStudioError(error).toPublic();
     if (request.json) out(visible(`${JSON.stringify({ ok: false, error: known }, null, 2)}\n`));
-    else err(visible(`${known.code}: ${[known.message, ...(known.details.issues ?? []).map(({ pointer, rule }) => oneLine(`${pointer} ${rule}`.trim()))].join("\n  ")}\n`));
+    else err(visible(`${errorText(known)}\n`));
     return ["IDENTITY_CONFLICT", "DIRTY_CONFLICT"].includes(known.code) ? 1 : 3;
   }
 }

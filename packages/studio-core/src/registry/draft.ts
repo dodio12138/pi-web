@@ -28,7 +28,7 @@ export type DraftReport = {
 const inManifest = (rule: string, pointer = ""): Finding => ({ path: DRAFT_MANIFEST, rule, pointer });
 
 /** The main entry the spec's table (section 7.1) names for a kind; the others have no fixed file name. */
-const MAIN_ENTRY: Partial<Record<ResourceKind, string>> = {
+export const MAIN_ENTRY: Partial<Record<ResourceKind, string>> = {
   skill: "SKILL.md",
   template: "template.yaml",
   bundle: "bundle.yaml",
@@ -60,8 +60,8 @@ function licenseWarnings({ license }: ResourceManifest): Finding[] {
 const NO_DIGEST = `sha256:${"0".repeat(64)}`;
 
 /** resource.yaml is a ResourceManifest whose treeDigest may be absent, and nothing else about it is looser. */
-function parseDraftManifest(bytes: Uint8Array, maxBytes: number): { manifest: ResourceManifest; statesDigest: boolean } {
-  const value = decodeYaml(bytes, { ...DEFAULT_DECODE_LIMITS, maxBytes });
+export function parseDraftManifest(source: string | Uint8Array, maxBytes: number): { manifest: ResourceManifest; statesDigest: boolean } {
+  const value = decodeYaml(source, { ...DEFAULT_DECODE_LIMITS, maxBytes });
   const statesDigest = typeof value !== "object" || value === null || Object.hasOwn(value, "treeDigest");
   const complete = statesDigest || Array.isArray(value) ? value : { ...value, treeDigest: NO_DIGEST };
   return { manifest: parseDocument("ResourceManifest", complete), statesDigest };
