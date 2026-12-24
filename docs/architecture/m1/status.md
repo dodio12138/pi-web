@@ -11,7 +11,7 @@
 | ST-102 | PASS | [ADR-0023](adr/0023-disk-content-store.md)；`packages/studio-core/src/registry/disk-store.ts`、`content-store.ts`、`src/storage/files.ts` | `test/registry-disk-store.test.mjs`、`registry-disk-publish`；结果见下 | 没有 GC，残留和隔离的文件会一直留着；断电、真实写满磁盘都没有测 | ST-103 |
 | ST-103 | PASS | [ADR-0024](adr/0024-approved-sources.md)、[0025](adr/0025-lifecycle-and-snapshot.md)；`packages/studio-core/src/registry/sources.ts`、`lifecycle.ts`、`snapshot.ts`、`numbered-log.ts`、`scripts/studio-cli.mjs` | `test/registry-sources.test.mjs`、`registry-lifecycle`、`registry-snapshot`、`registry-cli`；结果见下 | 撤回与发布之间还有一个极短的空隙；日志最后一条丢失多半发现不了（撤销除外） | ST-104 |
 | ST-104 | PASS | [ADR-0026](adr/0026-registry-index.md)；`packages/studio-core/src/registry/registry-index.ts`、`studio.ts`、`snapshot.ts`、`content-store.ts`、`src/protocol/studio.ts`、`src/storage/search-text.ts`、`scripts/studio-cli.mjs` | `test/registry-index.test.mjs`、`registry-studio`、`registry-cli`；结果见下 | 资源多时检索慢，时间在读取日志上，不在索引上；索引建好后才损坏的内容要用 `--verify` 才能发现 | ST-105 |
-| ST-105 | PASS | [ADR-0027](adr/0027-projects-and-reading.md)；`packages/studio-core/src/registry/projects.ts`、`grants.ts`、`release-reader.ts`、`sources.ts`、`snapshot.ts`、`registry-index.ts`、`scripts/studio-cli.mjs` | `test/registry-projects.test.mjs`、`registry-access`、`two-projects`；结果见下 | 不是沙箱：同一用户的程序可以直接读文件；授权日志最后一条丢失发现不了；每个文件都重新检查授权，文件多时慢 | 审计，然后 M1 验收 |
+| ST-105 | PASS | [ADR-0027](adr/0027-projects-and-reading.md)；`packages/studio-core/src/registry/projects.ts`、`grants.ts`、`release-reader.ts`、`sources.ts`、`snapshot.ts`、`registry-index.ts`、`scripts/studio-cli.mjs` | `test/registry-projects.test.mjs`、`registry-access`、`two-projects`；结果见下 | 不是沙箱：同一用户的程序可以直接读文件；授权日志最后一条丢失发现不了；每个文件都重新检查授权，文件多时慢 | M1 已验收 |
 
 ### ST-101 的验收编号
 
@@ -187,7 +187,7 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 `tsc` 仍只有 4 个已知的旧错误，lint 无警告。主管的攻击脚本没有在 Linux 上运行。
 
-推送后的 Linux CI（`5d45ca8b`，Node 22.22.3，运行 51529802722）全部成功：根目录测试 5052 项中 5021 通过、0 失败、31 跳过。**但 ST-103 用到求解程序的 6 项没有在 Linux 上运行**：常规任务没有编译求解程序，会跳过它们；求解任务只运行 `resolver*` 文件。`scripts/test-solver.mjs` 已改为运行所有用到求解程序的测试文件，下次推送后才能在 Linux 上确认。
+推送后的 Linux CI（`5d45ca8b`，Node 22.22.3，运行 51529802722）全部成功：根目录测试 5052 项中 5021 通过、0 失败、31 跳过。**但 ST-103 用到求解程序的 6 项没有在 Linux 上运行**：常规任务没有编译求解程序，会跳过它们；求解任务只运行 `resolver*` 文件。`scripts/test-solver.mjs` 已改为运行所有用到求解程序的测试文件，已在下一次运行（51581312995）中确认。
 
 ### ST-104 的验收编号
 
@@ -314,6 +314,8 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 **用真实内容试用**（经用户同意，在仓库外用副本）：两个临时 Git 项目，共享 6 个真实 Skill，另一个有 226 个文件的设为其中一个项目私有。默认看不到，授权后能读，撤回后又不能；两个仓库都只多了 `project.yaml`。不方便的地方：`resource.yaml` 和 ID 要自己写，建议 M2 增加从目录生成草稿的命令。
 
+推送后的 Linux CI（`5a88e538`，Node 22.22.3，运行 51581312995）全部成功：根目录测试 5090 项中 5058 通过、0 失败、32 跳过，端到端测试也通过。跳过的 32 项中，27 项要用求解程序，由求解任务运行；另外 5 项只适用于 Windows、PowerShell 或不区分大小写的磁盘。求解任务 54 项全部通过、0 跳过，与 `registry-snapshot`、`resolver`、`resolver-process`、`two-projects` 四个文件的总数一致，所以 ST-103 上次漏掉的 6 项这次都运行了。主管的攻击脚本没有在 Linux 上运行。
+
 ## M1 的 gate
 
 规范第 28 节：Registry 可重建，拒绝同版本不同内容，ACL 与 digest 验证。交付物是命令行和两个项目的 fixture。
@@ -327,7 +329,7 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 | ACL | 写：`registry-sources.test.mjs`。读：`registry-access.test.mjs`、`two-projects.test.mjs` |
 | digest 验证 | `registry-disk-store.test.mjs`、`registry-access.test.mjs` 的 R02（树、清单、文件都核对） |
 
-五项任务都已通过审计。M1 的结论、限制和待决定的事见 [acceptance.md](acceptance.md)，等待用户验收。
+五项任务都已通过审计。用户已于 2026-12-24 接受 M1；结论、限制和待决定的事见 [acceptance.md](acceptance.md)。
 
 ## 规范中的矛盾
 

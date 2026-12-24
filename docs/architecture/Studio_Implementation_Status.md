@@ -16,16 +16,16 @@
 | 阶段 | 当前状态 | 备注 |
 |---|---|---|
 | M0 协议基线 | PASS | 任务已完成并经主管审计；见 [acceptance.md](m0/acceptance.md)、[test-report.md](m0/test-report.md) |
-| M1 Resource/Registry | 待用户验收 | ST-101 至 ST-105 都已通过主管审计；见 [m1/acceptance.md](m1/acceptance.md)、[m1/status.md](m1/status.md) |
-| M2 Resolver/Materializer/Workspace | BLOCKED | 依赖 M1 |
+| M1 Resource/Registry | PASS | ST-101 至 ST-105 都已通过主管审计，用户已接受；见 [m1/acceptance.md](m1/acceptance.md)、[m1/status.md](m1/status.md) |
+| M2 Resolver/Materializer/Workspace | 未开始 | M1 已完成，等待用户确认开始 |
 | M3 Runtime/Context | BLOCKED | 依赖 M2 与 Host 能力实测 |
 | M4 Task/Workflow/Verification | BLOCKED | 依赖 M3 |
 | M5 Workbench | BLOCKED | 依赖 M4 |
 | M6 集成/稳定性 | BLOCKED | 依赖 M5 |
 
-M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。合并上游后 Linux CI 已通过；Windows 与真实模型 **NOT RUN**。
+M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。M0 和 M1 的 Linux CI 都已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：等待用户验收 M1。每次恢复先核查实际 git 状态。
+**下一动作**：等待用户确认开始 M2。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
