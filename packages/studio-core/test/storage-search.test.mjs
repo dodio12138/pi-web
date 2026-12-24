@@ -90,6 +90,7 @@ test("M0-DB02: nothing a person types is read as FTS5 syntax", async (t) => {
   assertCode(() => search("长".repeat(513)), "INVALID_SCHEMA", "search.queryTooLong");
   assert.equal(indexText("ＰＩ自然法 v1"), "pi 自 自然 然 然法 法 v1");
   assert.equal(matchQuery("自然 Pi自然 自然"), '"自 自然 然" AND "pi 自 自然 然"');
+  assert.equal(matchQuery("signal ui 自然法 自然signal C++20 state-machine", { beginnings: true }), '"signal" * AND "ui" AND "自 自然 然 然法 法" AND "自 自然 然 signal" * AND "c 20" AND "state machine" *');
 });
 
 test("C08: results come only from the scopes asked for", async (t) => {

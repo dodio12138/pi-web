@@ -75,7 +75,7 @@ function addRelease(handle: WriteHandle, { lifecycle, manifest }: SnapshotReleas
 export interface SearchQuery {
   /** The libraries the caller may see. None means no results: this function decides about nobody's rights. */
   libraries: readonly string[];
-  /** Words that must all occur in a resource's name, slug, tags or description. Without it every resource is listed. */
+  /** Words that must all occur in a resource's name, slug, tags or description; words in an alphabet also as the beginning of longer ones. Without it every resource is listed. */
   text?: string;
   kind?: ResourceKind;
   /** Also releases that are yanked, archived or revoked, which nobody should start to use. */
@@ -88,6 +88,8 @@ export interface FoundResource extends ResourceKey {
   kind: ResourceKind;
   slug: string;
   name: string;
+  /** What it is for, in the words of its author: a name alone rarely tells which one to choose. */
+  description: string;
   /** How many other versions are in one of the states asked for. */
   otherVersions: number;
 }
@@ -126,7 +128,7 @@ function find(handle: ReadHandle, { libraries, text, kind, all = false }: Search
     const { name, description, tags } = JSON.parse(row.metadata) as ResourceManifest["metadata"];
     if (text !== undefined && !containsSymbols(text, [name, row.slug, ...tags, description])) return [];
     const key = { libraryId: row.library_id, resourceId: row.resource_id } as ResourceKey;
-    return [{ ...key, version: row.version, lifecycle: row.lifecycle, kind: row.kind, slug: row.slug, name, otherVersions: row.versions - 1 }];
+    return [{ ...key, version: row.version, lifecycle: row.lifecycle, kind: row.kind, slug: row.slug, name, description, otherVersions: row.versions - 1 }];
   });
   return { resources, problems };
 }
@@ -171,7 +173,7 @@ export interface SearchOptions extends CatalogOptions, SearchQuery {}
 export async function searchRegistry({ studioRoot, store, ...query }: SearchOptions): Promise<SearchReport> {
   if (!Array.isArray(query.libraries)) throw invalid([{ pointer: "/libraries", rule: "schema.type" }], "SearchOptions");
   // Before anything is opened: a text that is refused says nothing about the index.
-  const match = query.text === undefined ? null : matchQuery(query.text);
+  const match = query.text === undefined ? null : matchQuery(query.text, { beginnings: true });
   const read = (handle: ReadHandle) => find(handle, query, match);
   return await readIfCurrent(studioRoot, await catalogState(studioRoot), read) ?? (await remake({ studioRoot, store }, read)).result;
 }

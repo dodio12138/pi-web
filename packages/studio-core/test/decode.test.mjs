@@ -3,12 +3,13 @@ import test from "node:test";
 import { DEFAULT_DECODE_LIMITS, decodeJson, decodeYaml } from "../src/index.ts";
 import { assertCode } from "./helpers.mjs";
 
-/** Fails when rejecting (or accepting) an input takes unreasonably long. */
+/** Fails when rejecting (or accepting) an input takes unreasonably much work. In CPU time: on a busy machine the clock measures the other programs. */
 function within(milliseconds, run) {
-  const start = performance.now();
+  const start = process.cpuUsage();
   const result = run();
-  const elapsed = performance.now() - start;
-  assert.ok(elapsed < milliseconds, `took ${elapsed.toFixed(0)} ms`);
+  const { user, system } = process.cpuUsage(start);
+  const elapsed = (user + system) / 1000;
+  assert.ok(elapsed < milliseconds, `took ${elapsed.toFixed(0)} ms of CPU time`);
   return result;
 }
 

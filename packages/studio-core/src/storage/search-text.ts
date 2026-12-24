@@ -35,6 +35,9 @@ function tokens(text: string): string[] {
   return found;
 }
 
+/** Whether the last token has three characters or more. Those cut from Chinese never have. */
+const isBeginning = (phrase: string) => /[^ ]{3}$/u.test(phrase);
+
 /** What to store in the FTS column for this text. */
 export function indexText(text: string): string {
   return tokens(text).join(" ");
@@ -44,11 +47,16 @@ export function indexText(text: string): string {
  * An FTS5 query for what a person typed, or null when nothing in it can be
  * searched. Words separated by spaces must all occur. Only letters and digits
  * survive, inside quotes, so no input is read as FTS5 syntax.
+ *
+ * With `beginnings`, a word in letters of an alphabet also finds the words that
+ * begin with it: "signal" finds "signals", "tilemap" finds "TileMapLayer".
+ * Shorter than three letters it would find too much. Chinese needs none of
+ * this, since every character is found wherever it stands.
  */
-export function matchQuery(input: string): string | null {
+export function matchQuery(input: string, { beginnings = false }: { beginnings?: boolean } = {}): string | null {
   if (input.length > MAX_QUERY_LENGTH) throw invalid([{ pointer: "", rule: "search.queryTooLong" }], "SearchQuery");
   const phrases = input.normalize("NFKC").split(/\s+/u).map(indexText).filter((phrase) => phrase !== "");
-  return phrases.length === 0 ? null : [...new Set(phrases)].map((phrase) => `"${phrase}"`).join(" AND ");
+  return phrases.length === 0 ? null : [...new Set(phrases)].map((phrase) => `"${phrase}"${beginnings && isBeginning(phrase) ? " *" : ""}`).join(" AND ");
 }
 
 /**

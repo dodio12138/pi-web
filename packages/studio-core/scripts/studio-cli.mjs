@@ -88,8 +88,14 @@ function problemLine({ libraryId, resourceId, version, object, error }) {
   return `  ${place}  ${object ? `${object.kind} ${object.digest}  ` : ""}${error.code}: ${error.message}`;
 }
 const problemSection = (title, problems) => (problems.length > 0 ? [title, ...problems.map(problemLine)] : []);
-const foundLines = ({ libraryId, resourceId, slug, name, kind, version, lifecycle, otherVersions }) => [
+/** The beginning of a longer text, on one line. */
+function summary(text, length = 160) {
+  const characters = [...text.replace(/\s+/gu, " ").trim()];
+  return characters.length > length ? `${characters.slice(0, length).join("")}…` : characters.join("");
+}
+const foundLines = ({ libraryId, resourceId, slug, name, description, kind, version, lifecycle, otherVersions }) => [
   `${slug} ${version}${lifecycle === "published" ? "" : ` (${lifecycle})`}  ${kind}  ${oneLine(name)}`,
+  ...(summary(description) ? [`  ${summary(description)}`] : []),
   `  ${libraryId}/${resourceId}${otherVersions > 0 ? `  and ${count(otherVersions, "other version")}` : ""}`,
 ];
 

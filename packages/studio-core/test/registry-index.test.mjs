@@ -60,7 +60,7 @@ test("ST-104: one entry per resource, with its newest version by node-semver amo
   await set("1.0.0", "archived", last);
   assert.deepEqual(shown(await search()).sort(), ["sample@1.0.0 published +0", "sample@2.0.0 published +3"]);
   const [found] = (await search("v2")).resources;
-  assert.deepEqual(found, { ...KEY, version: "2.0.0", lifecycle: "published", kind: "skill", slug: "sample", name: "v2.0.0", otherVersions: 3 }, "and no score");
+  assert.deepEqual(found, { ...KEY, version: "2.0.0", lifecycle: "published", kind: "skill", slug: "sample", name: "v2.0.0", description: "", otherVersions: 3 }, "and no score");
 
   await set("2.0.0", "yanked");
   await set("2.0.0-beta.1", "revoked");
@@ -92,6 +92,11 @@ test("ST-104: Chinese and names with symbols are found in name, slug, tags and d
   assert.deepEqual((await search("模板")).resources.map(({ slug }) => slug), ["s02"]);
   await add({ key: newKey(), slug: "about", name: "别的", description: "模板 ".repeat(3) });
   assert.deepEqual((await search("模板")).resources.map(({ slug }) => slug), ["s02", "about"], "a name counts more than a description");
+
+  // By their beginning, too: of ten common words tried on real Skills, whole words alone missed something for four.
+  await add({ key: newKey(), slug: "tiles", name: "2D Essentials", description: "TileMaps, signals and NavigationSplitView; Übergänge, UInt, node_modules" });
+  for (const text of ["tilemap", "Signal", "navigation", "übergän", "tilemap signal", "2d ess", "node_mod"]) assert.deepEqual(shown(await search(text)), ["tiles@1.0.0 published +0"], text);
+  for (const text of ["maps", "ui", "si", "essentials2", "node-mod", "2D-Ess"]) assert.deepEqual(shown(await search(text)), [], text);
   await assertCodeAsync(search("长".repeat(513)), "INVALID_SCHEMA", "search.queryTooLong");
 });
 

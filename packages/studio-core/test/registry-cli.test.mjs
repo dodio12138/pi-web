@@ -226,7 +226,7 @@ test("ST-104: search and rebuild print what is there, and exit 3 when something 
   const root = await approvedDirectory(t);
   const at = ["--studio", root];
   const publish = (manifest) => studio("resource", "publish", draftDirectory(t, { manifest, files: { "SKILL.md": manifest.version ?? "x" } }), ...at, "--source", SOURCE.sourceId, "--json").then(({ stdout }) => JSON.parse(stdout).report.draft);
-  const metadata = { name: "战斗\u202e系统\n二", description: "状态机", tags: [] };
+  const metadata = { name: "战斗\u202e系统\n二", description: `状态机\n${"很".repeat(300)}`, tags: [] };
   assert.deepEqual(await studio("registry", "search", ...at), { status: 0, stdout: "No resource was found.\n", stderr: "" });
   await publish({ metadata });
   await publish({ metadata, version: "1.1.0" });
@@ -236,14 +236,14 @@ test("ST-104: search and rebuild print what is there, and exit 3 when something 
   await studio("resource", "lifecycle", `${LIBRARY}/${KEY.resourceId}@1.1.0`, "deprecated", ...at, "--source", SOURCE.sourceId);
   await studio("resource", "lifecycle", `${LIBRARY}/${KEY.resourceId}@1.2.0`, "yanked", ...at, "--source", SOURCE.sourceId);
 
-  const one = (rest) => `sample ${rest}  skill  战斗\\u202e系统\\n二\n  ${LIBRARY}/${KEY.resourceId}  and `;
+  const one = (rest) => `sample ${rest}  skill  战斗\\u202e系统\\n二\n  状态机 ${"很".repeat(156)}…\n  ${LIBRARY}/${KEY.resourceId}  and `;
   assert.deepEqual(await studio("registry", "search", "状态", ...at), { status: 0, stdout: `${one("1.1.0 (deprecated)")}1 other version\n`, stderr: "" });
   assert.equal((await studio("registry", "search", "状态", "--all", ...at)).stdout, `${one("1.2.0 (yanked)")}2 other versions\n`);
   assert.equal((await studio("registry", "search", ...at)).stdout.split("\n")[0], `other 1.0.0  skill  Sample`);
   assert.equal((await studio("registry", "search", "--kind", "asset", ...at)).stdout, "No resource was found.\n");
   assert.equal((await studio("registry", "search", "--library", newKey().resourceId.replace("res", "lib"), ...at)).stdout, "No resource was found.\n");
   const json = await studio("registry", "search", "other", "--json", "--library", LIBRARY, ...at);
-  assert.deepEqual([json.status, JSON.parse(json.stdout)], [0, { ok: true, resources: [{ ...other, version: "1.0.0", lifecycle: "published", kind: "skill", slug: "other", name: "Sample", otherVersions: 0 }], problems: [] }]);
+  assert.deepEqual([json.status, JSON.parse(json.stdout)], [0, { ok: true, resources: [{ ...other, version: "1.0.0", lifecycle: "published", kind: "skill", slug: "other", name: "Sample", description: "", otherVersions: 0 }], problems: [] }]);
 
   assert.equal((await studio("registry", "rebuild", ...at)).stdout, "The index holds 4 releases of 2 resources.\n");
   assert.equal((await studio("registry", "rebuild", "--verify", ...at)).stdout, "The index holds 4 releases of 2 resources.\nAll content of these releases is there and sound.\n");

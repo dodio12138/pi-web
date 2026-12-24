@@ -25,7 +25,7 @@
 
 M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。合并上游后 Linux CI 已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：ST-104 的两处检索改进（见 m1/status.md），然后 ST-105（项目与跨项目读取）。每次恢复先核查实际 git 状态。
+**下一动作**：ST-105（项目与跨项目读取）。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
