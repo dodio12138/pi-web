@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { DIGEST_PATTERN } from "#protocol/schema/common.ts";
-import type { ContentRef, ContentStore } from "#registry/content-store.ts";
+import type { ContentLookup, ContentRef, ContentStore } from "#registry/content-store.ts";
 import { chunksOf } from "#registry/draft-files.ts";
 import { ensureDirectory, fileError, sync } from "#storage/files.ts";
 
@@ -56,6 +56,8 @@ function placeOf(ref: ContentRef): ObjectPlace {
   const name = digest.slice("sha256:".length);
   return { digest, sizeBytes, directory: `${STORE_PATH}/${SPACES[kind]}/sha256/${name.slice(0, 2)}`, name, prefix: `${kind}-${name}.` };
 }
+
+const isLookup = (ref: ContentRef | ContentLookup): ref is ContentLookup => Object.hasOwn(Object(ref), "maxBytes");
 
 /** Passes the disk's failures on in public form. */
 const disk = <T>(work: Promise<T>): Promise<T> => work.catch((error: unknown) => { throw fileError(error); });
@@ -269,12 +271,12 @@ export function openDiskStore(studioRoot: string): ContentStore {
     return true;
   }
 
-  async function openForReading(object: ObjectPlace): Promise<FileHandle> {
+  async function openForReading(object: ObjectPlace): Promise<{ handle: FileHandle; stat: BigIntStats }> {
     const directory = await find(object.directory);
     const found = directory ? await openObject(join(directory, object.name)) : null;
     if (!found) throw missing();
     if (!found.handle) throw mismatch();
-    return found.handle;
+    return { handle: found.handle, stat: found.stat };
   }
 
   return {
@@ -293,10 +295,12 @@ export function openDiskStore(studioRoot: string): ContentStore {
       }
     },
     async *read(ref) {
-      const object = placeOf(ref);
-      const handle = await disk(openForReading(object));
+      const object = placeOf(isLookup(ref) ? { ...ref, sizeBytes: ref.maxBytes } as ContentRef : ref);
+      const { handle, stat } = await disk(openForReading(object));
       try {
-        yield* verified(handle, object);
+        // Nobody said how long it is, so its digest alone decides.
+        if (isLookup(ref) && Number(stat.size) > ref.maxBytes) throw new StudioError("BUDGET_EXCEEDED", { dimension: "content.bytes" });
+        yield* verified(handle, isLookup(ref) ? { ...object, sizeBytes: Number(stat.size) } : object);
       } catch (error) {
         throw fileError(error);
       } finally {

@@ -83,6 +83,20 @@ export function contentStoreContract(name, open) {
     }
   });
 
+  contract("content whose size is not known reads by its digest, up to a limit", async ({ store, damage }) => {
+    const lookup = (maxBytes, digest = ref.digest, kind = ref.kind) => ({ kind, digest, maxBytes });
+    await assertCodeAsync(readAll(store, lookup(1000)), "SOURCE_UNAVAILABLE");
+    await store.put(ref, chunked(bytes));
+    for (const maxBytes of [bytes.length, 2 ** 30]) assert.ok((await readAll(store, lookup(maxBytes))).equals(bytes));
+    const error = await assertCodeAsync(readAll(store, lookup(bytes.length - 1)), "BUDGET_EXCEEDED");
+    assert.deepEqual(error.details, { dimension: "content.bytes" });
+    await assertCodeAsync(readAll(store, lookup(1000, ref.digest, "tree")), "SOURCE_UNAVAILABLE");
+    await damage(ref);
+    const outcome = await readAll(store, lookup(2 ** 30)).catch((failure) => failure);
+    if (outcome instanceof Error) assert.equal(outcome.code, "INTEGRITY_FAILED");
+    else assert.notEqual(blobDigest(outcome), ref.digest);
+  });
+
   contract("damage never passes for the content", async ({ store, damage }) => {
     await store.put(ref, chunked(bytes));
     await damage(ref);

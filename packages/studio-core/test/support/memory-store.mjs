@@ -21,6 +21,7 @@ export function memoryStore() {
     async *read(ref) {
       const bytes = content.get(at(ref));
       if (!bytes) throw new StudioError("SOURCE_UNAVAILABLE", { reason: "missingBlob" });
+      if (bytes.length > ref.maxBytes) throw new StudioError("BUDGET_EXCEEDED", { dimension: "content.bytes" });
       yield bytes;
     },
   };

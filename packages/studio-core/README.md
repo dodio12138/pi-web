@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，以及资源草稿的校验与发布。不认识任何宿主，不读配置，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，以及资源草稿的校验与发布、发布的状态和本机的可信来源。不认识任何宿主，不访问网络。
 
 M1 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015 和 `docs/architecture/m1/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -88,18 +88,25 @@ else result.error, result.explanation;          // 可公开的错误；无解�
 单独的入口。草稿是一个目录：`resource.yaml` 加上文件。
 
 ```ts
-import { openDiskStore, previewPublish, publishDraft, validateDraft } from "studio-core/registry";
+import { approveSource, changeLifecycle, openDiskStore, previewPublish, publishDraft, readCatalogSnapshot, validateDraft } from "studio-core/registry";
 
 const report = await validateDraft(directory);           // 只读；所有问题一次给出
 if (report.ok) report.draft;                             // 完整清单、树、revisionDigest
 else report.problems;                                    // [{ path, rule, pointer?, line?, column? }]
 
-await previewPublish({ draft, studioRoot, source });     // 不写任何东西；outcome：new、identical、conflict
+await approveSource({ studioRoot, sourceId, libraryId, allow: ["publish", "lifecycle"] }); // 默认谁也不能发布
+await previewPublish({ draft, studioRoot, sourceId });   // 不写任何东西；outcome：new、identical、conflict
 const store = openDiskStore(studioRoot);                 // 第一次写入时才建目录
-await publishDraft({ draft, studioRoot, source, store }); // 内容先存，记录最后写；失败后可以直接重来
+await publishDraft({ draft, studioRoot, sourceId, store }); // 内容先存，记录最后写；失败后可以直接重来
+
+await changeLifecycle({ studioRoot, sourceId, release: { libraryId, resourceId, version }, state: "yanked", reason });
+const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy }); // 交给 studio-core/resolver
 ```
 
-- `source` 是调用方担保的 `{ sourceId, libraryId }`，只能发布到这个库。
+- 谁可以做什么只看 `<studioRoot>/.studio/local/sources/`，调用方无法担保。`allow` 是全部许可，不是追加；`withdrawSource` 撤回。
+- 状态有 `published`、`deprecated`、`yanked`、`archived`、`revoked`。`revoked` 不能恢复，重新发布也不行。
+- `problems` 不为空时，有关的库在快照中标为不完整，解析器会拒绝，不会改选别的版本。
+- 撤回来源后，它的发布不再被新选中，已有的锁照常可用。要停用已有的内容，用 `revoked`。
 - `store` 是 `ContentStore`。`openDiskStore` 把内容存在 `<studioRoot>/.studio/store`；测试用的内存实现不导出。
 - 重新发布同一草稿会修复损坏或丢失的内容，坏文件移到 `.studio/store/quarantine/`。
 - **`store.read` 不检查授权**，拿到 `store` 就能读全部内容。按授权读取是 ST-105。
@@ -113,24 +120,32 @@ await publishDraft({ draft, studioRoot, source, store }); // 内容先存，记�
 | `draft.ts` | 从 `resource.yaml` 和文件得到完整清单 |
 | `content-store.ts` | 内容库的端口，存入、读回核对与修复 |
 | `disk-store.ts` | 磁盘上的内容库 |
+| `numbered-log.ts` | 只增不减的编号日志，下面三种记录共用 |
 | `catalog.ts` | `.studio/catalog/releases/` 中的发布记录 |
+| `lifecycle.ts` | `.studio/catalog/events/` 中的状态变化、撤销标记 |
+| `sources.ts` | `.studio/local/sources/` 中的可信来源 |
 | `publish.ts` | 预览与发布 |
+| `snapshot.ts` | 从磁盘得到解析器用的快照 |
 
 ### 命令行
 
 ```bash
 npm run --silent studio -- resource validate <目录> [--json]
-npm run --silent studio -- resource publish <目录> --preview --studio <根目录> [--json]
+npm run --silent studio -- source approve <库 ID> --allow publish,lifecycle --studio <根目录>   # 打印新来源的 ID
+npm run --silent studio -- source list --studio <根目录>
+npm run --silent studio -- source withdraw <来源 ID> --studio <根目录>
+npm run --silent studio -- resource publish <目录> --studio <根目录> --source <来源 ID>         # 加 --preview 只看结果
+npm run --silent studio -- resource lifecycle <库 ID>/<资源 ID>@<版本> yanked --studio <根目录> --source <来源 ID> [--reason <文字>]
 ```
 
-相对路径从本目录算起。不带 `--preview` 的 `publish` 会被拒绝，因为还没有配置说明谁可以向一个库发布（ST-103）。
+都可以加 `--json`。相对路径从本目录算起。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
 
 | 退出码 | 含义 |
 |---|---|
-| 0 | 草稿有效；发布会成功，或不会有变化 |
-| 1 | 草稿无效，或与已发布的内容冲突 |
+| 0 | 完成，或本来就是这样；草稿有效，发布会成功 |
+| 1 | 草稿无效，或与已有的记录冲突，例如内容不同、发布已撤销 |
 | 2 | 命令写错 |
-| 3 | 得不到结论，错误说明原因，例如目录不存在、记录损坏、功能不支持 |
+| 3 | 没有许可，或得不到结论；错误说明原因，例如目录不存在、记录损坏、功能不支持 |
 
 ## 开发
 
@@ -144,7 +159,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts` 或 `#registry/<文件>.ts`，后三种只能在自己的目录里用，唯一的例外是 registry 可以用 `#storage/files.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts` 或 `#registry/<文件>.ts`，后三种只能在自己的目录里用，例外只有两个：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

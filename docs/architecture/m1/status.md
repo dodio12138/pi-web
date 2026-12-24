@@ -1,6 +1,6 @@
 # Studio M1 状态
 
-更新：2026-12-24。分支 `feat/studio-m0`。ST-101 基于 `01131108`，ST-102 基于 `3329bfb9`。M0 的记录见 [m0/status.md](../m0/status.md)。
+更新：2026-12-24。分支 `feat/studio-m0`。ST-101 基于 `01131108`，ST-102 基于 `3329bfb9`，ST-103 基于 `21ec791f`。M0 的记录见 [m0/status.md](../m0/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -9,9 +9,9 @@
 |---|---|---|---|---|---|
 | ST-101 | PASS | [ADR-0020](adr/0020-draft-files.md)、[0021](adr/0021-publish-and-catalog.md)、[0022](adr/0022-content-store-port.md)；`packages/studio-core/src/registry/`、`scripts/studio.mjs`、`studio-cli.mjs` | `test/registry-draft.test.mjs`、`registry-publish`、`registry-store`、`registry-cli`；结果见下 | 当时没有长期保存内容的库；命令行只能校验和预览 | ST-102 |
 | ST-102 | PASS | [ADR-0023](adr/0023-disk-content-store.md)；`packages/studio-core/src/registry/disk-store.ts`、`content-store.ts`、`src/storage/files.ts` | `test/registry-disk-store.test.mjs`、`registry-disk-publish`；结果见下 | 没有 GC，残留和隔离的文件会一直留着；断电、真实写满磁盘都没有测 | ST-103 |
-| ST-103 | 未开始 | — | — | `source` 目前由调用方担保，没有可信来源配置 | — |
+| ST-103 | PASS | [ADR-0024](adr/0024-approved-sources.md)、[0025](adr/0025-lifecycle-and-snapshot.md)；`packages/studio-core/src/registry/sources.ts`、`lifecycle.ts`、`snapshot.ts`、`numbered-log.ts`、`scripts/studio-cli.mjs` | `test/registry-sources.test.mjs`、`registry-lifecycle`、`registry-snapshot`、`registry-cli`；结果见下 | 撤回与发布之间还有一个极短的空隙；日志最后一条丢失多半发现不了（撤销除外） | ST-104 |
 | ST-104 | 未开始 | — | — | 不能照抄 `UNIQUE(library_id, slug)`，见 C-22 | — |
-| ST-105 | 未开始 | — | — | 内容库的 `read` 不检查授权 | — |
+| ST-105 | 未开始 | — | — | 内容库的 `read` 和快照都不检查授权；项目来源还不能用 | — |
 
 ### ST-101 的验收编号
 
@@ -126,6 +126,67 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 推送后的 Linux CI（`412f2993`，Node 22.22.3，运行 51497541679）全部成功：根目录测试 5010 项中 4985 通过、0 失败、25 跳过，求解程序和端到端测试也通过。跳过的是求解程序没有编译的测试（由另一个任务运行）和平台不符的测试。ST-101、ST-102 的测试都在 Linux 上运行了；主管的攻击脚本没有在 Linux 上运行。
 
+### ST-103 的验收编号
+
+| ID | 覆盖 | 没有覆盖 |
+|---|---|---|
+| R01 | 重新发布不会恢复已撤下、已撤销的版本，并说明状态 | — |
+| R02（部分） | 状态变化的每一步强制结束后重来；记录、事件、标记、清单的各种损坏；丢失撤销事件；旧目录没有 `events/` | 索引重建（ST-104） |
+| R04（部分） | 默认拒绝；批准、撤回、许可不足、库不对、类型不支持；从未批准的来源不可信也不悄悄跳过 | 授权的撤回、镜像（ST-105） |
+| S06（部分） | 发布、锁定后改为五种状态之一，用真正的求解程序核对 `install`、`frozen` 和 pinned | 过期的装配计划（M2） |
+| P03（部分） | 配置和事件的每一级目录换成链接 | — |
+| O02（部分） | 每一步注入 `ENOSPC`、`EACCES`、`EIO`；刷盘的顺序 | 真实写满磁盘、断电、网络盘 |
+
+### ST-103 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 20 至 400（来自其他程序）。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 323 项全部通过，0 跳过 |
+| `node --experimental-strip-types --test "packages/studio-adapter-pi/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 85 项全部通过 |
+| 单独跑 `registry-sources`、`registry-lifecycle`、`registry-snapshot` | 25.8.2 | 0 | 负载约 20 至 30 时分别 27、45、22 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 无警告、无错误 |
+
+- 逐一破坏实现 95 处，第一轮发现 83 处。没发现的 12 处中，7 处补了测试后都能发现：原因长度按字形计算、重复修改时不确认刷盘、读取顺序的两种颠倒、清单的三种限制。其余 5 处去掉后行为不变，属于多一层保险：按个数还是按最大编号数条目、写之前检查大小、写之前用读取的规则检查、单独判断“已撤回”（撤回后许可本来就是空的）、命令行错误文字的转义（现有错误都不含外来文字）。
+- 测量：500 个资源、2,000 个发布，取一次快照约 5.5 秒（Node 25.8.2，负载约 20；负载 160 时 14 至 22 秒）。时间主要花在逐级检查路径上，由 ST-104 的索引承担。
+- 改动的原有测试：`registry-publish`、`registry-disk-publish` 和它们的公共设置，来源改为先在磁盘上批准，因为调用方不能再担保；“什么都没写”改为与批准之后的状态比较。`registry-cli` 中“真正发布会被拒绝为不支持”改为真正发布，缺少 `--source` 改为命令写错（2）。`boundary` 允许 registry 引用 `#resolver/types.ts`，并核对解析器的其他文件仍不能引用。内容库合约增加一项，没有放宽。
+- 对已有源码的改动：`catalog.ts` 的编号日志移到 `numbered-log.ts` 共用；`publishFile` 可在硬链接之前再做一次检查；`ContentStore.read` 多接受一种引用。协议 schema 没有改动。
+- 根目录全量测试见下面的审计。Linux、Windows、断电、真实写满磁盘、网络盘、`clean-checkout.mjs`：NOT RUN。
+
+### ST-103 的审计
+
+主管通读全部新代码，另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行：
+
+| 攻击 | 检查数 | 结果 |
+|---|---|---|
+| 多个进程随机改状态、发布、批准和撤回，其中 45 次随机强制结束；同时连续取 648 次快照 | 2,394 | 没有丢失已确认的改动，撤销之后没有事件，每个快照都等于历史中的某一刻 |
+| 3 个进程发布途中撤回来源，共 12 轮 | 432 | 撤回之后才开始的发布全部被拒绝；没有残留的临时文件 |
+| 逐个损坏每个文件和目录（删除、截断、改位、互换、链接、目录、权限、多余文件） | 505 | 只有 ADR-0025 所列的丢失没有被发现，其余都报错或标为不完整 |
+| 参数、撤销后重新发布、丢失撤销事件、清单不是清单、命令行退出码 | 62 | 全部正确 |
+| 14 组随机状态，从磁盘取快照后用真正的求解程序核对 `install`、`frozen` | 85 | 与另写的判断一致；库损坏时都返回 `SOURCE_INCOMPLETE` |
+| 重跑 ST-102 的内容库、发布与修复攻击 | 1,185 | 全部正确 |
+
+实现没有发现错误。修正的是测试和记录：
+
+- 另选 10 处破坏实现，有 3 处原来的测试没有发现：来源撤回后，已弃用的版本仍可新选；两遍列表不同也继续；改状态时不看来源属于哪个库（发布一侧有测试）。补上测试后都能发现。
+- ADR-0025 漏写了一种发现不了的丢失：整个资源目录或整个 `catalog/` 消失。已补上。
+
+修正后的根目录全量测试（机器负载最高约 560，来自其他程序）：
+
+| Node | 总数 | 通过 | 失败 | 取消 | 跳过 |
+|---|---|---|---|---|---|
+| 25.8.2 | 5052 | 5046 | 2 | 1 | 3 |
+| 22.22.3 | 5052 | 5049 | 0 | 0 | 3 |
+
+没有通过的都在未改动的上游测试中，Studio 的测试全部通过：
+
+- `lib/plantuml.test.mjs`：已知，与本机 zlib 版本有关。
+- `lib/session-membership.integration.test.mjs` 的两项：第一项超过 15 秒的时限被取消，第二项紧接着断言失败，应是与前一项还没停下的操作共用全局状态。同一 Node 单独重跑 3 次都通过。
+
+`tsc` 仍只有 4 个已知的旧错误，lint 无警告。主管的攻击脚本没有在 Linux 上运行。
+
 ## 规范中的矛盾
 
 编号接续 [M0 的列表](../m0/status.md#规范与代码规范内部的矛盾)。
@@ -141,6 +202,10 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 | C-28 | 第 24 节的示例用 `--preview` 发布，却没有说明预览怎样知道 Studio 根目录 | 命令行增加必填的 `--studio`，`studio init` 之后再重审 |
 | C-29 | 第 4.1 节的 `store/` 只有三种对象目录，第 5.2 节却要求同一文件系统内的临时文件，第 7.3 节又要求隔离，都没有写放在哪里 | ADR-0023：在 `store/` 下增加 `incoming/` 和 `quarantine/`。备份只需要对象目录 |
 | C-30 | 第 5.2 节要求提交时不覆盖有效对象，又要校验既有对象；既有对象损坏时怎么换掉没有写。Node 没有“目标未变才替换”的操作 | ADR-0023：用核对过的同一内容原子替换。几个进程同时修复时，可能用相同的字节换掉刚修好的对象 |
+| C-31 | 第 7.1 节的 `SourceDescriptor` 有 `trustPolicyRef`，第 8.3 节的 `sources` 表也有，都没有说明策略是什么 | ADR-0024：配置里直接写两种许可 `publish`、`lifecycle`，不引用策略 |
+| C-32 | 第 7.3 节的顺序是 Deprecated / Revoked → Archived，撤销后似乎还能归档；也没有 yanked。M0-ADR-0015 有五种状态 | ADR-0025：用五种状态。撤销是终点，归档会让它又能按旧锁安装 |
+| C-33 | 第 8.3 节按来源记 generation，第 8.1 节说 catalog generation；一个库可以有几个来源，互相改对方发布的状态 | ADR-0025：按库计数，库中每个来源用同一个数，事件里不另存 |
+| C-34 | 第 8.1 节说每个库的发布权限由来源配置决定，没有说撤回后已有的发布怎么办 | ADR-0025：不再新选，已有的锁不变；停用要明确撤销 |
 
 ## 需要用户决定
 
@@ -148,4 +213,4 @@ macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`。当时机器负载�
 
 ## 恢复入口
 
-先核对 `git status`、分支与 HEAD，再看上面的任务表。下一步是 ST-103。
+先核对 `git status`、分支与 HEAD，再看上面的任务表。下一步是 ST-104。

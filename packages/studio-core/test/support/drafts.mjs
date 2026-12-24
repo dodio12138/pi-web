@@ -2,11 +2,18 @@
 import { chmodSync, mkdirSync, readFileSync, readdirSync, lstatSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createId } from "../../src/index.ts";
+import { approveSource } from "../../src/registry/index.ts";
 import { temporaryDirectory } from "./databases.mjs";
 
 export const LIBRARY = "lib_1aea95be-4263-427f-8a21-d76cbf0057f2";
 export const RESOURCE = "res_4324472b-939e-4e7f-8170-ed97509bd1a1";
 export const SOURCE = { sourceId: "src_a3d26012-4474-42bf-88a2-c81374d08524", libraryId: LIBRARY };
+/** A new Studio in which SOURCE, and any others given, may do everything to their library. */
+export async function approvedStudio(t, ...others) {
+  const studioRoot = temporaryDirectory(t);
+  for (const source of [SOURCE, ...others]) await approveSource({ studioRoot, ...source, allow: ["publish", "lifecycle"] });
+  return studioRoot;
+}
 export const KEY = { libraryId: LIBRARY, resourceId: RESOURCE };
 
 /** A valid package of every kind: its files and its entrypoints. */

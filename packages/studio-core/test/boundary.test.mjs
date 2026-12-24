@@ -1,8 +1,9 @@
 // M0-ADR-0001: core knows no host. Every import in src/ must be a Node built-in,
 // an approved package, or a file of studio-core itself. Inside, storage and the
 // resolver may use the protocol, never the other way round and never each other
-// (M0-ADR-0010, M0-ADR-0014). The registry may use the protocol and storage's
-// file helpers, not its databases (M1-ADR-0021).
+// (M0-ADR-0010, M0-ADR-0014). The registry may use the protocol, storage's file
+// helpers, not its databases (M1-ADR-0021), and the resolver's data types, not
+// its code (M1-ADR-0025).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -26,7 +27,7 @@ function isAllowed(specifier, from) {
   // The proof schemas are for tests; nothing may come to depend on them.
   if (specifier.startsWith("#storage/proof/") && !from.startsWith("storage/proof/")) return false;
   const ownArea = ["storage", "resolver", "registry"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`))
-    || (specifier === "#storage/files.ts" && from.startsWith("registry/"));
+    || (["#storage/files.ts", "#resolver/types.ts"].includes(specifier) && from.startsWith("registry/"));
   if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.
     return specifier.endsWith(".ts") && !specifier.split("/").includes("..") && existsSync(join(SOURCE, specifier.slice(1)));
@@ -77,12 +78,13 @@ test("the resolver knows the protocol only, one file of it starts a process, and
   assert.deepEqual(references("types.ts", readFileSync(join(SOURCE, "resolver/types.ts"), "utf8")).filter((specifier) => specifier.startsWith("#resolver/")), []);
 });
 
-test("the registry knows the protocol and storage's file helpers, starts nothing, and nothing depends on it", () => {
+test("the registry knows the protocol, storage's file helpers and the resolver's types, starts nothing, and nothing depends on it", () => {
   const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts"].filter((from) => isAllowed(specifier, from));
   assert.deepEqual(allowed("#registry/catalog.ts"), ["registry/a.ts"]);
   assert.deepEqual(allowed("#storage/files.ts"), ["storage/a.ts", "registry/a.ts"]);
   assert.deepEqual(allowed("#storage/connection.ts"), ["storage/a.ts"]);
-  assert.deepEqual(allowed("#resolver/input.ts"), ["resolver/a.ts"]);
+  assert.deepEqual(allowed("#resolver/types.ts"), ["resolver/a.ts", "registry/a.ts"]);
+  for (const code of ["input", "domain", "resolve", "process", "verify", "index"]) assert.deepEqual(allowed(`#resolver/${code}.ts`), ["resolver/a.ts"]);
   for (const refused of ["node:sqlite", "node:child_process", "#registry/not-there.ts", "#registry/../storage/driver.ts"]) assert.deepEqual(allowed(refused), [], refused);
 });
 

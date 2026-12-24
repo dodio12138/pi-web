@@ -1,6 +1,6 @@
 // ST-102: publishing into the disk store, from the draft to what another process reads after a crash.
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import test from "node:test";
 import { canonicalBytes } from "../src/index.ts";
 import { openDiskStore, publishDraft, readReleaseLog, validateDraft } from "../src/registry/index.ts";
@@ -8,18 +8,20 @@ import { assertCodeAsync } from "./helpers.mjs";
 import { race, startWorker, temporaryDirectory } from "./support/databases.mjs";
 import { onDiskSteps, withoutFlushes } from "./support/disk-steps.mjs";
 import { DAMAGES, STORE_WORKER, assertIntact, heldIn, objectPath, readAll, refOf, storePath } from "./support/disk-stores.mjs";
-import { KEY, KINDS, SOURCE, draftDirectory, stateOf } from "./support/drafts.mjs";
+import { KEY, KINDS, SOURCE, approvedStudio, draftDirectory, stateOf } from "./support/drafts.mjs";
 import { systemError } from "./support/fs-faults.mjs";
 
+const { sourceId } = SOURCE;
+
 async function setting(t) {
-  const studioRoot = temporaryDirectory(t);
+  const studioRoot = await approvedStudio(t);
   const draft = draftDirectory(t);
   const { tree, manifest } = (await validateDraft(draft)).draft;
   const text = (document) => Buffer.from(canonicalBytes(document)).toString();
   /** Every object of the release with its content, worked out without the store. */
   const objects = [...Object.values(KINDS.skill.files).map((file) => [refOf(file), file]), [refOf(text(tree), "tree"), text(tree)], [refOf(text(manifest), "manifest"), text(manifest)]];
   // A new store each time, as a new process would have.
-  const publish = () => publishDraft({ draft, studioRoot, source: SOURCE, store: openDiskStore(studioRoot) });
+  const publish = () => publishDraft({ draft, studioRoot, sourceId, store: openDiskStore(studioRoot) });
   return { studioRoot, draft, objects, publish };
 }
 const records = async (studioRoot) => (await readReleaseLog(studioRoot, KEY)).entries.map((entry) => entry.record);
@@ -119,7 +121,7 @@ test("R02: a publish killed at any step ends, after a restart, with one record a
   withoutFlushes(t);
   const kill = async ([index, step]) => {
     const found = await setting(t);
-    const options = { studioRoot: found.studioRoot, draft: found.draft, source: SOURCE };
+    const options = { studioRoot: found.studioRoot, draft: found.draft, sourceId };
     const worker = startWorker(t, "publish", { ...options, stopAt: index }, STORE_WORKER);
     await worker.next();
     worker.go();
@@ -149,7 +151,7 @@ test("R01: processes publishing the same draft over a damaged store agree on one
   rmSync(storePath(studioRoot, "../catalog"), { recursive: true });
   const kinds = ["wrong bytes", "cut short", "a directory", "a link to nothing"];
   objects.forEach(([ref], index) => DAMAGES[kinds[index]].damage(objectPath(studioRoot, ref)));
-  const results = (await race(t, 4, "publish", () => ({ studioRoot, draft, source: SOURCE }), STORE_WORKER)).flat();
+  const results = (await race(t, 4, "publish", () => ({ studioRoot, draft, sourceId }), STORE_WORKER)).flat();
   assert.deepEqual(results.map((result) => result.status).sort(), ["identical", "identical", "identical", "published"], JSON.stringify(results));
   await assertPublished(t, [{ ...found, record: results[0].record }]);
   for (const [ref, text] of objects) assertIntact(studioRoot, ref, text);
@@ -157,7 +159,8 @@ test("R01: processes publishing the same draft over a damaged store agree on one
 
 test("R04: a draft that is refused stores nothing", async (t) => {
   const { studioRoot, draft } = await setting(t);
+  const before = stateOf(studioRoot);
   mkdirSync(`${draft}/.env`);
-  await assertCodeAsync(publishDraft({ draft, studioRoot, source: SOURCE, store: openDiskStore(studioRoot) }), "INVALID_SCHEMA");
-  assert.deepEqual(readdirSync(studioRoot), []);
+  await assertCodeAsync(publishDraft({ draft, studioRoot, sourceId, store: openDiskStore(studioRoot) }), "INVALID_SCHEMA");
+  assert.deepEqual(stateOf(studioRoot), before);
 });

@@ -66,9 +66,14 @@ export async function ensureDirectory(root: string, relativePath: string, flushe
   return absolute;
 }
 
-/** Gives a finished temporary file its real name in one step. Unlike rename, a link never replaces a file. */
-export async function publishFile(temporary: string, target: string): Promise<void> {
+/**
+ * Gives a finished temporary file its real name in one step. Unlike rename, a
+ * link never replaces a file. `beforeLink` runs right before that step, and its
+ * error leaves the target as it was.
+ */
+export async function publishFile(temporary: string, target: string, beforeLink?: () => Promise<void>): Promise<void> {
   await sync(temporary);
+  await beforeLink?.();
   try {
     await link(temporary, target);
   } catch (error) {

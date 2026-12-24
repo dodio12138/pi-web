@@ -19,9 +19,10 @@
 ```text
 .studio/catalog/releases/<libraryId>/<resourceId>/00000001.json
                                                   00000002.json
+                                                  00000001.revoked.json
 ```
 
-每个资源一个目录，每次发布一个文件，按发布顺序从 1 编号，不留空号。文件内容：
+每个资源一个目录，每次发布一个文件，按发布顺序从 1 编号，不留空号。`.revoked.json` 是撤销标记，发布的状态另存在 `events/`，见 [M1-ADR-0025](0025-lifecycle-and-snapshot.md)。发布记录的内容：
 
 | 字段 | 内容 |
 |---|---|
@@ -38,14 +39,14 @@
 
 ### 发布顺序
 
-1. 校验草稿；草稿的库必须是调用方给出的来源的库，否则 `PERMISSION_DENIED`（`policy`）。
+1. 校验草稿；来源必须在本机获准向草稿的库发布，否则 `PERMISSION_DENIED`（`policy`），见 [M1-ADR-0024](0024-approved-sources.md)。
 2. 有冲突就停下，此时什么都没写。
 3. 存入文件、树、清单，再全部读回核对（[M1-ADR-0022](0022-content-store-port.md)）。
-4. 写发布记录，刷新目录。
+4. 写发布记录：最后一步之前再查一次来源的批准，然后刷新目录。
 
 | 情况 | 结果 |
 |---|---|
-| 同版本、同摘要 | 返回原有记录，不改动，也不看来源是否相同；丢失的内容会补存 |
+| 同版本、同摘要 | 返回原有记录和现在的状态，不改动，也不看是不是同一个来源发布的；丢失的内容会补存 |
 | 同版本、不同摘要 | `IDENTITY_CONFLICT`（`releaseDigest`） |
 | 类型与以前的发布不同 | `IDENTITY_CONFLICT`（`duplicateId`）。项目按类型使用资源，换类型应当是新资源 |
 | slug 与上次发布不同 | 允许，警告 `slug.changed` |
@@ -62,9 +63,9 @@
 
 ### 预览与命令行
 
-预览做同样的判断，不写任何东西，也不保存计划记录。没有给出来源时警告 `source.notChecked`。命令行没有可信来源配置（ST-103），所以总有这条警告。
+预览做同样的判断，不写任何东西，也不保存计划记录。没有给出来源时警告 `source.notChecked`。
 
-`resource publish` 不带 `--preview` 时返回 `UNSUPPORTED_CAPABILITY`（`resource.publish`），因为还没有可信来源配置（ST-103），无法判断谁可以向这个库发布。磁盘内容库已有，见 [M1-ADR-0023](0023-disk-content-store.md)。
+`resource publish` 必须带 `--source`，内容存进磁盘内容库（[M1-ADR-0023](0023-disk-content-store.md)）。
 
 ## 候选
 
@@ -79,10 +80,10 @@
 ## 后果
 
 - 查一个版本要读该资源的全部记录。几百个以内没有问题，再多由 ST-104 的索引承担。
-- 删掉最后一条记录无法发现；中间的可以。
+- 删掉最后一条记录无法发现，除非它有状态事件；中间的可以。
 - 两份目录各自发布后再合并，编号会相撞。目前没有合并功能，Git 会报冲突。
 - ST-104 的索引不能照抄规范的 `UNIQUE(library_id, slug)`；按 slug 查找遇到多个结果时要报错。
-- registry 可以引用 `#storage/files.ts`，不能引用数据库。边界测试已加上这条。
+- registry 可以引用 `#storage/files.ts`，不能引用数据库；另可引用 `#resolver/types.ts`（[M1-ADR-0025](0025-lifecycle-and-snapshot.md)）。边界测试会检查。
 
 ## 验证
 
@@ -90,4 +91,4 @@
 
 ## 何时重审
 
-需要合并两份目录；单个资源有上千个发布；ST-103 加入生命周期事件。
+需要合并两份目录；单个资源有上千个发布。

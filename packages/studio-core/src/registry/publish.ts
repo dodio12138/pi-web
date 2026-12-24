@@ -5,24 +5,18 @@ import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { createId, isId, type StudioId } from "#protocol/ids.ts";
 import type { ReleaseRecord } from "#protocol/manifest.ts";
-import { CATALOG_PATH, appendRelease, clearLeftovers, confirmReleases, readReleaseLog, resourcesWithSlug, type ReleaseLog } from "#registry/catalog.ts";
+import { CATALOG_PATH, releaseLog, releasesOf, resourcesWithSlug } from "#registry/catalog.ts";
 import { storeDraft, type ContentStore } from "#registry/content-store.ts";
 import type { DraftLimits, Finding } from "#registry/draft-files.ts";
 import { validateDraft, type DraftReport, type ValidatedDraft } from "#registry/draft.ts";
-
-/**
- * Where a release comes from and the one library that source may publish to.
- * The caller vouches for it; trust configuration is ST-103's.
- */
-export interface PublishSource {
-  sourceId: StudioId<"source">;
-  libraryId: StudioId<"library">;
-}
+import { readResource, type ResourceHistory } from "#registry/lifecycle.ts";
+import { assertSourceMay } from "#registry/sources.ts";
+import type { Lifecycle } from "#resolver/types.ts";
 
 export type PublishOutcome =
   | { status: "new" }
-  /** This version with this content is published already. */
-  | { status: "identical"; record: ReleaseRecord }
+  /** This version with this content is published already, and has been brought into this state since. */
+  | { status: "identical"; record: ReleaseRecord; lifecycle: Lifecycle }
   /** `content`: this version is published with other content. `kind`: the resource is of another kind. */
   | { status: "conflict"; reason: "content" | "kind"; record: ReleaseRecord };
 
@@ -30,8 +24,8 @@ export interface PreviewOptions {
   /** The draft directory. */
   draft: string;
   studioRoot: string;
-  /** Without one the preview cannot say whether this library may be published to, and warns. */
-  source?: PublishSource;
+  /** The approved source to publish as. Without one the preview cannot say whether that is allowed, and warns. */
+  sourceId?: StudioId<"source">;
   limits?: Partial<DraftLimits>;
 }
 export interface PublishPreview {
@@ -41,35 +35,31 @@ export interface PublishPreview {
 }
 
 export interface PublishOptions extends PreviewOptions {
-  source: PublishSource;
+  sourceId: StudioId<"source">;
   store: ContentStore;
 }
 export interface PublishResult {
   status: "published" | "identical";
   record: ReleaseRecord;
+  /** Publishing again changes no state: a revoked release stays revoked. */
+  lifecycle: Lifecycle;
   draft: ValidatedDraft;
   exclusions: Finding[];
   warnings: Finding[];
 }
 
-function assertSource(source: PublishSource): void {
-  const { sourceId, libraryId } = Object(source) as Partial<PublishSource>;
-  const issues = [
-    ...(isId("source", sourceId) ? [] : [{ pointer: "/sourceId", rule: "id.invalid" }]),
-    ...(isId("library", libraryId) ? [] : [{ pointer: "/libraryId", rule: "id.invalid" }]),
-  ];
-  if (issues.length > 0) throw invalid(issues, "PublishSource");
+function assertSourceId(sourceId: unknown): void {
+  if (!isId("source", sourceId)) throw invalid([{ pointer: "/sourceId", rule: "id.invalid" }], "PublishOptions");
 }
 
-function assertOwnLibrary(source: PublishSource, { manifest }: ValidatedDraft): void {
-  if (manifest.identity.libraryId !== source.libraryId) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This source may not publish to the draft's library." });
-}
-
-function outcomeOf({ manifest, revisionDigest }: ValidatedDraft, { entries }: ReleaseLog): PublishOutcome {
-  const same = entries.find(({ record }) => record.version === manifest.version);
-  if (same) return same.record.revisionDigest === revisionDigest ? { status: "identical", record: same.record } : { status: "conflict", reason: "content", record: same.record };
+function outcomeOf({ manifest, revisionDigest }: ValidatedDraft, { releases }: ResourceHistory): PublishOutcome {
+  const same = releases.find(({ entry }) => entry.record.version === manifest.version);
+  if (same) {
+    const { lifecycle, entry: { record } } = same;
+    return record.revisionDigest === revisionDigest ? { status: "identical", record, lifecycle } : { status: "conflict", reason: "content", record };
+  }
   // Projects bind a resource for what it is; another kind is another resource.
-  const last = entries.at(-1);
+  const last = releases.at(-1)?.entry;
   return last && last.kind !== manifest.kind ? { status: "conflict", reason: "kind", record: last.record } : { status: "new" };
 }
 
@@ -81,10 +71,10 @@ function assertNoConflict(outcome: PublishOutcome): asserts outcome is Exclude<P
 }
 
 /** A slug is only a name, so nothing about it stops a release. */
-async function slugWarnings(studioRoot: string, { manifest }: ValidatedDraft, { entries }: ReleaseLog): Promise<Finding[]> {
+async function slugWarnings(studioRoot: string, { manifest }: ValidatedDraft, { releases }: ResourceHistory): Promise<Finding[]> {
   const { slug } = manifest.identity;
   const at = (rule: string): Finding => ({ path: "resource.yaml", rule, pointer: "/identity/slug" });
-  const last = entries.at(-1);
+  const last = releases.at(-1)?.entry;
   const others = await resourcesWithSlug(studioRoot, manifest.identity, slug);
   return [
     ...(last && last.slug !== slug ? [at("slug.changed")] : []),
@@ -94,55 +84,61 @@ async function slugWarnings(studioRoot: string, { manifest }: ValidatedDraft, { 
 
 const about = (rule: string): Finding => ({ path: "", rule });
 
-/** What publishing would do now. Reads the draft and the catalog, and changes neither. */
-export async function previewPublish({ draft: directory, studioRoot, source, limits }: PreviewOptions): Promise<PublishPreview> {
-  if (source) assertSource(source);
+/** What publishing would do now. Reads the draft, the catalog and the approved sources, and changes none of them. */
+export async function previewPublish({ draft: directory, studioRoot, sourceId, limits }: PreviewOptions): Promise<PublishPreview> {
+  if (sourceId !== undefined) assertSourceId(sourceId);
   const { type } = await resolveInsideRoot(studioRoot, CATALOG_PATH);
   const report = await validateDraft(directory, limits);
   if (!report.ok) return { report, outcome: null };
   const { draft } = report;
-  if (source) assertOwnLibrary(source, draft);
-  const log = await readReleaseLog(studioRoot, draft.manifest.identity);
+  if (sourceId !== undefined) await assertSourceMay(studioRoot, sourceId, "publish", draft.manifest.identity.libraryId);
+  const resource = await readResource(studioRoot, draft.manifest.identity);
   report.warnings.push(
-    ...(source ? [] : [about("source.notChecked")]),
+    ...(sourceId !== undefined ? [] : [about("source.notChecked")]),
     ...(type === "missing" ? [about("catalog.missing")] : []),
-    ...(log.leftovers.length > 0 ? [about("catalog.unfinishedPublish")] : []),
-    ...await slugWarnings(studioRoot, draft, log),
+    ...(resource.leftovers.length > 0 ? [about("catalog.unfinishedPublish")] : []),
+    ...await slugWarnings(studioRoot, draft, resource),
   );
-  return { report, outcome: outcomeOf(draft, log) };
+  return { report, outcome: outcomeOf(draft, resource) };
 }
 
 /**
- * Publishes a draft. It is safe to repeat after any failure or crash: until the
- * record appears nothing is published, and afterwards the same draft gets the
- * same record back.
+ * Publishes a draft as an approved source. It is safe to repeat after any
+ * failure or crash: until the record appears nothing is published, and
+ * afterwards the same draft gets the same record back.
+ *
+ * The approval is read from the disk, before anything is written and once more
+ * when only the record's last step is left. One withdrawn within that step
+ * comes too late (M1-ADR-0024).
  */
-export async function publishDraft({ draft: directory, studioRoot, source, store, limits }: PublishOptions): Promise<PublishResult> {
-  assertSource(source);
+export async function publishDraft({ draft: directory, studioRoot, sourceId, store, limits }: PublishOptions): Promise<PublishResult> {
+  assertSourceId(sourceId);
   const report = await validateDraft(directory, limits);
   if (!report.ok) throw report.error;
   const { draft, exclusions, warnings } = report;
-  assertOwnLibrary(source, draft);
   const { manifest, revisionDigest } = draft;
   const { identity: { slug, ...key }, kind, version } = manifest;
+  const assertAllowed = () => assertSourceMay(studioRoot, sourceId, "publish", key.libraryId);
+  await assertAllowed();
 
-  let log = await readReleaseLog(studioRoot, key);
-  assertNoConflict(outcomeOf(draft, log));
-  warnings.push(...await slugWarnings(studioRoot, draft, log));
+  let resource = await readResource(studioRoot, key);
+  assertNoConflict(outcomeOf(draft, resource));
+  warnings.push(...await slugWarnings(studioRoot, draft, resource));
   // Also when the release exists: this puts back content that was lost.
   await storeDraft(store, directory, draft);
 
   for (;;) {
-    log = await readReleaseLog(studioRoot, key);
-    const outcome = outcomeOf(draft, log);
+    resource = await readResource(studioRoot, key);
+    const outcome = outcomeOf(draft, resource);
     assertNoConflict(outcome);
-    const record: ReleaseRecord = outcome.status === "identical" ? outcome.record : {
-      schemaVersion: 1, releaseId: createId("release"), ...key, version, revisionDigest, sourceId: source.sourceId, publishedAt: new Date().toISOString(),
+    const isIdentical = outcome.status === "identical";
+    const record: ReleaseRecord = isIdentical ? outcome.record : {
+      schemaVersion: 1, releaseId: createId("release"), ...key, version, revisionDigest, sourceId, publishedAt: new Date().toISOString(),
     };
-    if (outcome.status === "identical") await confirmReleases(studioRoot, key);
+    if (isIdentical) await releaseLog.confirm(studioRoot, releasesOf(key));
     // Somebody else published first, so the answer may be another now.
-    else if (!await appendRelease(studioRoot, { sequence: log.entries.length + 1, kind, slug, record })) continue;
-    await clearLeftovers(studioRoot, key);
-    return { status: outcome.status === "identical" ? "identical" : "published", record, draft, exclusions, warnings };
+    else if (!await releaseLog.append(studioRoot, releasesOf(key), resource.heads.releases + 1, { kind, slug, record }, assertAllowed)) continue;
+    await releaseLog.clearLeftovers(studioRoot, releasesOf(key));
+    return { status: isIdentical ? "identical" : "published", record, lifecycle: isIdentical ? outcome.lifecycle : "published", draft, exclusions, warnings };
   }
 }

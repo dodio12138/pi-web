@@ -5,10 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { canonicalBytes, blobDigest, createId, parseDocument } from "../src/index.ts";
-import { previewPublish, publishDraft, readReleaseLog } from "../src/registry/index.ts";
+import { approveSource, previewPublish, publishDraft, readReleaseLog } from "../src/registry/index.ts";
 import { assertCodeAsync } from "./helpers.mjs";
 import { race, startWorker, temporaryDirectory } from "./support/databases.mjs";
-import { KEY, KINDS, LIBRARY, RESOURCE, SOURCE, draftDirectory, manifestOf, newKey, stateOf } from "./support/drafts.mjs";
+import { KEY, KINDS, LIBRARY, RESOURCE, SOURCE, approvedStudio, draftDirectory, manifestOf, newKey, stateOf } from "./support/drafts.mjs";
 import { faults, systemError } from "./support/fs-faults.mjs";
 import { memoryStore } from "./support/memory-store.mjs";
 
@@ -18,16 +18,18 @@ const recordFile = (studioRoot, sequence = 1, key = KEY) => join(releases(studio
 const entries = async (studioRoot, key = KEY) => (await readReleaseLog(studioRoot, key)).entries;
 const rules = (findings) => findings.map((finding) => finding.rule);
 
-function setting(t, draft) {
-  const studioRoot = temporaryDirectory(t);
+const { sourceId } = SOURCE;
+
+async function setting(t, draft) {
+  const studioRoot = await approvedStudio(t);
   const store = memoryStore();
-  const options = { studioRoot, source: SOURCE, store };
+  const options = { studioRoot, sourceId, store };
   return { ...options, publish: (directory, changes) => publishDraft({ ...options, draft: directory, ...changes }), draft: draftDirectory(t, draft) };
 }
 const versionOf = (t, version, changes = {}) => draftDirectory(t, { ...changes, manifest: { version, ...changes.manifest } });
 
 test("R01: publishing stores all content and writes one complete record", async (t) => {
-  const { studioRoot, store, publish, draft } = setting(t);
+  const { studioRoot, store, publish, draft } = await setting(t);
   const before = stateOf(draft);
   const { status, record, draft: published, exclusions } = await publish(draft);
   assert.equal(status, "published");
@@ -49,12 +51,14 @@ test("R01: publishing stores all content and writes one complete record", async 
 });
 
 test("R01: the same content again gives the same record back, unchanged", async (t) => {
-  const { studioRoot, store, publish, draft } = setting(t);
+  const { studioRoot, store, publish, draft } = await setting(t);
+  const other = createId("source");
+  await approveSource({ studioRoot, sourceId: other, libraryId: LIBRARY, allow: ["publish"] });
   const first = await publish(draft);
   const before = stateOf(studioRoot);
   // Another copy, written differently, and from another source of the same library.
   const copy = draftDirectory(t, { source: JSON.stringify(manifestOf()) });
-  const again = await publish(copy, { source: { ...SOURCE, sourceId: createId("source") } });
+  const again = await publish(copy, { sourceId: other });
   assert.deepEqual([again.status, again.record], ["identical", first.record]);
   assert.deepEqual(stateOf(studioRoot), before);
   // Content that was lost since then is put back.
@@ -65,7 +69,7 @@ test("R01: the same content again gives the same record back, unchanged", async 
 });
 
 test("R01: other content under a published version is refused and changes nothing", async (t) => {
-  const { studioRoot, store, publish, draft } = setting(t);
+  const { studioRoot, store, publish, draft } = await setting(t);
   await publish(draft);
   const before = stateOf(studioRoot);
   const held = store.content.size;
@@ -79,7 +83,7 @@ test("R01: other content under a published version is refused and changes nothin
 });
 
 test("R01: versions are independent, in any order, and differ by case", async (t) => {
-  const { studioRoot, publish } = setting(t);
+  const { studioRoot, publish } = await setting(t);
   const versions = ["2.0.0", "1.0.0", "2.1.0-rc.1", "2.1.0-RC.1", `3.0.0-${"x".repeat(250)}`];
   for (const version of versions) assert.equal((await publish(versionOf(t, version))).status, "published");
   assert.deepEqual((await entries(studioRoot)).map((entry) => [entry.sequence, entry.record.version]), versions.map((version, index) => [index + 1, version]));
@@ -87,11 +91,11 @@ test("R01: versions are independent, in any order, and differ by case", async (t
 });
 
 test("R01: a resource keeps its kind; its slug may change or be shared, with a warning", async (t) => {
-  const { studioRoot, store, publish, draft } = setting(t);
+  const { studioRoot, store, publish, draft } = await setting(t);
   await publish(draft);
   const error = await assertCodeAsync(publish(versionOf(t, "2.0.0", { kind: "asset" })), "IDENTITY_CONFLICT");
   assert.equal(error.details.reason, "duplicateId");
-  const preview = await previewPublish({ draft: versionOf(t, "2.0.0", { kind: "asset" }), studioRoot, source: SOURCE });
+  const preview = await previewPublish({ draft: versionOf(t, "2.0.0", { kind: "asset" }), studioRoot, sourceId });
   assert.deepEqual([preview.outcome.status, preview.outcome.reason], ["conflict", "kind"]);
 
   const renamed = versionOf(t, "1.1.0", { manifest: { identity: { ...KEY, slug: "renamed" } } });
@@ -104,34 +108,42 @@ test("R01: a resource keeps its kind; its slug may change or be shared, with a w
   assert.deepEqual(rules((await publish(draftDirectory(t, { manifest: { identity: { ...newKey(), slug: "sample" } } }))).warnings), []);
   // The same resource ID in another library is another resource.
   const libraryId = createId("library");
-  const elsewhere = await publishDraft({ draft: draftDirectory(t, { kind: "asset", manifest: { identity: { libraryId, resourceId: RESOURCE, slug: "renamed" } } }), studioRoot, store, source: { ...SOURCE, libraryId } });
+  const itsSource = { sourceId: createId("source"), libraryId };
+  await approveSource({ studioRoot, ...itsSource, allow: ["publish"] });
+  const elsewhere = await publishDraft({ draft: draftDirectory(t, { kind: "asset", manifest: { identity: { libraryId, resourceId: RESOURCE, slug: "renamed" } } }), studioRoot, store, sourceId: itsSource.sourceId });
   assert.deepEqual([elsewhere.status, elsewhere.warnings], ["published", []]);
 });
 
-test("R04: only the library of a trusted source can be published to", async (t) => {
-  const { studioRoot, store, publish, draft } = setting(t);
-  const other = { ...SOURCE, libraryId: createId("library") };
-  const error = await assertCodeAsync(publish(draft, { source: other }), "PERMISSION_DENIED");
-  assert.equal(error.details.reason, "policy");
-  await assertCodeAsync(previewPublish({ draft, studioRoot, source: other }), "PERMISSION_DENIED");
-  for (const source of [undefined, null, {}, { libraryId: LIBRARY }, { sourceId: SOURCE.sourceId }, { sourceId: "src_1", libraryId: LIBRARY }, { sourceId: LIBRARY, libraryId: LIBRARY }]) {
-    await assertCodeAsync(publish(draft, { source }), "INVALID_SCHEMA", "id.invalid");
+test("R04: only an approved source can publish, and only to its library", async (t) => {
+  const { studioRoot, store, publish, draft } = await setting(t);
+  const other = createId("source");
+  await approveSource({ studioRoot, sourceId: other, libraryId: createId("library"), allow: ["publish"] });
+  const before = stateOf(studioRoot);
+  for (const refused of [other, createId("source")]) {
+    const error = await assertCodeAsync(publish(draft, { sourceId: refused }), "PERMISSION_DENIED");
+    assert.equal(error.details.reason, "policy");
+    await assertCodeAsync(previewPublish({ draft, studioRoot, sourceId: refused }), "PERMISSION_DENIED");
   }
-  assert.deepEqual([readdirSync(studioRoot), store.content.size], [[], 0]);
+  for (const malformed of [undefined, null, {}, SOURCE, "src_1", LIBRARY]) await assertCodeAsync(publish(draft, { sourceId: malformed }), "INVALID_SCHEMA", "id.invalid");
+  // The caller's word, in the form it had before there was a configuration, counts for nothing.
+  await assertCodeAsync(publish(draft, { sourceId: undefined, source: SOURCE }), "INVALID_SCHEMA", "id.invalid");
+  assert.deepEqual([stateOf(studioRoot), store.content.size], [before, 0]);
   const unknown = await publish(draftDirectory(t, { manifest: { license: { status: "unknown" } } }));
   assert.deepEqual(rules(unknown.warnings), ["license.unknown"], "never silently");
 });
 
 test("R01: an invalid draft is refused before anything is written", async (t) => {
-  const { studioRoot, store, publish } = setting(t);
+  const { studioRoot, store, publish } = await setting(t);
+  const before = stateOf(studioRoot);
   await assertCodeAsync(publish(draftDirectory(t, { files: { ...KINDS.skill.files, ".env": "A=1" } })), "INVALID_SCHEMA", "secret.fileName");
   await assertCodeAsync(publish(draftDirectory(t, { manifest: { schemaVersion: 2 } })), "UNSUPPORTED_VERSION");
   await assertCodeAsync(publish(versionOf(t, "1.0.0+build")), "INVALID_SCHEMA");
-  assert.deepEqual([readdirSync(studioRoot), store.content.size], [[], 0]);
+  assert.deepEqual([stateOf(studioRoot), store.content.size], [before, 0]);
 });
 
 test("ST-101: a preview tells the outcome and writes nothing at all", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { publish, draft } = await setting(t);
+  const studioRoot = temporaryDirectory(t);
   faults(t, Object.fromEntries(["mkdir", "writeFile", "link", "rename", "rm", "unlink", "appendFile"].map((name) => [name, () => assert.fail(`${name} during a preview`)])));
   const empty = await previewPublish({ draft, studioRoot });
   assert.deepEqual([empty.outcome, rules(empty.report.warnings)], [{ status: "new" }, ["source.notChecked", "catalog.missing"]]);
@@ -143,20 +155,20 @@ test("ST-101: a preview tells the outcome and writes nothing at all", async (t) 
 });
 
 test("ST-101: a preview compares with what is published", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   const { record } = await publish(draft);
   writeFileSync(join(releases(studioRoot), `.00000002.json.tmp-${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}`), "{");
   const before = [stateOf(studioRoot), stateOf(draft)];
-  const preview = async (directory) => previewPublish({ draft: directory, studioRoot, source: SOURCE });
+  const preview = async (directory) => previewPublish({ draft: directory, studioRoot, sourceId });
   const same = await preview(draft);
-  assert.deepEqual([same.outcome, rules(same.report.warnings)], [{ status: "identical", record }, ["catalog.unfinishedPublish"]]);
+  assert.deepEqual([same.outcome, rules(same.report.warnings)], [{ status: "identical", record, lifecycle: "published" }, ["catalog.unfinishedPublish"]]);
   assert.deepEqual((await preview(draftDirectory(t, { files: { "SKILL.md": "other" } }))).outcome, { status: "conflict", reason: "content", record });
   assert.deepEqual((await preview(versionOf(t, "1.0.1"))).outcome, { status: "new" });
   assert.deepEqual([stateOf(studioRoot), stateOf(draft)], before);
 });
 
 test("R02: a damaged record is an error, never an unpublished version", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   await publish(draft);
   const next = versionOf(t, "1.1.0");
   await publish(next);
@@ -221,9 +233,8 @@ test("R02: a damaged record is an error, never an unpublished version", async (t
 });
 
 test("P03: a catalog that leads elsewhere through a link is refused", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   const outside = temporaryDirectory(t);
-  mkdirSync(join(studioRoot, ".studio"));
   symlinkSync(outside, join(studioRoot, ".studio/catalog"));
   await assertCodeAsync(publish(draft), "PERMISSION_DENIED");
   await assertCodeAsync(previewPublish({ draft, studioRoot }), "PERMISSION_DENIED");
@@ -231,7 +242,7 @@ test("P03: a catalog that leads elsewhere through a link is refused", async (t) 
 });
 
 test("O02: a store that lies, loses, refuses or hides an error never leads to a record", async (t) => {
-  const { studioRoot, draft } = setting(t);
+  const { studioRoot, draft } = await setting(t);
   const isBlob = (ref) => ref.kind === "blob";
   const drain = async (chunks) => { for await (const chunk of chunks) void chunk; };
   const cases = {
@@ -247,7 +258,7 @@ test("O02: a store that lies, loses, refuses or hides an error never leads to a 
     "breaks": [(real) => ({ ...real, has: async () => { throw new Error("secret detail"); } }), "UNKNOWN"],
   };
   for (const [name, [wrap, code]] of Object.entries(cases)) {
-    const error = await publishDraft({ draft, studioRoot, source: SOURCE, store: wrap(memoryStore()) }).then(() => assert.fail(name), (reason) => reason);
+    const error = await publishDraft({ draft, studioRoot, sourceId, store: wrap(memoryStore()) }).then(() => assert.fail(name), (reason) => reason);
     assert.equal(error.code, code, `${name}: ${error.stack}`);
     assert.ok(!/secret detail|private/.test(JSON.stringify(error)));
     assert.ok(!existsSync(releases(studioRoot)), name);
@@ -255,7 +266,7 @@ test("O02: a store that lies, loses, refuses or hides an error never leads to a 
 });
 
 test("O02: content that is held but damaged is found on the next publish, and stored again", async (t) => {
-  const { store, publish, draft } = setting(t);
+  const { store, publish, draft } = await setting(t);
   await publish(draft);
   for (const name of [...store.content.keys()]) {
     const good = store.content.get(name);
@@ -271,7 +282,7 @@ test("O02: content that is held but damaged is found on the next publish, and st
 });
 
 test("P03: a draft that changes between validation and storing is not published", async (t) => {
-  const { studioRoot, store } = setting(t);
+  const { studioRoot, store } = await setting(t);
   const outside = temporaryDirectory(t);
   writeFileSync(join(outside, "x"), "# Skill\n");
   const changes = {
@@ -288,7 +299,7 @@ test("P03: a draft that changes between validation and storing is not published"
     let isDone = false;
     // The first question to the store comes right after validation. A store that ignores a failing source is no way around.
     const careless = { ...store, async has(ref) { if (!isDone) { isDone = true; change(join(draft, "SKILL.md")); } return store.has(ref); } };
-    const error = await publishDraft({ draft, studioRoot, source: SOURCE, store: careless }).then(() => assert.fail(name), (reason) => reason);
+    const error = await publishDraft({ draft, studioRoot, sourceId, store: careless }).then(() => assert.fail(name), (reason) => reason);
     assert.equal(error.code, code, `${name}: ${error.stack}`);
     assert.ok(!existsSync(releases(studioRoot)), name);
   }
@@ -317,7 +328,7 @@ test("O02: when the disk fails, there is no record, or the failure is known not 
     "no directory": [{ mkdir: async () => { throw systemError("EACCES"); } }, "unreachable"],
   };
   for (const [name, [replacements, reason]] of Object.entries(cases)) {
-    const { studioRoot, publish, draft } = setting(t);
+    const { studioRoot, publish, draft } = await setting(t);
     const restore = faults(t, replacements);
     const error = await publish(draft).then(() => assert.fail(name), (failure) => failure);
     restore();
@@ -328,7 +339,7 @@ test("O02: when the disk fails, there is no record, or the failure is known not 
   }
 
   // The record is in place, only its temporary name could not be removed.
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   const restore = faults(t, { rm: async () => { throw systemError("EIO"); } });
   const { status, record } = await publish(draft);
   restore();
@@ -339,7 +350,7 @@ test("O02: when the disk fails, there is no record, or the failure is known not 
 });
 
 test("O02: a record that may not survive a power failure is not reported as published", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   let isLinked = false;
   const restore = faults(t, {
     link: async (real, ...args) => { await real(...args); isLinked = true; },
@@ -358,7 +369,7 @@ test("O02: a record that may not survive a power failure is not reported as publ
 });
 
 test("O02: every step to the record is flushed, its text before it gets its name", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   const events = [];
   const restore = faults(t, {
     link: async (real, ...args) => { await real(...args); events.push("link"); },
@@ -376,8 +387,8 @@ test("O02: every step to the record is flushed, its text before it gets its name
 });
 
 test("R01: processes publishing the same content at once agree on one record", async (t) => {
-  const { studioRoot, draft } = setting(t);
-  const options = { studioRoot, source: SOURCE, drafts: [draft] };
+  const { studioRoot, draft } = await setting(t);
+  const options = { studioRoot, sourceId, drafts: [draft] };
   const results = (await race(t, 4, "publish", () => options, WORKER)).flat();
   assert.deepEqual(results.map((result) => result.status).sort(), ["identical", "identical", "identical", "published"]);
   assert.equal(new Set(results.map((result) => result.record.releaseId)).size, 1);
@@ -385,19 +396,19 @@ test("R01: processes publishing the same content at once agree on one record", a
 });
 
 test("R01: processes publishing different content under one version: one wins, the others conflict", async (t) => {
-  const { studioRoot } = setting(t);
+  const { studioRoot } = await setting(t);
   const drafts = Array.from({ length: 4 }, (_, index) => draftDirectory(t, { files: { "SKILL.md": `# ${index}\n` } }));
-  const results = (await race(t, 4, "publish", (index) => ({ studioRoot, source: SOURCE, drafts: [drafts[index]] }), WORKER)).flat();
+  const results = (await race(t, 4, "publish", (index) => ({ studioRoot, sourceId, drafts: [drafts[index]] }), WORKER)).flat();
   assert.deepEqual(results.map((result) => result.status).sort(), [...Array(3).fill("IDENTITY_CONFLICT"), "published"]);
   assert.deepEqual((await entries(studioRoot)).map((entry) => entry.record), [results.find((result) => result.record).record]);
 });
 
 test("R01: processes publishing many versions at once lose none and cross none", async (t) => {
-  const { studioRoot } = setting(t);
+  const { studioRoot } = await setting(t);
   // Each process has four versions of its own. They disagree on the kind, and only one kind can win.
   const kinds = ["skill", "asset", "skill", "asset"];
   const drafts = kinds.map((kind, process) => [0, 1, 2, 3].map((patch) => versionOf(t, `${process}.0.${patch}`, { kind })));
-  const results = await race(t, 4, "publish", (index) => ({ studioRoot, source: SOURCE, drafts: drafts[index] }), WORKER);
+  const results = await race(t, 4, "publish", (index) => ({ studioRoot, sourceId, drafts: drafts[index] }), WORKER);
   const all = await entries(studioRoot);
   const winner = all[0].kind;
   assert.ok(all.every((entry) => entry.kind === winner));
@@ -407,14 +418,14 @@ test("R01: processes publishing many versions at once lose none and cross none",
 });
 
 const STEPS_BEFORE_RECORD = [
-  "before blob", "inside blob", "after blob", "after tree", "after manifest", "checking manifest", "made .studio", "made res", "temporary file created", "record half written", "before the link",
+  "before blob", "inside blob", "after blob", "after tree", "after manifest", "checking manifest", "made catalog", "made res", "temporary file created", "record half written", "before the link",
 ];
 const STEPS_AFTER_RECORD = ["after the link", "temporary file removed", "before the directory is flushed"];
 
 test("R02: a publish killed at any step leaves no record or a complete one, and a restart finishes it", async (t) => {
   const kill = async (stopAt) => {
-    const { studioRoot, publish, draft } = setting(t);
-    const worker = startWorker(t, "publish", { studioRoot, source: SOURCE, drafts: [draft], stopAt }, WORKER);
+    const { studioRoot, publish, draft } = await setting(t);
+    const worker = startWorker(t, "publish", { studioRoot, sourceId, drafts: [draft], stopAt }, WORKER);
     await worker.next();
     worker.go();
     assert.equal(await worker.next(), stopAt);
@@ -435,7 +446,7 @@ test("R02: a publish killed at any step leaves no record or a complete one, and 
 });
 
 test("R02: a temporary file whose number is still free may be in use, and stays", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   await publish(draft);
   const name = (sequence) => `.0000000${sequence}.json.tmp-01234567-89ab-4cde-8f01-23456789abcd`;
   // Complete and valid-looking, and still not a release.
@@ -448,7 +459,7 @@ test("R02: a temporary file whose number is still free may be in use, and stays"
 });
 
 test("R02: damage in another resource does not stop a release, and is not passed over in silence", async (t) => {
-  const { studioRoot, publish, draft } = setting(t);
+  const { studioRoot, publish, draft } = await setting(t);
   await publish(draft);
   writeFileSync(recordFile(studioRoot), "{}");
   const result = await publish(draftDirectory(t, { manifest: { identity: { ...newKey(), slug: "other" } } }));

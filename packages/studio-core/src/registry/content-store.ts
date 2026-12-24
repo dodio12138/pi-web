@@ -19,6 +19,9 @@ export type ContentRef = { sizeBytes: number } & (
   | { kind: "manifest"; digest: RevisionDigest }
 );
 
+/** Content of which only the digest is known, as a release record names its manifest. More than `maxBytes` is BUDGET_EXCEEDED. */
+export type ContentLookup = Pick<ContentRef, "kind" | "digest"> & { maxBytes: number };
+
 export interface ContentStore {
   /**
    * Whether `put` can be left out: false when the content is missing or plainly
@@ -39,7 +42,7 @@ export interface ContentStore {
    * damage INTEGRITY_FAILED. **Chunks are verified only once the iteration has
    * ended without an error**: act on nothing before that. It checks no permission.
    */
-  read(ref: ContentRef): AsyncIterable<Uint8Array>;
+  read(ref: ContentRef | ContentLookup): AsyncIterable<Uint8Array>;
 }
 
 async function* once(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
@@ -121,7 +124,12 @@ export async function storeDraft(store: ContentStore, directory: string, draft: 
       }
     }
   } catch (error) {
-    const isSystemError = typeof (error as NodeJS.ErrnoException | null)?.syscall === "string";
-    throw isSystemError ? fileError(error) : toStudioError(error);
+    throw storeError(error);
   }
+}
+
+/** What a store threw, in public form. */
+export function storeError(error: unknown): StudioError {
+  const isSystemError = typeof (error as NodeJS.ErrnoException | null)?.syscall === "string";
+  return isSystemError ? fileError(error) : toStudioError(error);
 }

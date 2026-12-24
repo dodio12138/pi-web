@@ -18,9 +18,10 @@ ST-101 要先存内容再写记录，但磁盘上的内容库属于 ST-102。需
 interface ContentStore {
   has(ref: ContentRef): Promise<boolean>;
   put(ref: ContentRef, content: AsyncIterable<Uint8Array>): Promise<void>;
-  read(ref: ContentRef): AsyncIterable<Uint8Array>;
+  read(ref: ContentRef | ContentLookup): AsyncIterable<Uint8Array>;
 }
 // ContentRef：kind（blob、tree、manifest）、digest、sizeBytes
+// ContentLookup：kind、digest、maxBytes
 ```
 
 1. 三类内容各有自己的空间，与规范的 `blobs/`、`trees/`、`manifests/` 对应。树和清单存规范化后的字节，它们的 SHA-256 就是 `treeDigest` 和 `revisionDigest`。
@@ -28,8 +29,9 @@ interface ContentStore {
 3. 发布者不只相信内容库：
    - 读草稿时再算一次摘要，与校验时不同就返回 `PLAN_STALE`；
    - 写记录之前，把树、清单和全部文件读回来重新计算。`has` 只用来决定要不要存；读回时发现损坏，就再存一次、再核对一次。
-4. 错误：没有内容是 `SOURCE_UNAVAILABLE`（`missingBlob`），内容损坏是 `INTEGRITY_FAILED`，空间不足是 `SOURCE_UNAVAILABLE`（`storageFull`）。
-5. 合约测试是可重用的函数 `test/support/content-store-contract.mjs`，ST-102 用真正的内容库运行它。内存实现只在 `test/support/`，不导出。
+4. 发布记录只有清单的摘要，没有大小，所以 `read` 也接受 `ContentLookup`（ST-103 增加）：只按摘要核对，超过 `maxBytes` 返回 `BUDGET_EXCEEDED`（`content.bytes`）。
+5. 错误：没有内容是 `SOURCE_UNAVAILABLE`（`missingBlob`），内容损坏是 `INTEGRITY_FAILED`，空间不足是 `SOURCE_UNAVAILABLE`（`storageFull`）。
+6. 合约测试是可重用的函数 `test/support/content-store-contract.mjs`，ST-102 用真正的内容库运行它。内存实现只在 `test/support/`，不导出。
 
 ## 候选
 
