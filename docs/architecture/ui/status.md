@@ -117,6 +117,14 @@ NOT RUN：仓库全量测试，`next build`，`e2e/run.mjs`，CI，真实的模�
 
 三步都已完成。没有验证的：真实的模型、Windows、Safari、Firefox、真实手机、屏幕朗读，也还没有别人用过。求解程序仍要自己编译。
 
+经用户同意推送 `37b14770` 后，[Linux CI 51805622942](https://github.com/dodio12138/pi-web/actions/runs/51805622942) 的三个任务一次通过，取代上面各步中 Linux 与 CI 的 NOT RUN：
+
+| 任务 | 结果 |
+|---|---|
+| `checks` | 5360 项：通过 5292、0 失败、68 跳过，其中 63 项因为这里没有求解程序 |
+| `solver` | 需要求解程序的测试文件全部运行：核心 93 项、`app/api/studio` 12 项，0 失败、0 跳过 |
+| `e2e` | `next build`、原有的端到端测试、编译求解程序、`e2e/studio.mjs`（Chromium，正式构建）都通过 |
+
 ## 规范中的矛盾
 
 编号接续 [M2 的列表](../m2/status.md#规范中的矛盾)。
