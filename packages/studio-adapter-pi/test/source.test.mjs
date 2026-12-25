@@ -114,3 +114,21 @@ test("ST-303: an entry says who wrote it and what it answers, and only its text 
   assert.deepEqual([contents[2].result, contents[3].firstKeptEntryId], [{ callId: "c", name: "read", isError: true }, "a"]);
   for (const [index, item] of entries.entries()) assert.deepEqual(contents[index].parts.flatMap(({ kind, blockIndex, text: said }) => (kind === "text" ? [{ blockIndex, text: said }] : [])), textBlocksOf(item), "the same text that can be quoted");
 });
+
+test("ST-304: what cannot be quoted is given by its size, with what the host does with it, and never by its text", () => {
+  const { entries } = importSession(bytes([
+    header(), entry("message", "s", null, { message: { role: "system", content: "MARKED", sections: { a: "MARKED" }, toolsAdded: [{ name: "MARKED" }] } }),
+    reply("a", "s", "", { usage: { input: 3, output: 4, cacheRead: 5, cacheWrite: 0 }, content: [{ type: "thinking", thinking: "想MARKED" }, { type: "thinking", thinking: "", thinkingSignature: "MARKED12" }, { type: "toolCall", id: "c", name: "read", arguments: { path: "MARKED" } }, { type: "image", data: "MARKED" }] }),
+    reply("b", "a", "半", { stopReason: "error" }), entry("message", "x", "b", { message: { role: "bashExecution", command: "MARKED", output: "字", excludeFromContext: true } }), entry("branch_summary", "e", "x", { summary: "", fromId: "a" }),
+    entry("compaction", "k", "e", { summary: "MARKED字", firstKeptEntryId: "a", tokensBefore: 1, systemMessage: { role: "system", content: "MARKED" } }),
+    entry("context_edit", "g", "k", { targetId: "a", replacement: null }), entry("context_edit", "h", "g", { targetId: "a", replacement: { content: [{ type: "text", text: "MARKED字" }, { type: "image", data: "MARKED" }] } }), entry("context_edit", "i", "h", { targetId: "a", replacement: { content: "字字" } }),
+  ]));
+  const [s, a, b, x, e, k, g, h, i] = entries.map(contentOf);
+  assert.doesNotMatch(JSON.stringify([a, b, x, e, k, g, h, i]), /MARKED/);
+  const size = (letters, signs, wide) => ({ letters, signs, wide });
+  assert.deepEqual(a.parts.map((part) => part.size), [size(6, 0, 1), size(6, 2, 0), size(14, 7, 0), undefined]);
+  assert.deepEqual([s.fixed, k.fixed, a.fixed], [size(6 + 7 + 10, 7 + 9, 0), size(6, 0, 0), undefined]);
+  assert.deepEqual([a.usage, b.usage, a.isKeptBack, b.isKeptBack, x.isKeptBack, e.isKeptBack, k.isKeptBack], [12, undefined, undefined, true, true, true, undefined]);
+  assert.deepEqual([x.parts[0].size.wide, k.parts[0].size.wide], [1, 1]);
+  assert.deepEqual([g.edit, h.edit, i.edit], [{ targetId: "a", size: null }, { targetId: "a", size: { ...size(6, 0, 1), images: 1 } }, { targetId: "a", size: { ...size(0, 0, 2), images: 0 } }]);
+});

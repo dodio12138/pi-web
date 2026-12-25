@@ -18,6 +18,7 @@ export * from "#protocol/scope.ts";
 export type * from "#protocol/session.ts";
 export * from "#protocol/spans.ts";
 export * from "#protocol/studio.ts";
+export * from "#protocol/text-size.ts";
 export * from "#protocol/version.ts";
 export { isUtcTimestamp } from "#protocol/schema/common.ts";
 export type {

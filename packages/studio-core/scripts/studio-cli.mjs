@@ -15,12 +15,12 @@ import {
 } from "../src/registry/index.ts";
 import { adoptProject, applyPlan, bindResource, exportProject, importProject, previewApply, previewExport, previewImport, recoverProject, unbindResource } from "../src/project/index.ts";
 import {
-  MAX_HITS, NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, assignSession, backupContext, beginNewLog, deleteNote, deleteSession, listSessions, readEntryText, readGraph, readNotes, readRecorded, recordSession, removeSession, restoreContext,
+  MAX_HITS, NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, assignSession, backupContext, beginNewLog, deleteNote, deleteSession, listSessions, planContext, readEntryText, readGraph, readNotes, readRecorded, recordSession, removeSession, restoreContext,
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
-import { piSessions } from "../../studio-adapter-pi/src/index.ts";
+import { piHostProfile, piSessions } from "../../studio-adapter-pi/src/index.ts";
 import { solverPath } from "./solver-path.mjs";
 
 const USAGE = `Usage:
@@ -87,6 +87,10 @@ const USAGE = `Usage:
       the text of a recorded entry, from the session file; <entry>: the ID that show prints
   studio session graph <session> --branch <id> --studio <root> [--project <id>]
       what this branch sees, as nodes: messages, headings, list items, paragraphs and tool calls, and what belongs to what; nothing is guessed and nothing stored
+  studio session plan <session> --branch <id> --budget <tokens> --studio <root> [--fixed <tokens>] [--reserve <tokens>] [--margin <tokens>] [--at <entry>] [--lock <node or note>]... [--exclude <node or note>]... [--project <id>]
+      what Studio would put into the next request, what it would leave out and why, and how that differs from what Pi sends; nothing is sent or changed
+      --budget: all that the model takes; --fixed: instructions and tools; --reserve: kept for the answer; without these two, what the file says or a quarter of the budget each
+      --at: as if the branch ended after this entry; --lock: has to be in; --exclude: must not be in, nor a summary made from it
   studio session note <session> --node <node> --studio <root> [what it says] [--project <id>] [--apply]
   studio session note <session> --entry <entry> --quote <text> --studio <root> [what it says] [--project <id>] [--apply]
       shows a note of yours on a node that graph prints, or on words that occur once in the entry, and writes it with --apply
@@ -589,6 +593,42 @@ function graphLines({ nodes, edges }) {
   return nodes.map((node) => nodeLine(depths.get(node.nodeId) ?? 0, node));
 }
 
+const IN_REASONS = {
+  fixed: "instructions and tools", newestMessage: "your newest message", locked: "locked", goesWith: "something else needs it", priority: "your priority", note: "your note", recent: "recent", sharedWords: "shares words with your newest message",
+};
+const OUT_REASONS = {
+  excluded: "you excluded it", withExcluded: "made from something you excluded, or inseparable from it", unfinishedCall: "a tool call without its result", noCall: "a result without its call", brokenOff: "the answer broke off", notKnown: "an unknown kind of entry",
+  keptBack: "kept from the model", edited: "Pi sends something else instead", outdated: "a note calls it invalid or superseded", newerSummary: "a later summary holds it", repeated: "all it was made from is in", noRoom: "no room",
+};
+const HOST_NOTES = { sent: "", edited: "; Pi sends it changed", replaced: "; Pi sends only a summary of it", leftOut: "; Pi does not send it" };
+const tokensText = ({ estimate, upTo }) => `about ${estimate}, up to ${upTo}`;
+const planLine = ({ nodeId, entryId, title, reason, tokens, host, fidelity, outdatedBy, note }, reasons) => [
+  `  ${note ? `your note, ${[note.kind, note.state].filter(Boolean).join(", ")}: ` : fidelity === "excerpt" ? "excerpt: " : ""}${title === null ? entryId : oneLine(title)}`,
+  `    ${reasons[reason]}; ${tokensText(tokens)}${note ? "" : HOST_NOTES[host]}`, ...(outdatedBy ? [`    HOLDS WHAT A NOTE CALLS INVALID OR SUPERSEDED: ${outdatedBy.join(", ")}`] : []),
+  ...(note?.conflictsWith.length ? [`    CONFLICT: contradicts ${note.conflictsWith.join(", ")}, and it is not decided which holds`] : []), `    ${nodeId ?? note.noteId}`,
+];
+const SHARES = { given: "", session: " by the file", assumed: ", which nobody told: a quarter is kept free" };
+function planResult(plan) {
+  const { status, budget, included, omitted, conflicts, host } = plan;
+  const talk = included.filter(({ reason, note }) => reason !== "fixed" && !note);
+  const back = talk.filter((item) => item.host !== "sent");
+  const lost = omitted.filter((item) => !item.note && (item.host === "sent" || item.host === "edited"));
+  return {
+    code: status === "planned" ? 0 : 1, json: { plan },
+    lines: [
+      "A plan only: nothing is sent or changed. All tokens are estimates, and the plan keeps to the upper end.",
+      `Budget ${budget.window}: instructions and tools ${budget.fixed.tokens}${SHARES[budget.fixed.from]}; answer ${budget.reserve.tokens}${SHARES[budget.reserve.from]}; left for the conversation ${budget.available}, of it your newest message ${budget.newestMessage}.`,
+      ...(status === "conflict" ? ["No plan. This has to be in, and cannot:", ...conflicts.flatMap(({ id, reason, excluded }) => [`  ${id}`, `    ${OUT_REASONS[reason]}${excluded ? `: ${excluded}` : ""}`])] : [
+        status === "tooSmall" ? `No plan. What has to be in needs ${budget.used}, which is ${budget.shortBy} too much:` : `Would go in, ${budget.used} at most:`, ...included.flatMap((item) => planLine(item, IN_REASONS)),
+        "Would stay out:", ...omitted.flatMap((item) => planLine(item, OUT_REASONS)),
+        `Beside Pi, which would send ${tokensText(host.tokens)} of this conversation: the plan leaves out ${count(lost.length, "piece")} that Pi sends, and brings in ${back.length} that Pi does not send, or not like this.`,
+      ]),
+      ...(host.counted ? [`Counted by the provider, all included, up to ${host.counted.entryId}: ${host.counted.tokens}.`] : []),
+      `Studio cannot make Pi follow this. What you exclude, Pi may still send. ${piHostProfile("").disabled.contextApply} What the provider adds is not known.`,
+    ],
+  };
+}
+
 const LINK_OPTIONS = { supersedes: "supersedes", derivedFrom: "derived-from", contradicts: "contradicts" };
 const LINK_TEXT = { supersedes: "Takes the place of", derivedFrom: "Comes from", contradicts: "Contradicts" };
 /** What the options say about a note. */
@@ -912,6 +952,17 @@ const COMMANDS = {
       return { code: 0, json: { graph }, lines: graphLines(graph) };
     },
   },
+  "session plan": {
+    operands: 1, needs: ["studio", "branch", "budget"], may: ["project", "fixed", "reserve", "margin", "at", "lock", "exclude"],
+    check: ([session], { budget, fixed = "0", reserve = "0", margin = "0" }) => isId("session", session) && [budget, fixed, reserve, margin].every((tokens) => /^\d{1,12}$/.test(tokens)),
+    async run([sessionId], { studio, project = null, branch, budget, fixed, reserve, margin, at, lock = [], exclude = [] }) {
+      const tokens = (given) => (given === undefined ? undefined : Number(given));
+      return planResult(await planContext({
+        studioRoot: studio, host: piSessions, projectId: project, sessionId, branchId: branch, cutoffEntryId: at,
+        directives: [...lock.map((id) => ({ id, mode: "lock" })), ...exclude.map((id) => ({ id, mode: "exclude" }))], budget: { window: Number(budget), fixed: tokens(fixed), reserve: tokens(reserve), margin: tokens(margin) },
+      }));
+    },
+  },
   "session note": {
     operands: 1, needs: ["studio"], may: ["project", "node", "entry", "quote", "text", "kind", "state", "follow-up", "no-follow-up", ...Object.values(LINK_OPTIONS), "apply"],
     check([id], { node, entry, quote, kind = "none", state = "proposed", "follow-up": later, "no-follow-up": done, ...options }) {
@@ -964,8 +1015,8 @@ const COMMANDS = {
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target", "include", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["feature", "target", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {

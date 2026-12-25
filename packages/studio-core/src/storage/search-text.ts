@@ -92,6 +92,24 @@ function patternOf(word: string): { pattern: RegExp; parts: string[] } {
   return { pattern: new RegExp(`${first ? `(?<!${LETTER})` : ""}${literal}${last ? `(?!${LETTER})` : ""}`, "gu"), parts };
 }
 
+/** So many different words of what a person wrote are looked for, the first ones. */
+const MAX_WORDS = 32;
+
+/**
+ * Which words of one text stand in others, by the rules of `textFinder`: words
+ * in letters, and pairs of Chinese characters, since nothing says where a word
+ * ends there. Gives the numbers of the words it finds. Null when there is none.
+ */
+export function sharedWords(input: string): ((text: string) => number[]) | null {
+  const words = [...new Set(tokens(input.slice(0, 4 * MAX_QUERY_LENGTH)))].filter((word) => !CJK.test(word) || [...word].length > 1).slice(0, MAX_WORDS)
+    .map((word) => ({ word, pattern: new RegExp(patternOf(word).pattern.source, "u") }));
+  if (words.length === 0) return null;
+  return (text) => {
+    const whole = plain(text);
+    return words.flatMap(({ word, pattern }, index) => (whole.includes(word) && pattern.test(whole) ? [index] : []));
+  };
+}
+
 /** Characters that may become one, or several, without case and width. */
 const CLUSTER = /\P{M}[\p{M}\uff9e\uff9f\u1160-\u11ff]*|\p{M}+/gu;
 

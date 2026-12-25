@@ -4,10 +4,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { SessionManager, buildContextEntries, migrateSessionEntries, parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { SessionManager, buildContextEntries, convertToLlm, estimateTokens, getLastAssistantUsage, migrateSessionEntries, parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { sizeOf } from "../../studio-core/src/index.ts";
 import { assertCode } from "../../studio-core/test/helpers.mjs";
 import { SEED, seededRandom } from "../../studio-core/test/support/random.mjs";
 import { graphOf } from "../../studio-core/src/context/graph.ts";
+import { NOTHING, addSizes, tokensOf } from "../../studio-core/src/context/tokens.ts";
+import { checkedPlan } from "../../studio-core/test/support/plans-of-sessions.mjs";
 import { contentOf, importSession } from "../src/index.ts";
 import { shadowContext } from "../src/host.ts";
 import { BRANCHY, T, bytes, entry, header, ids, reply, temporaryDirectory, text, user } from "./support/sessions.mjs";
@@ -191,4 +194,51 @@ test("ST-303: a summary comes from what Pi itself no longer shows", (t) => {
     }
   }
   assert.ok(checked > 3, `${checked}`);
+});
+
+/** The text and pictures of what Pi hands to the provider's part, which is no longer its own. */
+const sizeOfMessages = (messages) => messages.flatMap(({ content }) => (typeof content === "string" ? [{ type: "text", text: content }] : content ?? [])).reduce((size, block) => addSizes(size, block.type === "image" ? { ...NOTHING, images: 1 }
+  : sizeOf(block.type === "text" ? block.text : block.type === "thinking" ? block.thinking : `${block.name}${JSON.stringify(block.arguments)}`)), NOTHING);
+
+test("ST-304: beside a plan stands what Pi itself would send, entry by entry", (t) => {
+  t.diagnostic(`seed ${SEED}`);
+  const random = seededRandom();
+  const directory = temporaryDirectory(t);
+  const seen = {};
+  for (let round = 0; round < 12; round += 1) {
+    const { manager, written } = writeRandomSession(directory, random, 60);
+    // Two that the generator does not write: an answer that broke off, and a command that the person kept back.
+    manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "半" }], api: "x", provider: "stub", model: "m", usage: reply("a", null).message.usage, stopReason: "aborted", timestamp: 1 });
+    manager.appendMessage({ role: "bashExecution", command: "ls", output: "x", exitCode: 0, cancelled: false, truncated: false, timestamp: 1, excludeFromContext: true });
+    const { entries } = importSession(bytes([manager.getHeader(), ...manager.getEntries()]));
+    const known = new Map(entries.map((item) => [item.id, item]));
+    for (const leaf of [manager.getLeafId(), ...Array.from({ length: 12 }, () => random.pick(written))]) {
+      manager.branch(leaf);
+      const branch = manager.getBranch();
+      const { host, included, omitted } = checkedPlan({ history: branch.map(({ id }) => ({ entryId: id, branchId: "branch_33333333-3333-4333-8333-333333333333", content: contentOf(known.get(id)) })), budget: { window: 1e9 } });
+      const sent = manager.buildSessionProjection().entries.flatMap(({ sourceEntry, messages }) => {
+        // The provider's part of the SDK drops an answer that broke off.
+        const left = convertToLlm(messages).filter(({ stopReason }) => !["aborted", "error"].includes(stopReason));
+        return left.length > 0 ? [{ id: sourceEntry.id, left }] : [];
+      });
+      const ours = new Map([...included, ...omitted].map((item) => [item.entryId, item.host]));
+      for (const kind of ours.values()) seen[kind] = (seen[kind] ?? 0) + 1;
+      assert.deepEqual([...ours].filter(([, kind]) => kind === "sent" || kind === "edited").map(([id]) => id).sort(), sent.map(({ id }) => id).sort());
+      const edited = new Set(branch.filter(({ type }) => type === "context_edit").map(({ targetId }) => targetId));
+      assert.deepEqual([...ours].filter(([, kind]) => kind === "edited").map(([id]) => id).sort(), sent.map(({ id }) => id).filter((id) => edited.has(id)).sort());
+      const theirs = sent.map(({ left }) => tokensOf(sizeOfMessages(left)));
+      const sum = (key) => theirs.reduce((all, one) => all + one[key], 0);
+      // More by what the SDK's text does not show, IDs of calls and the frame of a summary, but never less.
+      assert.ok(host.tokens.upTo >= sum("upTo") && host.tokens.estimate >= sum("estimate") && host.tokens.estimate <= sum("estimate") + 60 * sent.length, JSON.stringify([host.tokens, sum("estimate")]));
+      const last = branch.findLastIndex(({ type }) => type === "compaction" || type === "context_edit");
+      assert.equal(host.counted?.tokens, getLastAssistantUsage(branch.slice(last + 1))?.totalTokens);
+    }
+  }
+  assert.ok(["sent", "edited", "replaced", "leftOut"].every((kind) => seen[kind] > 0), JSON.stringify(seen));
+});
+
+test("why not the SDK's estimate: it takes four Chinese characters for one token", () => {
+  const estimates = (said) => [estimateTokens({ role: "user", content: said }), tokensOf(addSizes(NOTHING, sizeOf(said))).estimate];
+  assert.deepEqual(estimates("The renderer keeps a list of tiles. ".repeat(100)), [900, 900]);
+  assert.deepEqual(estimates("渲染器保存一份图块列表。".repeat(100)), [300, 1200]);
 });

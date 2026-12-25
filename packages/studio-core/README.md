@@ -32,6 +32,7 @@ lockDigest(lock);                                     // sha256:…
 | `scope.ts`、`access.ts`、`events.ts` | 作用域与授权、事件 |
 | `host.ts` | 宿主能力的结构与最保守的默认值 |
 | `session.ts` | 宿主的 adapter 要给出的会话接口，只有类型 |
+| `text-size.ts` | 一段文字有多少，按字符的种类 |
 | `schema/` | 公共字段与生成的 JSON Schema |
 
 ## 存储（`src/storage/`）
@@ -247,7 +248,7 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 
 ```ts
 import {
-  addNote, assignSession, backupContext, deleteNote, deleteSession, listSessions, readEntryText, readGraph, readNotes, readRecorded, readSpanText, recordSession, removeSession, restoreContext, reviseNote, searchSessions, upgradeContext,
+  addNote, assignSession, backupContext, deleteNote, deleteSession, listSessions, planContext, readEntryText, readGraph, readNotes, readRecorded, readSpanText, recordSession, removeSession, restoreContext, reviseNote, searchSessions, upgradeContext,
 } from "studio-core/context";
 import { piSessions } from "studio-adapter-pi";
 
@@ -261,6 +262,7 @@ await readGraph({ ...options, projectId, sessionId, branchId });  // 这个分�
 const { noteId } = await addNote({ ...options, projectId, sessionId, by: "human", on: { nodeId }, change: { text, state: "confirmed" }, apply: true }); // on 也可以是 { span }
 await reviseNote({ studioRoot, projectId, noteId, by: "human", change: { followUp: true }, apply: true }); // 新的一版，旧的还在
 await readNotes({ ...options, projectId, sessionId, branchId });  // 每条标注和它的原文；source："current" | "changed" | "unavailable"
+await planContext({ ...options, projectId, sessionId, branchId, directives: [{ id: nodeId, mode: "lock" }], budget: { window } }); // 会放进什么、省略什么、为什么；只是计划，不保存
 await deleteNote({ studioRoot, noteId, by: "human", apply: true }); // 永久删除，与 deleteSession 一样
 await searchSessions({ ...options, projectId, query, limit, cursor, signal }); // 会话的正文和标注；还有 sessionId、branchId
 await removeSession({ studioRoot, sessionId, apply: true });      // 项目从此读不到，记录还在
@@ -288,6 +290,8 @@ await upgradeContext({ studioRoot, to, apply: true });            // 旧版本�
 | `graph.ts` | 一条分支的节点和关系 |
 | `notes.ts` | 用户的标注：写、改、删、取代与冲突 |
 | `search.ts` | 在看得到的会话和标注里检索 |
+| `plan.ts`、`plan-verify.ts` | 影子编译：给定预算会放进和省略的内容；独立的检查（[ADR-0042](../../docs/architecture/m3/adr/0042-shadow-compiler.md)） |
+| `tokens.ts` | 估算 Token |
 
 ## 命令行
 
@@ -380,6 +384,7 @@ npm run --silent studio -- session delete <会话 ID> --studio <根目录> [--ap
 npm run --silent studio -- session graph <会话> --branch <分支> --studio <根目录>             # 节点和它们的 ID
 npm run --silent studio -- session note <会话> --node <节点> --text <文字> --follow-up --studio <根目录> --apply
 npm run --silent studio -- session notes <会话> --studio <根目录>
+npm run --silent studio -- session plan <会话> --branch <分支> --budget <Token 数> --studio <根目录> [--lock <节点>] [--exclude <节点>]   # 只看，不发送
 npm run --silent studio -- session search <文字> --project <项目 ID> --studio <根目录>
 npm run --silent studio -- session backup --to <新文件> --studio <根目录>
 npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库

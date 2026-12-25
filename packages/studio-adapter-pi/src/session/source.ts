@@ -3,7 +3,7 @@
 // text JSON-escaped, so `locateQuote` also gives the raw bytes it came from.
 
 import {
-  StudioError, createSourceSpan, invalid, readSourceSpan, textBlockBytes, utf16RangeToBytes, type EntryContent, type EntryPart, type SourceSpan, type StudioId,
+  StudioError, createSourceSpan, invalid, readSourceSpan, textBlockBytes, utf16RangeToBytes, type ContentSize, type EntryContent, type EntryPart, type SourceSpan, type StudioId, type TextSize, sizeOf,
 } from "#core";
 import { scanJson } from "#adapter/session/json-scan.ts";
 import { lineText } from "#adapter/session/lines.ts";
@@ -38,6 +38,38 @@ export function textBlocksOf(entry: SessionEntry): TextBlock[] {
     block?.type === "text" && typeof block.text === "string" ? [{ blockIndex, text: block.text }] : []);
 }
 
+const isText = (item: unknown): item is string => typeof item === "string";
+const textOr = (item: unknown) => (isText(item) ? item : "");
+/** How much a value is as JSON, which is about how a model gets it. */
+const sizeOfJson = (value: unknown): TextSize => sizeOf(JSON.stringify(value) ?? "");
+const joined = (...sizes: TextSize[]): TextSize => sizes.reduce((all, one) => ({ letters: all.letters + one.letters, signs: all.signs + one.signs, wide: all.wide + one.wide }), { letters: 0, signs: 0, wide: 0 });
+/** Pi puts a sentence and two tags around a summary, and a line or two around the output of a command. No more than this many letters. */
+const WRAPPING = " ".repeat(200);
+
+/** One block of a message that is no text, by how much it is. */
+function sizeOfBlock(block: Fields | null): TextSize {
+  if (block?.type === "toolCall") return joined(sizeOf(textOr(block.name)), sizeOfJson(block.arguments));
+  // Thinking that is hidden has nothing but its signature.
+  if (block?.type === "thinking") return sizeOf(textOr(block.thinking) || textOr(block.thinkingSignature));
+  return sizeOfJson(block);
+}
+/** What stands instead of the content of an entry. */
+function sizeOfReplacement(content: unknown): ContentSize {
+  const blocks = (Array.isArray(content) ? content : [{ type: "text", text: content }]) as (Fields | null)[];
+  const others = blocks.filter((block) => block?.type !== "image");
+  return { ...joined(...others.map((block) => (block?.type === "text" ? sizeOf(textOr(block.text)) : sizeOfBlock(block)))), images: blocks.length - others.length };
+}
+/** Pi's instructions and tools, as a message of the system or a summary repeats them. */
+function sizeOfSystem({ content, sections, toolsAdded }: Fields): TextSize {
+  return joined(isText(content) ? sizeOf(content) : sizeOfJson(content), sizeOfJson(sections), sizeOfJson(toolsAdded));
+}
+/** As the SDK counts it: an answer that broke off proves nothing, and neither does a count of 0. */
+function usageOf({ usage }: Fields): number {
+  const { totalTokens, input, output, cacheRead, cacheWrite } = (typeof usage === "object" && usage !== null ? usage : {}) as Fields;
+  const count = Number(totalTokens || [input, output, cacheRead, cacheWrite].reduce<number>((all, one) => all + (Number(one) || 0), 0));
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
 const AUTHORS: Record<string, EntryContent["author"]> = { user: "human", assistant: "agent", toolResult: "tool" };
 
 /** What an entry says, by the kinds of its parts. */
@@ -47,26 +79,37 @@ export function contentOf(entry: SessionEntry): EntryContent {
   if (entry.type === "compaction" || entry.type === "branch_summary") {
     // An extension may write one, and need not ask a model. A span cannot name its text (M0-ADR-0008).
     return {
-      role: "summary", author: value.fromHook === true ? null : "agent", parts: [{ kind: "other", blockIndex: 0 }],
-      ...(entry.type === "compaction" ? { firstKeptEntryId: value.firstKeptEntryId as string } : {}),
+      role: "summary", author: value.fromHook === true ? null : "agent", parts: [{ kind: "other", blockIndex: 0, size: sizeOf(WRAPPING + textOr(value.summary)) }],
+      ...(entry.type === "compaction" ? { firstKeptEntryId: value.firstKeptEntryId as string } : value.summary === "" ? { isKeptBack: true } : {}),
+      ...(typeof value.systemMessage === "object" && value.systemMessage !== null ? { fixed: sizeOfSystem(value.systemMessage as Fields) } : {}),
     };
+  }
+  if (entry.type === "context_edit") {
+    const { targetId, replacement } = value as { targetId: string; replacement: Fields | null };
+    return { role: null, author: null, parts: [], edit: { targetId, size: replacement && sizeOfReplacement(replacement.content) } };
   }
   if (!Object.hasOwn(CONTENT_PATHS, entry.type)) return { role: null, author: null, parts: [] };
   const message = (entry.type === "message" ? value.message : value) as Fields;
   const { role, content, toolCallId, toolName, isError } = message;
-  const isText = (item: unknown): item is string => typeof item === "string";
   const author = entry.type === "message" && Object.hasOwn(AUTHORS, role as string) ? AUTHORS[role as string] : null;
   const partOf = (block: Fields | null, blockIndex: number): EntryPart => {
     const kind = block?.type;
     if (kind === "text" && isText(block?.text)) return { kind, blockIndex, text: block.text };
-    if (kind === "toolCall" && author === "agent" && isText(block?.id) && isText(block.name)) return { kind, blockIndex, callId: block.id, name: block.name };
-    return { kind: kind === "thinking" || kind === "image" ? kind : "other", blockIndex };
+    if (kind === "toolCall" && author === "agent" && isText(block?.id) && isText(block.name)) return { kind, blockIndex, callId: block.id, name: block.name, size: sizeOfBlock(block) };
+    if (kind === "image") return { kind, blockIndex };
+    return { kind: kind === "thinking" ? kind : "other", blockIndex, size: sizeOfBlock(block) };
   };
+  const { stopReason } = message;
+  const isBroken = author === "agent" && (stopReason === "aborted" || stopReason === "error");
+  const usage = author === "agent" && !isBroken ? usageOf(message) : 0;
   return {
     role: author === "tool" ? "toolResult" : "message", author,
     // A command that the person ran has its text elsewhere.
-    parts: isText(content) ? [{ kind: "text", blockIndex: 0, text: content }] : Array.isArray(content) ? content.map(partOf) : author === null ? [{ kind: "other", blockIndex: 0 }] : [],
+    parts: isText(content) ? [{ kind: "text", blockIndex: 0, text: content }] : Array.isArray(content) ? content.map(partOf) : author === null ? [{ kind: "other", blockIndex: 0, size: sizeOf(`${WRAPPING}${textOr(message.command)}${textOr(message.output)}`) }] : [],
     ...(author === "tool" && isText(toolCallId) ? { result: { callId: toolCallId, name: isText(toolName) ? toolName : "", isError: isError === true } } : {}),
+    ...(isBroken || (role === "bashExecution" && message.excludeFromContext) ? { isKeptBack: true } : {}),
+    ...(entry.type === "message" && role === "system" ? { fixed: sizeOfSystem(message) } : {}),
+    ...(usage > 0 ? { usage } : {}),
   };
 }
 

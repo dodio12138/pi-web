@@ -113,6 +113,12 @@ test("the context area knows projects and the database, but no library, resolver
   for (const refused of ["#registry/grants.ts", "#registry/index.ts", "#project/files.ts", "#resolver/types.ts", "#storage/connection.ts", "node:sqlite", "../../studio-adapter-pi/src/index.ts", "@earendil-works/pi-coding-agent"]) assert.ok(!allowed(refused).includes("context/a.ts"), refused);
 });
 
+test("the verifier of a plan shares nodes and the counter with the compiler, and nothing that decides", () => {
+  const source = readFileSync(join(SOURCE, "context/plan-verify.ts"), "utf8");
+  assert.deepEqual(references("plan-verify.ts", source).filter((specifier) => specifier.startsWith("#context/")).sort(), ["#context/graph.ts", "#context/plan.ts", "#context/tokens.ts"]);
+  assert.match(source, /^import type \{[^}]+\} from "#context\/plan\.ts";$/m, "of the compiler only its types");
+});
+
 test("package.json maps only #protocol, #storage, #resolver, #registry, #project and #context and declares only approved packages", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts", "#resolver/*.ts": "./src/resolver/*.ts", "#registry/*.ts": "./src/registry/*.ts", "#project/*.ts": "./src/project/*.ts", "#context/*.ts": "./src/context/*.ts" });

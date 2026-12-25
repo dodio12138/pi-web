@@ -5,6 +5,7 @@
 import type { RuntimeEvent } from "#protocol/events.ts";
 import type { StudioId } from "#protocol/ids.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
+import type { ContentSize, TextSize } from "#protocol/text-size.ts";
 
 export interface SessionRevision {
   byteLength: number;
@@ -54,11 +55,13 @@ export interface EntryText {
   blocks: { blockIndex: number; text: string }[];
 }
 
-/** One piece of an entry's content, at its position there. Only text can be quoted; anything else is known by its kind alone. */
+/** One piece of an entry's content, at its position there. Only text can be quoted; anything else is known by its kind and how much it is. */
 export type EntryPart =
   | { kind: "text"; blockIndex: number; text: string }
-  | { kind: "toolCall"; blockIndex: number; callId: string; name: string }
-  | { kind: "thinking" | "image" | "other"; blockIndex: number };
+  /** `size`: the name and the arguments. */
+  | { kind: "toolCall"; blockIndex: number; callId: string; name: string; size: TextSize }
+  | { kind: "thinking" | "other"; blockIndex: number; size: TextSize }
+  | { kind: "image"; blockIndex: number };
 
 /** What an entry is in the conversation, as far as the host's file says so. */
 export interface EntryContent {
@@ -71,6 +74,14 @@ export interface EntryContent {
   result?: { callId: string; name: string; isError: boolean };
   /** Of a summary that took the place of what came before: the first entry that stayed. */
   firstKeptEntryId?: string;
+  /** The host leaves it out of its requests, although it stands in the conversation: an answer that broke off, or what the person kept from the model. */
+  isKeptBack?: true;
+  /** How much of it are the host's own instructions and tools, which are no part of the conversation. */
+  fixed?: TextSize;
+  /** What the provider counted for the request that this entry answers, and for the answer, in tokens. */
+  usage?: number;
+  /** Changes what the host sends of an earlier entry, from here on: how much there is instead, or null for nothing. */
+  edit?: { targetId: string; size: ContentSize | null };
 }
 
 /** A session file as it was at one moment. */

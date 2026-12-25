@@ -76,7 +76,7 @@ export interface GraphEntry {
 
 const TITLE_LENGTH = 80;
 /** The beginning of a text's first line that is not empty. */
-function titleOf(text: string, start = 0, end = text.length): string {
+export function titleOf(text: string, start = 0, end = text.length): string {
   // More than fits, but not all of a long text.
   const [line] = text.slice(start, Math.min(end, start + 4 * TITLE_LENGTH)).trimStart().split(/[\r\n]/, 1);
   if (line.length <= TITLE_LENGTH) return line.trimEnd();
@@ -129,13 +129,22 @@ export interface NodeTree {
   parts: NodeTree[];
 }
 
+/** The entry's own ID may hold a colon. The three fields after it cannot, so no two places give one ID. */
+export const nodeIdOf = (sessionId: StudioId<"session">, entryId: string, shape: NodeShape, blockIndex: number | "-" = "-", range = "-") => `node${GRAPH_RULES}:${sessionId}:${entryId}:${blockIndex}:${range}:${shape}`;
+const NODE_ID = /^node\d+:(ses_[0-9a-f-]{36}):([!-~]{1,128}):(?:\d+|-):(?:\d+-\d+|-):[A-Za-z]+$/;
+/** Where a node ID says that its node stands. Whether there is one is another matter. */
+export function placeOfNodeId(nodeId: string): { sessionId: string; entryId: string } | null {
+  const [, sessionId, entryId] = NODE_ID.exec(nodeId) ?? [];
+  return entryId === undefined ? null : { sessionId, entryId };
+}
+export const findNode = (tree: NodeTree, nodeId: string): NodeTree | undefined => (tree.node.nodeId === nodeId ? tree : tree.parts.map((part) => findNode(part, nodeId)).find((found) => found !== undefined));
+
 /** The nodes of one entry, or null for one that only records a setting. */
 export function entryTree(sessionId: StudioId<"session">, { entryId, branchId, content }: GraphEntry): NodeTree | null {
   const { role, author, parts, result } = content;
   if (role === null) return null;
-  /** The entry's own ID may hold a colon. The three fields after it cannot, so no two places give one ID. */
   const nodeOf = (shape: NodeShape, blockIndex: number | "-", range: string, more: Partial<GraphNode> = {}): GraphNode => ({
-    nodeId: `node${GRAPH_RULES}:${sessionId}:${entryId}:${blockIndex}:${range}:${shape}`,
+    nodeId: nodeIdOf(sessionId, entryId, shape, blockIndex, range),
     branchId, entryId, shape, kind: null, state: null, author, span: null, title: null, group: null, ...more,
   });
   if (role === "summary") return { node: nodeOf("summary", "-", "-", { kind: "summary", state: "proposed" }), place: null, parts: [] };

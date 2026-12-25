@@ -15,3 +15,7 @@ export {
   NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, deleteNote, readNotes, reviseNote,
 } from "#context/notes.ts";
 export { type SearchHit, type SearchOptions, type SearchResult, MAX_HITS, searchSessions } from "#context/search.ts";
+export {
+  type ContextPlan, type Directive, type Fidelity, type IncludedItem, type InReason, type OutReason, type PlanBudget, type PlanConflict, type PlanItem, type PlanOptions, FIDELITIES, planContext,
+} from "#context/plan.ts";
+export type { Tokens } from "#context/tokens.ts";

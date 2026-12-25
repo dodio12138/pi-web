@@ -27,7 +27,7 @@ readReference(laterCut, reference);                // 文件前缀变过就抛�
 | `session/read.ts` | 取得文件字节，唯一接触磁盘的文件 |
 | `session/lines.ts`、`json-scan.ts`、`entries.ts` | 逐行检查：编码、JSON、重复键、深度、条目字段 |
 | `session/snapshot.ts` | 父子关系、分支、`cut` |
-| `session/revision.ts`、`source.ts` | 追加与过期的判断；一个条目由谁写、有哪些部分；引用与它在文件中的原始字节 |
+| `session/revision.ts`、`source.ts` | 追加与过期的判断；一个条目由谁写、有哪些部分、不能引用的有多大；引用与它在文件中的原始字节 |
 | `sessions.ts` | `piSessions`：`studio-core` 记录和读取会话时用的接口 |
 | `events.ts`、`live.ts` | 条目到事件与去重；实时帧只用于显示 |
 | `capabilities.ts` | 各 SDK 版本的能力表，未知版本取最保守的值 |

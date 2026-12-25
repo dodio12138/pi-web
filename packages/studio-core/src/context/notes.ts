@@ -10,7 +10,7 @@ import { Compile } from "typebox/compile";
 import { noteDeletion } from "#context/closings.ts";
 import { changeContext, eraseDeleted, readContext, type ReadHandle } from "#context/database.ts";
 import { HISTORY, openProving, openRecorded, readEntryText } from "#context/events.ts";
-import { entryTree, type NodeTree } from "#context/graph.ts";
+import { entryTree, findNode, placeOfNodeId } from "#context/graph.ts";
 import { assertReader, hidden, readFor, sessionFor, type SessionRequest, type SessionRow } from "#context/sessions.ts";
 import { parseDocument, schemaIssues } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
@@ -93,14 +93,14 @@ export interface StoredNote {
 
 const damaged = (cause?: unknown) => new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: "A note is damaged.", cause });
 
-/** The notes of a record in the order of its entries, and with `branchId` only what this branch sees: no other note, and no word about one. */
-export function notesOf(handle: ReadHandle, sessionId: StudioId<"session">, branchId?: StudioId<"branch">): StoredNote[] {
+/** The notes of a record in the order of its entries, and with `branchId` only what this branch sees, up to its entry `lastSeq` if there is one: no other note, and no word about one. */
+export function notesOf(handle: ReadHandle, sessionId: StudioId<"session">, branchId?: StudioId<"branch">, lastSeq = Infinity): StoredNote[] {
   const rows = handle.all<{ note_id: StudioId<"note">; entry_id: string; node_id: string | null; span: string; branch_id: StudioId<"branch">; seq: number }>(`
     SELECT notes.*, source_events.branch_id, seq FROM notes JOIN source_events ON source_events.session_id = notes.session_id AND host_event_id = entry_id AND seq > 0
     WHERE notes.session_id = ? ORDER BY seq, note_id`, sessionId);
   if (rows.length === 0) return [];
   const visible = branchId === undefined ? null : new Set(handle.all<{ host_event_id: string }>(HISTORY, sessionId, branchId, sessionId).map((event) => event.host_event_id));
-  const shown = rows.filter((row) => visible === null || visible.has(row.entry_id));
+  const shown = rows.filter((row) => row.seq <= lastSeq && (visible === null || visible.has(row.entry_id)));
   const ids = new Set(shown.map((row) => row.note_id));
 
   const links = new Map<string, Record<LinkType, StudioId<"note">[]>>();
@@ -205,20 +205,19 @@ async function quotes(host: SessionHost, row: SessionRow): Promise<(span: Source
   }
 }
 
-const NODE_ID = /^node\d+:(ses_[0-9a-f-]{36}):([!-~]{1,128}):(?:\d+|-):(?:\d+-\d+|-):[A-Za-z]+$/;
 /** The span of a node, found where its ID says it stands. */
 async function spanOfNode({ host, ...request }: NotesOptions, nodeId: string): Promise<SourceSpan> {
-  const [, sessionId, entryId] = NODE_ID.exec(nodeId) ?? [];
-  if (sessionId !== request.sessionId) throw hidden();
+  const place = placeOfNodeId(nodeId);
+  if (place?.sessionId !== request.sessionId) throw hidden();
+  const { sessionId, entryId } = place;
   const { row, event } = await readFor(request, (handle, found) => {
     const recorded = handle.get<{ branch_id: StudioId<"branch"> }>("SELECT branch_id FROM source_events WHERE session_id = ? AND host_event_id = ? AND seq > 0", sessionId, entryId);
     if (!recorded) throw hidden();
     return { row: found, event: recorded };
   });
   const content = (await openProving(host, row)).contentOf(entryId);
-  const find = (tree: NodeTree): NodeTree | undefined => (tree.node.nodeId === nodeId ? tree : tree.parts.map(find).find((found) => found !== undefined));
   const tree = entryTree(request.sessionId, { entryId, branchId: event.branch_id, content });
-  const found = tree && find(tree);
+  const found = tree && findNode(tree, nodeId);
   if (!found) throw hidden();
   if (!found.node.span) throw invalid([{ pointer: "/nodeId", rule: "span.notText" }], "Note");
   return found.node.span;
