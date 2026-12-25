@@ -1,0 +1,90 @@
+import type { PublicError } from "@/packages/studio-core/src/protocol/errors";
+import { hasJsonContentType, isApiRequestAllowed } from "./request-security";
+
+// How a Studio route answers (docs/agents/studio.md): always JSON, and an error
+// as Studio's public one. The import above is a type only: this file must not
+// load Studio's code.
+
+type ErrorCode = PublicError["code"];
+
+const STATUS: Record<ErrorCode, number> = {
+  // What was asked for, or what stands in the project, does not hold together.
+  INVALID_SCHEMA: 422,
+  UNSUPPORTED_VERSION: 422,
+  UNSUPPORTED_CAPABILITY: 422,
+  UNSATISFIABLE: 422,
+  PLAN_INVALID: 422,
+  SOURCE_INCOMPLETE: 422,
+  BUDGET_EXCEEDED: 422,
+  PERMISSION_DENIED: 403,
+  NOT_FOUND_OR_DENIED: 404,
+  // Something else is there, or happened since: look again.
+  PLAN_STALE: 409,
+  DIRTY_CONFLICT: 409,
+  IDENTITY_CONFLICT: 409,
+  RECOVERY_REQUIRED: 409,
+  RECONCILIATION_REQUIRED: 409,
+  RESYNC_REQUIRED: 409,
+  SOURCE_UNAVAILABLE: 503,
+  CANCELLED: 503,
+  INTEGRITY_FAILED: 500,
+  UNKNOWN: 500,
+};
+
+/** SOURCE_UNAVAILABLE has one reason of its own: somebody holds the project's lock. */
+export function studioErrorStatus(error: PublicError): number {
+  return error.code === "SOURCE_UNAVAILABLE" && error.details.reason === "busy" ? 409 : STATUS[error.code];
+}
+
+/** An error of Pi Web's own part, in the same form as Studio's. The message must hold no path. */
+export class StudioRequestError extends Error {
+  constructor(readonly status: number, readonly code: ErrorCode, message: string, readonly details: Record<string, unknown> = {}, options?: ErrorOptions) {
+    super(message, options);
+  }
+  toPublic(): PublicError {
+    return { code: this.code, message: this.message, details: this.details } as PublicError;
+  }
+}
+
+export interface StudioAnswer {
+  status?: number;
+  body: object;
+}
+
+const json = ({ status = 200, body }: StudioAnswer) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+const isStudioError = (error: unknown): error is Error & { toPublic(): PublicError } => error instanceof Error && typeof (error as { toPublic?: unknown }).toPublic === "function";
+
+function failure(error: unknown): StudioAnswer {
+  if (!isStudioError(error)) {
+    // Its text may hold a path of this machine, so it goes to the server's own log only.
+    console.error("[studio]", error);
+    return { status: 500, body: { error: { code: "UNKNOWN", message: "Something went wrong in Studio. The server's log says more.", details: {} } } };
+  }
+  const known = error.toPublic();
+  // Pi Web's own says all there is to say.
+  if (error instanceof StudioRequestError) return { status: error.status, body: { error: known } };
+  const status = studioErrorStatus(known);
+  if (status === 500) console.error("[studio]", error);
+  return { status, body: { error: known } };
+}
+
+/**
+ * One request: the checks of every route that changes files, then `work`, and
+ * its result or error as JSON. `before` comes ahead of the body: it says whether
+ * Studio is on, and what `work` gets first.
+ */
+export async function answerStudio<T>(request: Request, before: () => T, work: (settings: T, body: unknown) => Promise<StudioAnswer>): Promise<Response> {
+  try {
+    if (!isApiRequestAllowed(request)) throw new StudioRequestError(403, "PERMISSION_DENIED", "Untrusted API request", { reason: "policy" });
+    const settings = before();
+    if (request.method === "GET" || request.method === "HEAD") return json(await work(settings, undefined));
+    if (!hasJsonContentType(request)) throw new StudioRequestError(415, "INVALID_SCHEMA", "Content-Type must be application/json", { issues: [{ pointer: "", rule: "request.contentType" }] });
+    const body: unknown = await request.json().catch((cause: unknown) => {
+      throw new StudioRequestError(400, "INVALID_SCHEMA", "The request is not JSON.", { issues: [{ pointer: "", rule: "request.notJson" }] }, { cause });
+    });
+    return json(await work(settings, body));
+  } catch (error) {
+    return json(failure(error));
+  }
+}

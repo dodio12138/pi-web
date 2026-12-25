@@ -7,6 +7,7 @@ export type { ConflictChoice, ConflictChoices } from "#project/choices.ts";
 export { type ExportDecision, type ExportOptions, type ExportPlan, type ExportPreview, type PreviewExportOptions, exportProject, previewExport } from "#project/export.ts";
 export { type ProjectFiles, type ProjectPlace, readProjectFiles } from "#project/files.ts";
 export { type ImportDecision, type ImportOptions, type ImportPreview, type ImportResult, importProject, previewImport } from "#project/import.ts";
+export { type BindingOverview, type LocateOptions, type LocatedProject, type ProjectOverview, locateProject, readProjectOverview } from "#project/overview.ts";
 export type { ConflictDecision, FileConflict, FileOperation, PlanNote, ProjectPlan } from "#project/plan.ts";
 export { type PreviewMode, type PreviewResolutionOptions, type ResolutionPreview, previewResolution } from "#project/resolution.ts";
 export { type ProjectLockOptions, type ProjectWriter, withProjectLock } from "#project/write-lock.ts";

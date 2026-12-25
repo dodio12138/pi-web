@@ -15,6 +15,7 @@ import {
 } from "./git-status";
 import { readOnlyGitEnvironment } from "./git-environment";
 import { resolveExistingPath } from "./paths";
+import { isStudioLockFile } from "./studio-lock-file";
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 10_000;
@@ -403,7 +404,7 @@ export async function getGitFileDiff(cwd: string, filePath: string): Promise<Git
   // The path as given, not its real path: a link (a file turned into one, say)
   // would show its target's diff, and a submodule is a directory.
   const stat = await fs.promises.lstat(resolvedFilePath).catch(() => null);
-  if (!stat?.isFile()) return { supported: false };
+  if (!stat?.isFile() || isStudioLockFile(realFilePath)) return { supported: false };
 
   // A path in HEAD needs no working-copy bytes: `git diff HEAD` reads the blobs,
   // its output is capped, and a binary file answers "Binary files … differ" with

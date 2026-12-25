@@ -17,6 +17,7 @@ import os from "os";
 import path from "path";
 import { parse } from "parse5";
 import { injectSandboxedHtmlPolyfill } from "./html-sandbox-polyfill";
+import { isStudioLockFile } from "./studio-lock-file";
 import { HTML_PREVIEW_PICK_SCRIPT, tagHtmlSourceLines } from "./html-preview-pick";
 import { HTML_PREVIEW_PATH_PREFIX } from "./html-preview-sandbox";
 import { hasWindowsStreamSegment, isPathWithinRoots, resolveRealRoots } from "./path-security";
@@ -164,7 +165,7 @@ export function resolveHtmlPreviewFile(grant: HtmlPreviewGrant, segments: string
     return null;
   }
   if (!isPathWithinRoots(real, new Set([grant.root]))) return null;
-  if (isHiddenBelowRoot(relativeSegments(grant.root, real), entrySegments)) return null;
+  if (isHiddenBelowRoot(relativeSegments(grant.root, real), entrySegments) || isStudioLockFile(real)) return null;
   return real;
 }
 

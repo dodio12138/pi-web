@@ -1,0 +1,67 @@
+// Studio's routes, called as a browser on this machine calls them, with an
+// agent directory of their own. One process, one agent directory.
+import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createJiti } from "jiti";
+
+export const base = realpathSync(mkdtempSync(join(tmpdir(), "pi-web-studio-")));
+export const agentDir = join(base, "agent");
+const [previousAgentDir, previousRoots] = [process.env.PI_CODING_AGENT_DIR, globalThis.__piAllowedRootsCache];
+process.env.PI_CODING_AGENT_DIR = agentDir;
+test.after(() => {
+  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  globalThis.__piAllowedRootsCache = previousRoots;
+  rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+});
+
+export const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() }, interopDefault: true });
+const load = (path) => jiti.import(`../${path}/route.ts`);
+export const ROUTES = {
+  settings: await load("settings"), project: await load("project"), resources: await load("resources"), release: await load("resources/[library]/[resource]/[version]"),
+  bind: await load("bind"), unbind: await load("unbind"), preview: await load("preview"), apply: await load("apply"),
+};
+
+/** The folders that Pi Web may work in, instead of those of its sessions. */
+export function allowFolders(...roots) {
+  globalThis.__piAllowedRootsCache = { roots: new Set(roots), expiresAt: Date.now() + 600_000 };
+}
+
+/** Sends a request and returns its status and JSON. Nothing but the settings may say where anything is on this machine. */
+export async function send(name, { method = "GET", query = {}, body, params, headers = {} } = {}) {
+  const url = `http://localhost/api/studio/${name}?${new URLSearchParams(query)}`;
+  const request = new Request(url, {
+    method, headers: { host: "localhost", ...(method === "GET" ? {} : { "content-type": "application/json" }), ...headers },
+    ...(method === "GET" ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+  });
+  const response = await ROUTES[name][method](request, { params: Promise.resolve(params ?? {}) });
+  const text = await response.text();
+  if (name !== "settings") for (const place of [base, realpathSync(tmpdir()), tmpdir(), homedir(), process.cwd()]) assert.ok(!text.includes(place), `${name} names a place: ${text}`);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  return { status: response.status, body: JSON.parse(text) };
+}
+/** The body of an answer that has to have this status. */
+async function expectStatus(answer, status) {
+  const { status: found, body } = await answer;
+  assert.equal(found, status, JSON.stringify(body));
+  return body;
+}
+export const get = (name, query, status = 200, params) => expectStatus(send(name, { query, params }), status);
+export const post = (name, body, status = 200) => expectStatus(send(name, { method: "POST", body }), status);
+export const put = (body, status = 200) => expectStatus(send("settings", { method: "PUT", body }), status);
+
+export const NEW_KEY = "lib_1aea95be-4263-427f-8a21-d76cbf0057f2/res_4324472b-939e-4e7f-8170-ed97509bd1a1";
+/** Every route but the settings, each with a request that is well formed. */
+export const requestsFor = (cwd) => {
+  const [library, resource] = NEW_KEY.split("/");
+  const write = (body) => ({ method: "POST", body: { cwd, ...body } });
+  return [
+    ["project", { query: { cwd } }], ["project", write({ action: "create", name: "New" })], ["project", write({ action: "register" })], ["project", write({ action: "recover" })],
+    ["resources", { query: { cwd } }], ["release", { query: { cwd }, params: { library, resource, version: "1.0.0" } }],
+    ["bind", write({ resource: NEW_KEY, apply: true })], ["unbind", write({ resource: NEW_KEY, apply: true })],
+    ["preview", write({ mode: "install" })], ["apply", write({ digest: `sha256:${"0".repeat(64)}` })],
+  ];
+};

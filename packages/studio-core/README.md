@@ -2,7 +2,7 @@
 
 Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio。不认识任何宿主，不访问网络。
 
-M2 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
+M2 已完成。Pi Web 通过 `app/api/studio/` 使用它，默认关闭，还没有界面，见 [ADR-0035](../../docs/architecture/ui/adr/0035-studio-in-pi-web.md)。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
 ## 用法
 
@@ -172,11 +172,13 @@ await permit();                                           // 使用读到的内�
 
 ```ts
 import {
-  adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, previewApply, previewExport, previewImport, previewResolution, readProjectFiles, recoverChanges, recoverProject, unbindResource, withProjectLock,
+  adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, previewResolution, readProjectFiles, readProjectOverview, recoverChanges, recoverProject, unbindResource, withProjectLock,
 } from "studio-core/project";
 
 const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
 
+const located = await locateProject({ studioRoot, directory });     // state："none" | "otherStudio" | "unregistered" | "elsewhere" | "ready"
+await readProjectOverview({ studioRoot, store, projectId, directory }); // 每个绑定锁定的和最好的版本、许可是否不明，有没有被中断的改动；不求解，不写
 const change = await bindResource({ studioRoot, store, projectId, target: { libraryId, resourceId } }); // 只预览；apply: true 才写
 if (change.status === "refused") change.yaml;                     // 不能安全地改，由人放进 project.yaml
 await unbindResource({ studioRoot, projectId, target, apply: true }); // 资源已经读不到时也能用
@@ -226,6 +228,7 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 | `write-lock.ts` | 项目的写锁；建立 `.studio/`；唯一使用数据库的文件 |
 | `file-changes.ts` | 一次改动许多文件：检查、暂存、逐项改动 |
 | `change-journal.ts` | 改动的日志和暂存目录，撤回与收尾 |
+| `overview.ts` | 一个目录对这个 Studio 来说是什么，项目的概况；给界面用 |
 | `resolution.ts` | 从磁盘到解析结果 |
 | `plan.ts` | 由锁得出项目需要的文件，与现有的比较；纯函数 |
 | `records.ts` | `projection.json` 和 `active-generation.json` |

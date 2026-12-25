@@ -45,6 +45,7 @@ import { createDirectory, deleteEntry, FileManageError, moveEntry, resolveManage
 import { MAX_TEXT_EDIT_REQUEST_BYTES, TextEditError } from "@/lib/text-edit";
 import { resolveEditableFile, writeEditedTextFile } from "@/lib/text-edit-write";
 import { compareFileNames } from "@/lib/search-tree";
+import { isStudioLockFile } from "@/lib/studio-lock-file";
 
 const FILE_REQUEST_TYPES = ["list", "read", "download", "meta", "preview", "watch", "html-preview"] as const;
 type FileRequestType = typeof FILE_REQUEST_TYPES[number];
@@ -440,6 +441,11 @@ export async function GET(
       !allowedBySessionReference
       && !isExistingFilePathAllowed(existingAuthorizationPath, allowedRoots)
     ) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    // Closing it here would release the lock (lib/studio-lock-file.ts).
+    if (stat?.isFile() && isStudioLockFile(fs.realpathSync(filePath))) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 

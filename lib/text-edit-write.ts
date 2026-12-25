@@ -2,6 +2,7 @@ import fs from "fs";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { FileManageError, resolveManagedEntry } from "./file-manage";
 import { replaceFileContentsSync } from "./file-upload";
+import { isStudioLockFile } from "./studio-lock-file";
 import { encodeEditedText, MAX_TEXT_EDIT_REQUEST_BYTES, sha256Hex, TextEditError } from "./text-edit";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -19,6 +20,7 @@ export class TextEditConflictError extends TextEditError {
 function editableEntry(target: string, allowedRoots: Set<string>): { path: string; size: number } {
   const entry = resolveManagedEntry(target, allowedRoots);
   if (!entry.stat.isFile()) throw new FileManageError(400, "Not a file");
+  if (isStudioLockFile(entry.path)) throw new FileManageError(403, "Access denied");
   return { path: entry.path, size: entry.stat.size };
 }
 

@@ -1,0 +1,273 @@
+import { isAbsolute } from "node:path";
+import { Type, type Static, type TSchema } from "typebox";
+import { Compile } from "typebox/compile";
+import type { BindingChange, PreviewApplyOptions, ProjectPreview } from "@/packages/studio-core/src/project/index";
+import { getAllowedFileRoots } from "./file-access";
+import { FileManageError, resolveManagedDirectory } from "./file-manage";
+import { StudioRequestError, studioErrorStatus, type StudioAnswer } from "./studio-http";
+import { isStudioSolverFound, readStudioSettings, studioSolver, writeStudioSettings, type StudioSettings } from "./studio-settings";
+import { normalizeWorkspacePath } from "./workspace-settings";
+
+// What the routes below app/api/studio/ do (fork only, docs/agents/studio.md):
+// each function reads one request and calls packages/studio-core for it. The
+// Studio's path comes from the settings and never from a request, and no answer
+// but the settings' own holds a path of this machine.
+
+/** Studio's code, on first use: nothing may load it while Studio is off. */
+async function loadCore() {
+  const [protocol, registry, project, resolver] = await Promise.all([
+    import("@/packages/studio-core/src/index"),
+    import("@/packages/studio-core/src/registry/index"),
+    import("@/packages/studio-core/src/project/index"),
+    import("@/packages/studio-core/src/resolver/index"),
+  ]);
+  return { ...protocol, ...registry, ...project, ...resolver };
+}
+
+/** For every route but the settings: while Studio is off there is nothing here. */
+export function studioIsOn(): StudioSettings {
+  const settings = readStudioSettings();
+  if (!settings?.enabled) throw new StudioRequestError(404, "NOT_FOUND_OR_DENIED", "Studio is off.");
+  return settings;
+}
+
+// Requests
+
+const strict = <T extends Record<string, TSchema>>(properties: T) => Type.Object(properties, { additionalProperties: false });
+const Text = Type.String({ minLength: 1, maxLength: 4096 });
+/** `<library>/<resource>`; what it has to look like is Studio's to say. */
+const Key = Type.String({ minLength: 1, maxLength: 200 });
+const Paths = Type.Optional(Type.Array(Text, { maxItems: 20_000 }));
+const PLAN = {
+  cwd: Text,
+  mode: Type.Optional(Type.Union([Type.Literal("install"), Type.Literal("update"), Type.Literal("update-all"), Type.Literal("frozen")])),
+  /** With `update`, and only then. */
+  targets: Type.Optional(Type.Array(Key, { minItems: 1, maxItems: 1000 })),
+  choices: Type.Optional(strict({ keep: Paths, replace: Paths, beside: Paths })),
+};
+const PreviewRequest = strict(PLAN);
+const REQUESTS = {
+  settings: Compile(strict({
+    enabled: Type.Optional(Type.Boolean()),
+    /** A folder that is a Studio, or with `create` one that becomes one. */
+    studioRoot: Type.Optional(Text),
+    create: Type.Optional(strict({ name: Text })),
+    /** Null goes back to the one that is found without it. */
+    solverPath: Type.Optional(Type.Union([Text, Type.Null()])),
+  })),
+  project: Compile(Type.Union([
+    strict({ cwd: Text, action: Type.Literal("create"), name: Text }),
+    strict({ cwd: Text, action: Type.Union([Type.Literal("register"), Type.Literal("recover")]) }),
+  ])),
+  // `apply` has to be said: a request that forgot it must not write.
+  bind: Compile(strict({
+    cwd: Text, resource: Key, apply: Type.Boolean(),
+    range: Type.Optional(Text), isPinned: Type.Optional(Type.Boolean()), features: Type.Optional(Type.Array(Text, { maxItems: 1000 })), mountPath: Type.Optional(Text),
+  })),
+  unbind: Compile(strict({ cwd: Text, resource: Key, apply: Type.Boolean() })),
+  preview: Compile(PreviewRequest),
+  apply: Compile(strict({ ...PLAN, digest: Type.String({ pattern: "^sha256:[0-9a-f]{64}$" }) })),
+};
+
+function badRequest(message: string, pointer = "", rule = "request.invalid"): StudioRequestError {
+  return new StudioRequestError(400, "INVALID_SCHEMA", message, { issues: [{ pointer: pointer.slice(0, 512), rule }] });
+}
+
+function parse<T>(validator: { Check(value: unknown): value is T; Errors(value: unknown): Iterable<{ instancePath: string }> }, body: unknown): T {
+  if (validator.Check(body)) return body;
+  const [first] = validator.Errors(body);
+  throw badRequest("The request is not one that this route takes.", first?.instancePath);
+}
+
+/** The project's folder, without links, if it is one that Pi Web may change files in. */
+async function projectFolder(cwd: string | null | undefined): Promise<string> {
+  if (!cwd) throw badRequest("cwd required", "/cwd");
+  if (!isAbsolute(cwd)) throw badRequest("cwd must be an absolute path", "/cwd");
+  try {
+    return resolveManagedDirectory(cwd, await getAllowedFileRoots());
+  } catch (error) {
+    if (!(error instanceof FileManageError)) throw error;
+    if (error.status === 404) throw new StudioRequestError(404, "NOT_FOUND_OR_DENIED", error.message);
+    if (error.status === 403) throw new StudioRequestError(403, "PERMISSION_DENIED", error.message, { reason: "policy" });
+    throw badRequest(error.message, "/cwd");
+  }
+}
+
+/** Studio's code and the Studio of the settings, once that is known to be one: everything below a wrong path would be made as if it were new. */
+async function openStudio({ studioRoot }: StudioSettings) {
+  const core = await loadCore();
+  const studio = await core.readStudio(studioRoot).catch((cause: unknown) => {
+    if (core.toStudioError(cause).code !== "NOT_FOUND_OR_DENIED") throw cause;
+    throw new core.StudioError("SOURCE_UNAVAILABLE", { reason: "unreachable" }, { message: "The Studio's folder is not there, or is no Studio any more. Choose it again in the settings.", cause });
+  });
+  return { core, studio, catalog: { studioRoot, store: core.openDiskStore(studioRoot) } };
+}
+
+/** The same with the project in `cwd`, which has to be one of this Studio. */
+async function openProject(settings: StudioSettings, cwd: string | null | undefined) {
+  const directory = await projectFolder(cwd);
+  const { core, catalog } = await openStudio(settings);
+  const located = await core.locateProject({ studioRoot: settings.studioRoot, directory });
+  if (located.state === "otherStudio") throw new core.StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This project belongs to another Studio." });
+  if (located.state === "none" || located.state === "unregistered") {
+    throw new core.StudioError("NOT_FOUND_OR_DENIED", {}, { message: located.state === "none" ? "This folder is not a project." : "This project is not registered in this Studio." });
+  }
+  // Always the folder that was asked for: the registered one may be another, which nobody allowed here.
+  return { core, place: { ...catalog, projectId: located.projectId, at: directory } };
+}
+
+// Settings
+
+/** The one answer with paths of this machine: those that the person typed. */
+export async function studioSettingsView() {
+  const settings = readStudioSettings();
+  const solver = studioSolver(settings);
+  const view = {
+    enabled: settings?.enabled ?? false, studioRoot: settings?.studioRoot ?? null, solverPath: settings?.solverPath ?? null,
+    solver: { from: solver.from, isFound: isStudioSolverFound(solver) },
+  };
+  if (!settings?.enabled) return { ...view, studio: null };
+  try {
+    const { studio: { studioId, name } } = await openStudio(settings);
+    return { ...view, studio: { studioId, name } };
+  } catch (error) {
+    const { toStudioError } = await loadCore();
+    return { ...view, studio: null, studioError: toStudioError(error).toPublic() };
+  }
+}
+
+export async function changeStudioSettings(body: unknown) {
+  const request = parse(REQUESTS.settings, body);
+  const before = readStudioSettings();
+  const folder = (text: string, pointer: string) => {
+    const path = normalizeWorkspacePath(text);
+    if (!path) throw badRequest("The path must be absolute.", pointer);
+    return path;
+  };
+  const changes: Partial<StudioSettings> = {};
+  if (request.enabled !== undefined) changes.enabled = request.enabled;
+  if (request.studioRoot !== undefined) changes.studioRoot = folder(request.studioRoot, "/studioRoot");
+  if (request.solverPath !== undefined) changes.solverPath = request.solverPath === null ? undefined : folder(request.solverPath, "/solverPath");
+  if (request.create && !changes.studioRoot) throw badRequest("A new Studio needs a folder.", "/studioRoot");
+  const studioRoot = changes.studioRoot ?? before?.studioRoot;
+  // Nothing was chosen, so there is nothing to keep.
+  if (!studioRoot && !request.enabled && !changes.solverPath) return studioSettingsView();
+  if (!studioRoot) throw badRequest("Choose the Studio's folder first.", "/studioRoot");
+
+  // Switching off, or naming a solver, works whatever has become of the folder.
+  if (request.create) await (await loadCore()).initStudio({ path: studioRoot, name: request.create.name });
+  else if (changes.studioRoot || (request.enabled && !before?.enabled)) await (await loadCore()).readStudio(studioRoot);
+  // Read again: another request may have changed the rest meanwhile.
+  writeStudioSettings({ enabled: false, studioRoot, ...readStudioSettings(), ...changes });
+  return studioSettingsView();
+}
+
+// Projects
+
+export async function studioProject(settings: StudioSettings, cwd: string | null): Promise<object> {
+  const directory = await projectFolder(cwd);
+  const { core, catalog } = await openStudio(settings);
+  const located = await core.locateProject({ ...catalog, directory });
+  if (located.state !== "ready" && located.state !== "elsewhere") return located;
+  return { ...located, ...await core.readProjectOverview({ ...catalog, projectId: located.projectId, directory }) };
+}
+
+export async function changeStudioProject(settings: StudioSettings, body: unknown): Promise<object> {
+  const request = parse(REQUESTS.project, body);
+  if (request.action === "recover") {
+    const { core, place } = await openProject(settings, request.cwd);
+    return core.recoverProject(place);
+  }
+  const root = await projectFolder(request.cwd);
+  const { core, catalog: { studioRoot } } = await openStudio(settings);
+  const { status, project: { projectId }, previousRoot } = await (request.action === "create" ? core.createProject({ studioRoot, root, name: request.name }) : core.registerProject({ studioRoot, root }));
+  // Where it was before is a path, so only whether it was.
+  return { status, projectId, wasElsewhere: previousRoot !== null && status === "changed" };
+}
+
+// Resources
+
+export async function studioResources(settings: StudioSettings, query: URLSearchParams): Promise<object> {
+  const { core, place: { studioRoot, store, projectId } } = await openProject(settings, query.get("cwd"));
+  const kind = core.RESOURCE_KINDS.find((known) => known === query.get("kind"));
+  if (query.get("kind") && !kind) throw badRequest("There is no such kind of resource.", "/kind");
+  return core.searchRegistry({ studioRoot, store, projectId, text: query.get("q")?.trim() || undefined, kind });
+}
+
+const MAX_TEXT_BYTES = 256 * 1024;
+
+export async function studioRelease(settings: StudioSettings, name: { library: string; resource: string; version: string }, query: URLSearchParams): Promise<object> {
+  const { core, place: { studioRoot, store, projectId } } = await openProject(settings, query.get("cwd"));
+  const release = { ...core.parseResourceKey(`${name.library}/${name.resource}`), version: name.version };
+  const { record, lifecycle, source, manifest, tree, read } = await core.openRelease({ studioRoot, store, projectId, release });
+  const path = query.get("file");
+  if (path === null) return { record, lifecycle, source, manifest, tree };
+
+  const entry = tree.entries.find((known) => known.path === path);
+  if (entry?.type !== "file") throw new core.StudioError("NOT_FOUND_OR_DENIED", {});
+  if (entry.sizeBytes > MAX_TEXT_BYTES) throw new core.StudioError("BUDGET_EXCEEDED", { dimension: "file.sizeBytes" }, { message: "This file is too large to show here." });
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of read(path)) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  try {
+    if (bytes.includes(0)) throw new TypeError("binary");
+    return { file: { path, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) } };
+  } catch (cause) {
+    throw new core.StudioError("UNSUPPORTED_CAPABILITY", { capability: "file.text" }, { message: "This file is not text.", cause });
+  }
+}
+
+// Bindings
+
+/** A change that Studio would have to guess at is refused with 409, and with the YAML for a person to put in. */
+const bindingAnswer = ({ error, ...change }: BindingChange & { slug?: string; kind?: string }): StudioAnswer => (error ? { status: studioErrorStatus(error), body: { error, change } } : { body: change });
+
+export async function bindStudioResource(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {
+  const { cwd, resource, ...given } = parse(REQUESTS.bind, body);
+  const { core, place } = await openProject(settings, cwd);
+  return bindingAnswer(await core.bindResource({ ...place, ...given, target: core.parseResourceKey(resource) }));
+}
+
+export async function unbindStudioResource(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {
+  const { cwd, resource, apply } = parse(REQUESTS.unbind, body);
+  const { core, place } = await openProject(settings, cwd);
+  return bindingAnswer(await core.unbindResource({ ...place, apply, target: core.parseResourceKey(resource) }));
+}
+
+// Plans
+
+async function planOptions(settings: StudioSettings, { cwd, mode = "install", targets, choices }: Static<typeof PreviewRequest>) {
+  if ((mode === "update") !== (targets !== undefined)) throw badRequest("The mode update needs targets, and no other mode takes any.", "/targets");
+  const { core, place } = await openProject(settings, cwd);
+  const options: PreviewApplyOptions = {
+    ...place, choices, solver: core.processSolver({ command: studioSolver(settings).path }),
+    mode: mode === "update" ? { type: mode, targets: targets!.map((key) => core.parseResourceKey(key)) } : { type: mode === "update-all" ? "updateAll" : mode },
+  };
+  return { core, options };
+}
+
+/** As `studio resolve --preview --json`, and of each chosen release what a person should see before using it. */
+const previewBody = ({ result, slugs, problems, plan, releases }: ProjectPreview) => ({
+  result, slugs, problems, plan,
+  releases: releases.map(({ lifecycle, manifest: { identity: { libraryId, resourceId }, version, license, permissionsRequested } }) => ({ libraryId, resourceId, version, lifecycle, license, permissionsRequested })),
+});
+
+export async function previewStudioPlan(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {
+  const { core, options } = await planOptions(settings, parse(REQUESTS.preview, body));
+  const preview = await core.previewApply(options);
+  const { result } = preview;
+  // Whatever the code: a policy that says no to a release is no refusal of this request.
+  return result.status === "failed" ? { status: 422, body: { error: result.error, ...previewBody(preview) } } : { body: previewBody(preview) };
+}
+
+/**
+ * Does what a preview showed. The request's signal is not passed on, so an
+ * apply whose page has gone away ends as any other. Whoever does not get the
+ * answer sends the same again: a plan that was applied is `unchanged`.
+ */
+export async function applyStudioPlan(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {
+  const { digest, ...request } = parse(REQUESTS.apply, body);
+  const { core, options } = await planOptions(settings, request);
+  const { status, recovery, replaced, generationId, preview } = await core.applyPlan({ ...options, planDigest: digest });
+  return { body: { status, recovery, replaced, generationId, ...previewBody(preview) } };
+}
