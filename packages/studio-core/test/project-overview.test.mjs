@@ -37,6 +37,28 @@ solverTest("UI-1: each binding with what is locked, what is best, and nothing of
   await assert.rejects(overview(), /^StudioError: project\.lock\.yaml: /);
 });
 
+solverTest("UI-2: what is newer than the locked release, whether its range admits it, and the name for people", async (t) => {
+  const setting = await appliedSetting(t, ["a"]);
+  const { studioRoot, store, projects, rootOf } = setting;
+  const overview = async () => (await readProjectOverview({ studioRoot, store, projectId: projects.a, directory: rootOf("a") })).bindings.map(({ name, newer }) => [name, newer]);
+  const first = await setting.skill("one", {}, { metadata: { name: "第一个", description: "", tags: [] } });
+  const next = (version) => setting.skill("one", {}, { resourceId: first.resourceId, version, metadata: { name: `One ${version}`, description: "", tags: [] } });
+  setting.setBindings("a", [[first]]);
+  assert.deepEqual(await overview(), [["第一个", null]], "nothing is newer than nothing");
+  await setting.install("a");
+  assert.deepEqual(await overview(), [["第一个", null]]);
+  await next("0.9.0");
+  assert.deepEqual(await overview(), [["第一个", null]], "an older one is not newer");
+  await next("1.1.0");
+  assert.deepEqual(await overview(), [["第一个", { version: "1.1.0", isInRange: true }]], "the name is that of the release in use");
+  await next("2.0.0");
+  assert.deepEqual(await overview(), [["第一个", { version: "2.0.0", isInRange: false }]]);
+  for (const version of ["1.1.0", "2.0.0"]) await setting.set("shared", { ...first, version }, "yanked");
+  assert.deepEqual(await overview(), [["第一个", null]]);
+  await setting.set("shared", first, "yanked");
+  assert.deepEqual(await overview(), [["第一个", null]], "the best one left is older than the one in use");
+});
+
 test("UI-1: a directory is told apart by its project.yaml, and a link is not followed", async (t) => {
   const { studioRoot, rootOf, place, projects } = await appliedSetting(t, ["a"]);
   const locate = (directory) => locateProject({ studioRoot, directory });

@@ -3813,6 +3813,12 @@ span.token.table {
     display: none;
   }
 }
+/* Studio's button is there only while Studio is on (fork only). */
+@container (max-width: 1030px) {
+  .top-bar-actions:has([data-studio-button]) .top-bar-label {
+    display: none;
+  }
+}
 
 /* The right panel's own buttons at the end of its tab bar. Phones drop
    .file-panel-expand-button: the panel is full width there already. */

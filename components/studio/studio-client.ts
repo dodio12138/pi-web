@@ -1,0 +1,154 @@
+import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, LocatedProject, ProjectOverview, ProjectPlan } from "@/packages/studio-core/src/project/index";
+import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from "@/packages/studio-core/src/index";
+import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
+import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
+import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
+
+// Every request of the Studio tab and its settings (docs/agents/studio.md).
+// Types only from studio-core: its code belongs to the server.
+
+export type { BindingOverview, FileOperation, FoundResource, ProjectOverview, ProjectPlan, SearchReport };
+
+export interface StudioSettingsView {
+  enabled: boolean;
+  studioRoot: string | null;
+  solverPath: string | null;
+  solver: { from: "settings" | "environment" | "checkout"; isFound: boolean };
+  studio: { studioId: string; name: string } | null;
+  studioError?: PublicError;
+}
+export interface StudioSettingsChange {
+  enabled?: boolean;
+  studioRoot?: string;
+  create?: { name: string };
+}
+
+export type StudioProject =
+  | Exclude<LocatedProject, { state: "elsewhere" | "ready" }>
+  | ({ state: "elsewhere" | "ready"; projectId: string; name: string } & ProjectOverview);
+export type ReadyProject = Extract<StudioProject, { bindings: unknown }>;
+
+export interface ReleaseSummary {
+  libraryId: string;
+  resourceId: string;
+  version: string;
+  name: string;
+  lifecycle: Lifecycle;
+  license: ResourceManifest["license"];
+  permissionsRequested: string[];
+}
+export interface StudioPreview {
+  result: ResolveResult;
+  /** By `<libraryId>/<resourceId>`. */
+  slugs: Record<string, string>;
+  problems: ProjectOverview["problems"];
+  plan: ProjectPlan | null;
+  releases: ReleaseSummary[];
+}
+/** What to do: bring in what is missing, or move these to their best release as well. */
+export type PlanIntent = { mode: "install" } | { mode: "update"; targets: string[] };
+export type PlanRequest = PlanIntent & { cwd: string; choices?: ConflictChoices };
+export type ApplyRequest = PlanRequest & { digest: string };
+export interface ApplyAnswer {
+  status: "applied" | "unchanged";
+  replaced: string | null;
+}
+
+export interface StudioRelease {
+  record: ReleaseRecord;
+  lifecycle: Lifecycle;
+  manifest: ResourceManifest;
+  tree: TreeManifest;
+}
+export interface BindRequest {
+  cwd: string;
+  resource: string;
+  range?: string;
+  isPinned?: boolean;
+  features?: string[];
+  mountPath?: string;
+}
+
+/** Studio's own error, or one of the way there: `NETWORK` for no answer at all, `HTTP` for one that is not Studio's. */
+export interface ClientError {
+  code: PublicError["code"] | "NETWORK" | "HTTP";
+  message: string;
+  details?: object;
+}
+export class StudioCallError extends Error {
+  constructor(readonly status: number, readonly error: ClientError, readonly body: unknown = null) {
+    super(error.message);
+  }
+}
+export const asClientError = (cause: unknown): ClientError => (cause instanceof StudioCallError ? cause.error : { code: "HTTP", message: cause instanceof Error ? cause.message : String(cause) });
+
+async function call<T>(path: string, init?: { method: "POST" | "PUT"; body: object }): Promise<T> {
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(`/api/studio/${path}`, {
+      cache: "no-store",
+      ...(init ? { method: init.method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(init.body) } : {}),
+    });
+    text = await response.text();
+  } catch (cause) {
+    throw new StudioCallError(0, { code: "NETWORK", message: cause instanceof Error ? cause.message : String(cause) });
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new StudioCallError(response.status, { code: "HTTP", message: `HTTP ${response.status}` });
+  }
+  if (response.ok) return body as T;
+  const error = (body as { error?: ClientError | string } | null)?.error;
+  throw new StudioCallError(response.status, typeof error === "object" ? error : { code: "HTTP", message: error ?? `HTTP ${response.status}` }, body);
+}
+
+const post = <T>(path: string, body: object) => call<T>(path, { method: "POST", body });
+const query = (values: Record<string, string>) => new URLSearchParams(values).toString();
+
+export const studioApi = {
+  settings: () => call<StudioSettingsView>("settings"),
+  changeSettings: (body: StudioSettingsChange) => call<StudioSettingsView>("settings", { method: "PUT", body }),
+  project: (cwd: string) => call<StudioProject>(`project?${query({ cwd })}`),
+  createProject: (cwd: string, name: string) => post<object>("project", { cwd, action: "create", name }),
+  registerProject: (cwd: string) => post<object>("project", { cwd, action: "register" }),
+  recoverProject: (cwd: string) => post<{ status: string }>("project", { cwd, action: "recover" }),
+  resources: (cwd: string, text: string) => call<SearchReport>(`resources?${query({ cwd, ...(text ? { q: text } : {}) })}`),
+  release: (cwd: string, key: string, version: string) => call<StudioRelease>(`resources/${key}/${encodeURIComponent(version)}?${query({ cwd })}`),
+  releaseFile: (cwd: string, key: string, version: string, file: string) => call<{ file: { path: string; text: string } }>(`resources/${key}/${encodeURIComponent(version)}?${query({ cwd, file })}`),
+  bind: (body: BindRequest) => post<BindingChange>("bind", { ...body, apply: true }),
+  unbind: (cwd: string, resource: string) => post<BindingChange>("unbind", { cwd, resource, apply: true }),
+  preview: (body: PlanRequest) => post<StudioPreview>("preview", body),
+  apply: (body: ApplyRequest) => post<ApplyAnswer>("apply", body),
+};
+
+const choicesBody = (choices: Choices): { choices?: ConflictChoices } => {
+  if (choices.size === 0) return {};
+  const paths = (wanted: string) => [...choices].filter(([, choice]) => choice === wanted).map(([path]) => path);
+  return { choices: { keep: paths("keep"), replace: paths("replace"), beside: paths("beside") } };
+};
+export const planRequest = (cwd: string, intent: PlanIntent, choices: Choices): PlanRequest => ({ cwd, ...intent, ...choicesBody(choices) });
+
+/**
+ * A preview with these choices, or with those of them that still fit: a choice
+ * about a file that is no longer in conflict is an error to Studio, and one
+ * that somebody made an hour ago should not stand in the way of the rest.
+ */
+export async function previewWithChoices(cwd: string, intent: PlanIntent, choices: Choices, preview = studioApi.preview): Promise<{ preview: StudioPreview; choices: Choices }> {
+  const ask = async (given: Choices) => ({ preview: await preview(planRequest(cwd, intent, given)), choices: given });
+  if (choices.size === 0) return ask(choices);
+  try {
+    return await ask(choices);
+  } catch (cause) {
+    if (!isChoiceError(asClientError(cause))) throw cause;
+  }
+  const bare = await ask(new Map());
+  const kept = fittingChoices(choices, bare.preview.plan);
+  if (kept.size === 0) return bare;
+  return ask(kept).catch((cause: unknown) => {
+    if (isChoiceError(asClientError(cause))) return bare;
+    throw cause;
+  });
+}

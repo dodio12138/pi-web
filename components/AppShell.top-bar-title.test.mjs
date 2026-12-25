@@ -69,9 +69,11 @@ test("the desktop bar's labels give way to their icons when the bar itself is to
   const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
   // The group around the chat's actions, title, Debug and usage is the size container; its labels
   // go below the width they need in English with branches and an Agents badge (845 + 21 px measured),
-  // and the Atlas button (about 71 px).
+  // and the Atlas button (69 px measured); with Studio on, its button as well (77 px measured).
   assert.match(css, /\.top-bar-actions \{\s*container-type: inline-size;\s*\}/);
   assert.match(css, /@container \(max-width: 950px\) \{\s*\.top-bar-label \{\s*display: none;\s*\}\s*\}/);
+  assert.match(css, /@container \(max-width: 1030px\) \{\s*\.top-bar-actions:has\(\[data-studio-button\]\) \.top-bar-label \{\s*display: none;\s*\}\s*\}/);
+  assert.match(source, /\{studio\.isOn && \(\s*<button\s*type="button"\s*data-studio-button\s/);
   assert.match(
     source,
     /<div className="top-bar-actions" style=\{\{ flex: 1, minWidth: 0, height: "100%", display: "flex", alignItems: "stretch" \}\}>\s*\{renderProjectTrustWarning\(false\)\}\s*\{renderChatToolbarActions\(false\)\}\s*\{renderTopBarSessionTitle\(\)\}\s*\{renderDebugButton\(false\)\}\s*\{renderSessionStatsButton\(false\)\}\s*<\/div>/,
@@ -85,7 +87,7 @@ test("the desktop bar's labels give way to their icons when the bar itself is to
     assert.ok(labels.length > 0, name);
     for (const label of labels) assert.match(label, /top-bar-label/, `${name}: ${label}`);
   }
-  assert.equal([...actions.matchAll(/className="top-bar-label"/g)].length, 6, "history, title, branches, system, tools, atlas");
+  assert.equal([...actions.matchAll(/className="top-bar-label"/g)].length, 7, "history, title, branches, system, tools, atlas, studio");
 });
 
 test("the size container holds none of the bar's fixed panels, so they open where they did", () => {

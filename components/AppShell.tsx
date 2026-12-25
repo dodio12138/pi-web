@@ -30,6 +30,7 @@ import { AgentSessionPanel, sessionTitle } from "./AgentSessionPanel";
 import { DebugPanelBoundary } from "./DebugPanelBoundary";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { AtlasPanel } from "./atlas/AtlasPanel";
+import { STUDIO_TAB_ID, useStudioTab } from "./studio/studio-tab";
 import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
 import { useTheme } from "@/hooks/useTheme";
@@ -116,6 +117,7 @@ const SystemPromptPanel = dynamic(() => loadPagePart(() => import("./SystemPromp
 const ToolDefinitionsPanel = dynamic(() => loadPagePart(() => import("./ToolDefinitionsPanel").then((mod) => mod.ToolDefinitionsPanel)), { ssr: false });
 const DebugPanel = dynamic(() => loadPagePart(() => import("./DebugPanel").then((mod) => mod.DebugPanel)), { ssr: false });
 const TerminalPanel = dynamic(() => loadPagePart(() => import("./TerminalPanel").then((mod) => mod.TerminalPanel)), { ssr: false });
+const StudioPanel = dynamic(() => loadPagePart(() => import("./studio/StudioPanel").then((mod) => mod.StudioPanel)), { ssr: false });
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
 type AutoNameStatus =
@@ -581,6 +583,7 @@ export function AppShell() {
     setSettingsModelsTarget(section === "models" ? modelsTarget ?? null : null);
     setSettingsSection(section);
   }, [isMobile]);
+  const openGeneralSettings = useCallback(() => openSettingsSection("general"), [openSettingsSection]);
 
   const handleSidebarToggle = useCallback(() => {
     if (isMobile) {
@@ -726,6 +729,18 @@ export function AppShell() {
   const sideTabsReadyRef = useRef(false);
   const sideTabsSavedOnWorkspaceSwitchRef = useRef(false);
   const [activeCwd, setActiveCwd] = useState<string | null>(null);
+  // Studio (fork only): its switch, and one tab that is kept like the graph's.
+  const studio = useStudioTab({
+    ready: terminalsRestored && activeCwd !== null,
+    active: activeFileTabId === STUDIO_TAB_ID,
+    panelOpen: rightPanelOpen,
+    onRestore: (saved) => {
+      setActiveFileTabId(STUDIO_TAB_ID);
+      setRightPanelOpen(saved.panelOpen === true);
+    },
+    onOff: () => handleCloseFileTab(STUDIO_TAB_ID),
+  });
+  const { isOpen: studioOpen, setOpen: setStudioOpen } = studio;
   const activeProjectKeyRef = useRef<string | null>(null);
   const [panelTabOrder, setPanelTabOrder] = useState<string[]>([]);
   // The main chat's long-lived extension UIs, one tab each while they are open (LongLivedUiTab).
@@ -755,6 +770,7 @@ export function AppShell() {
       };
     }),
     ...(atlasOpen ? [{ id: ATLAS_TAB_ID, label: translate("atlas.tab"), filePath: translate("atlas.tab"), kind: "atlas" as const }] : []),
+    ...(studioOpen ? [{ id: STUDIO_TAB_ID, label: translate("studio.label"), filePath: translate("studio.label"), kind: "studio" as const }] : []),
     ...longLivedTabs.map((tab) => ({
       id: tab.id,
       label: tab.label || translate("chat.extensionPanel"),
@@ -1713,8 +1729,9 @@ export function AppShell() {
   }, [longLivedTabIds, isMobile, panelStripIds]);
 
   const handleCloseFileTab = useCallback((tabId: string) => {
-    if (tabId === ATLAS_TAB_ID) {
-      setAtlasOpen(false);
+    if (tabId === ATLAS_TAB_ID || tabId === STUDIO_TAB_ID) {
+      if (tabId === ATLAS_TAB_ID) setAtlasOpen(false);
+      else setStudioOpen(false);
       const next = panelTabAfterClosing(panelStripIds, [tabId]);
       setActiveFileTabId((cur) => (cur === tabId ? next : cur));
       if (!next) setRightPanelOpen(false);
@@ -1747,7 +1764,18 @@ export function AppShell() {
     }
     setActiveFileTabId((cur) => (cur === tabId ? next : cur));
     if (!next) setRightPanelOpen(false);
-  }, [terminalTabs, longLivedUiFeed, panelStripIds, fileTabs, translate]);
+  }, [terminalTabs, longLivedUiFeed, panelStripIds, fileTabs, setStudioOpen, translate]);
+
+  const handleOpenStudio = useCallback(() => {
+    if (studioOpen && rightPanelOpen && activeFileTabId === STUDIO_TAB_ID) {
+      handleCloseFileTab(STUDIO_TAB_ID);
+      return;
+    }
+    setStudioOpen(true);
+    setActiveFileTabId(STUDIO_TAB_ID);
+    setRightPanelOpen(true);
+    if (isMobile) setSidebarOpen(false);
+  }, [activeFileTabId, handleCloseFileTab, isMobile, rightPanelOpen, setStudioOpen, studioOpen]);
 
   const handleOpenAtlas = useCallback(() => {
     if (atlasOpen && rightPanelOpen && activeFileTabId === ATLAS_TAB_ID) {
@@ -2521,6 +2549,34 @@ export function AppShell() {
           </svg>
           {!mobile && <span className="top-bar-label">{translate("atlas.label")}</span>}
         </button>
+        {studio.isOn && (
+          <button
+            type="button"
+            data-studio-button
+            onClick={handleOpenStudio}
+            title={translate("studio.label")}
+            aria-label={translate("studio.label")}
+            aria-pressed={studioOpen && rightPanelOpen && activeFileTabId === STUDIO_TAB_ID}
+            style={{
+              display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+              width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
+              height: "100%", padding: mobile ? 0 : "0 12px",
+              background: "none", border: "none",
+              borderTop: studioOpen && rightPanelOpen && activeFileTabId === STUDIO_TAB_ID ? "2px solid var(--accent)" : "2px solid transparent",
+              borderRight: "1px solid var(--border)",
+              cursor: "pointer", color: "var(--text-muted)",
+              fontSize: 11, whiteSpace: "nowrap", transition: "color 0.1s, background 0.1s",
+            }}
+            onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+            onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-muted)"; }}
+            data-mobile-toolbar-action={mobile ? "studio" : undefined}
+          >
+            <svg width={mobile ? 16 : 12} height={mobile ? 16 : 12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: studioOpen ? "var(--accent)" : "var(--text-dim)", flexShrink: 0 }} aria-hidden="true">
+              <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" />
+            </svg>
+            {!mobile && <span className="top-bar-label">{translate("studio.label")}</span>}
+          </button>
+        )}
       </div>
     );
   };
@@ -3538,7 +3594,7 @@ export function AppShell() {
               </div>
             );
           })}
-          {!activeFileTab?.filePath && !terminalTabs.some((tab) => tab.id === activeFileTabId) && !activeAgentTab && !activeLongLivedTab && activeFileTabId !== ATLAS_TAB_ID && (
+          {!activeFileTab?.filePath && !terminalTabs.some((tab) => tab.id === activeFileTabId) && !activeAgentTab && !activeLongLivedTab && activeFileTabId !== ATLAS_TAB_ID && !(studioOpen && activeFileTabId === STUDIO_TAB_ID) && (
             <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12 }}>
                {translate("files.noneOpen")}
             </div>
@@ -3556,6 +3612,11 @@ export function AppShell() {
                   if (session) handleSelectSession(session);
                 }}
               />
+            </div>
+          )}
+          {studioOpen && (
+            <div hidden={activeFileTabId !== STUDIO_TAB_ID} style={{ width: "100%", height: "100%" }}>
+              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={projectTrustCwd} onOpenSettings={openGeneralSettings} />
             </div>
           )}
           {terminalTabs.map((tab) => (

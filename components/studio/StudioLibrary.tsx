@@ -1,0 +1,215 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "@/hooks/useI18n";
+import { ConfigButton } from "../SettingsUi";
+import { CheckIcon, CloseIcon, PlusIcon, SearchIcon } from "../SidebarIcons";
+import type { OpenedResource } from "./StudioPanel";
+import { Batches, Busy, ErrorText, KindIcon, kindLabel, LineForm, Notice, Scroller, StateMessage } from "./StudioParts";
+import { StudioResource } from "./StudioResource";
+import { asClientError, studioApi, type BindingOverview, type ClientError, type FoundResource, type SearchReport } from "./studio-client";
+import { keyOf, suggestedFolder, typedFolder } from "./studio-view";
+
+// The person's own collection, as this project may see it.
+
+const PAUSE_MS = 150;
+
+interface Props {
+  cwd: string;
+  isShown: boolean;
+  bindings: readonly BindingOverview[];
+  names: ReadonlyMap<string, string>;
+  opened: OpenedResource | null;
+  onOpen: (resource: OpenedResource | null) => void;
+  onChanged: () => Promise<void>;
+  onLearn: (names: Iterable<readonly [string, string]>) => void;
+  onAnnounce: (text: string) => void;
+}
+
+export function StudioLibrary({ cwd, isShown, bindings, names, opened, onOpen, onChanged, onLearn, onAnnounce }: Props) {
+  const { t } = useI18n();
+  const [text, setText] = useState("");
+  const [kind, setKind] = useState<string | null>(null);
+  const [report, setReport] = useState<SearchReport | null>(null);
+  /** Of everything there is, so that searching does not take the filter away. */
+  const [kinds, setKinds] = useState<string[]>([]);
+  const [error, setError] = useState<ClientError | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const latest = useRef(0);
+  const bound = useMemo(() => new Set(bindings.map(({ target }) => keyOf(target))), [bindings]);
+
+  const wanted = text.trim();
+  const search = useCallback(async () => {
+    const turn = ++latest.current;
+    try {
+      const found = await studioApi.resources(cwd, wanted);
+      if (turn !== latest.current) return;
+      setReport(found);
+      setError(null);
+      if (!wanted) setKinds([...new Set(found.resources.map((resource) => resource.kind))].sort());
+      onLearn(found.resources.map((resource) => [keyOf(resource), resource.name]));
+    } catch (cause) {
+      if (turn === latest.current) setError(asClientError(cause));
+    }
+  }, [cwd, wanted, onLearn]);
+  // As one types, and again on coming back to it.
+  useEffect(() => {
+    if (!isShown) return;
+    const timer = setTimeout(() => void search(), wanted ? PAUSE_MS : 0);
+    const onReturn = () => void search();
+    window.addEventListener("focus", onReturn);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", onReturn);
+    };
+  }, [isShown, wanted, search]);
+
+  const isListShown = isShown && opened === null;
+  // On opening, but not over a row that one comes back to; and not on a touch screen, where a keyboard would cover the list.
+  const wasOpened = useRef(false);
+  useEffect(() => {
+    if (opened) wasOpened.current = true;
+    else if (isListShown && wasOpened.current) wasOpened.current = false;
+    else if (isListShown && !window.matchMedia?.("(pointer: coarse)").matches) inputRef.current?.focus();
+  }, [isListShown, opened]);
+
+  const resources = report?.resources.filter((resource) => kind === null || resource.kind === kind) ?? [];
+  const clear = () => {
+    setText("");
+    setKind(null);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <>
+      <div className="studio-fill" hidden={!isListShown}>
+        <div className="studio-toolbar">
+          <div className="studio-width">
+            <div className="studio-search">
+              <SearchIcon />
+              <input
+                ref={inputRef} type="text" role="searchbox" value={text} aria-label={t("studio.search")} placeholder={t("studio.search")} dir="auto" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+                onChange={(event) => setText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape" || event.nativeEvent.isComposing || !text) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setText("");
+                }}
+              />
+              {text && <button type="button" className="studio-icon-button" title={t("studio.clearSearch")} aria-label={t("studio.clearSearch")} onClick={() => { setText(""); inputRef.current?.focus(); }}><CloseIcon size={12} /></button>}
+            </div>
+            {kinds.length > 1 && (
+              <div role="group" aria-label={t("studio.kinds")} className="studio-kinds">
+                {kinds.map((name) => <button key={name} type="button" className="studio-icon-button" aria-pressed={kind === name} title={t(kindLabel(name))} onClick={() => setKind(kind === name ? null : name)}><KindIcon kind={name} /></button>)}
+              </div>
+            )}
+          </div>
+        </div>
+        <Scroller isShown={isListShown}>
+          {error && <Notice tone="error" action={<ConfigButton size="small" onClick={() => void search()}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></Notice>}
+          {report && report.problems.length > 0 && <Notice tone="warning"><ErrorText error={report.problems[0].error} /></Notice>}
+          {!report && !error && <Busy label={t("studio.loading")} />}
+          {report && resources.length === 0 && (wanted || kind ? (
+            <StateMessage action={<ConfigButton onClick={clear}>{t("studio.clearSearch")}</ConfigButton>}>{t("studio.nothingFound")}</StateMessage>
+          ) : <StateMessage>{t("studio.libraryEmpty")}</StateMessage>)}
+          {/* A new search starts at the first batch again. */}
+          <ul key={`${wanted}:${kind ?? ""}`} className="studio-list">
+            <Batches items={resources}>{(resource) => (
+              <LibraryRow key={keyOf(resource)} cwd={cwd} resource={resource} isBound={bound.has(keyOf(resource))} onOpen={onOpen} onChanged={onChanged} onAnnounce={onAnnounce} />
+            )}</Batches>
+          </ul>
+        </Scroller>
+      </div>
+      {opened && (
+        <Scroller isShown={isShown}>
+          <StudioResource
+            key={opened.key} cwd={cwd} resource={opened} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.key)}
+            onBack={() => onOpen(null)} onChanged={onChanged} onLearn={onLearn} onAnnounce={onAnnounce}
+          />
+        </Scroller>
+      )}
+    </>
+  );
+}
+
+function LibraryRow({ cwd, resource, isBound, onOpen, onChanged, onAnnounce }: { cwd: string; resource: FoundResource; isBound: boolean; onOpen: Props["onOpen"]; onChanged: Props["onChanged"]; onAnnounce: Props["onAnnounce"] }) {
+  const key = keyOf(resource);
+  const { name, description, version, kind, slug } = resource;
+  return (
+    <li>
+      <AddResource
+        cwd={cwd} resourceKey={key} name={name} kind={kind} slug={slug} isBound={isBound} isCompact onChanged={onChanged} onAnnounce={onAnnounce}
+        lead={(
+          <button type="button" className="studio-row-main" data-studio-focus={`row:${key}`} onClick={() => onOpen({ key, version })}>
+            <KindIcon kind={kind} />
+            <span className="studio-row-text">
+              <span className="studio-title-line">
+                <span className="studio-name" dir="auto">{name}</span>
+                <span className="studio-meta"><span dir="ltr">{version}</span></span>
+              </span>
+              {description && <span className="studio-description" dir="auto">{description}</span>}
+            </span>
+          </button>
+        )}
+      />
+    </li>
+  );
+}
+
+/**
+ * The button that adds a resource, the mark of one that is there already, and
+ * the folder that an asset needs first. `lead` is the row it stands in.
+ */
+export function AddResource({ cwd, resourceKey, name, kind, slug, isBound, isCompact = false, lead, onChanged, onAnnounce }: {
+  cwd: string; resourceKey: string; name: string; kind: string; slug: string; isBound: boolean; isCompact?: boolean; lead?: React.ReactNode; onChanged: () => Promise<void>; onAnnounce: (text: string) => void;
+}) {
+  const { t } = useI18n();
+  const [isAsking, setAsking] = useState(false);
+  const [isBusy, setBusy] = useState(false);
+  const [error, setError] = useState<ClientError | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const label = `${t("studio.add")}: ${name}`;
+  const isInProject = isBound && !isBusy;
+
+  const add = async (mountPath?: string) => {
+    if (isBusy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await studioApi.bind({ cwd, resource: resourceKey, ...(mountPath === undefined ? {} : { mountPath: typedFolder(mountPath) }) });
+      if (isAsking) buttonRef.current?.focus();
+      setAsking(false);
+      onAnnounce(t("studio.addedAnnounce", { name }));
+      await onChanged();
+    } catch (cause) {
+      setError(asClientError(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const press = () => {
+    if (isInProject || isBusy) return;
+    if (kind === "asset") setAsking(!isAsking);
+    else void add();
+  };
+  const formId = `studio-add-${resourceKey.replace("/", "-")}${isCompact ? "" : "-detail"}`;
+  return (
+    <>
+      <div className={isCompact ? "studio-row" : "studio-add"}>
+        {lead}
+        {/* One button that stays, so that focus stays with it when it has become a mark. */}
+        {isCompact ? (
+          <button ref={buttonRef} type="button" className={`studio-icon-button${isInProject ? " is-done" : ""}`} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={kind === "asset" && !isInProject ? isAsking : undefined} title={t(isInProject ? "studio.inProject" : "studio.add")} aria-label={isInProject ? `${t("studio.inProject")}: ${name}` : label} onClick={press}>
+            {isInProject ? <CheckIcon size={15} /> : <PlusIcon size={15} />}
+          </button>
+        ) : (
+          <ConfigButton ref={buttonRef} variant={isInProject ? "ghost" : isAsking ? "secondary" : "primary"} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={kind === "asset" && !isInProject ? isAsking : undefined} onClick={press}>
+            {isInProject ? <CheckIcon /> : <PlusIcon />}{t(isInProject ? "studio.inProject" : "studio.add")}
+          </ConfigButton>
+        )}
+      </div>
+      {isAsking && !isInProject ? (
+        <LineForm id={formId} label={t("studio.folderLabel")} submitLabel={t("studio.add")} initial={suggestedFolder(slug)} isBusy={isBusy} error={error && <ErrorText error={error} />} onSubmit={(value) => void add(value)} onCancel={() => { setAsking(false); setError(null); buttonRef.current?.focus(); }} />
+      ) : error && <div role="alert" className="studio-error studio-under-row"><ErrorText error={error} /></div>}
+    </>
+  );
+}

@@ -42,7 +42,7 @@ solverTest("from an empty folder to an applied Skill and asset, over the routes 
   assert.deepEqual(shown.plan.operations.map(({ kind, path }) => [kind, path]), [["create", "art/tree/leaf.png"], ["create", "art/tree/tree.png"]]);
   assert.deepEqual(shown.result.changes.map(({ resource, change, direct }) => [shown.slugs[keyOf(resource)], change, direct]).sort(), [["helper", "added", false], ["painter", "added", true], ["tree", "added", true]]);
   const helper = shown.releases.find((release) => shown.slugs[keyOf(release)] === "helper");
-  assert.deepEqual([helper.license.status, helper.permissionsRequested], ["unknown", ["project.read"]], "also what comes along unasked is there to be seen");
+  assert.deepEqual([helper.name, helper.license.status, helper.permissionsRequested], ["Sample", "unknown", ["project.read"]], "also what comes along unasked is there to be seen");
 
   assert.equal(codeOf(await post("apply", { cwd, digest: `sha256:${"0".repeat(64)}` }, 409)), "PLAN_STALE");
   assert.ok(!existsSync(join(cwd, "art")));

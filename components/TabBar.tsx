@@ -12,7 +12,7 @@ export interface Tab {
   label: string;
   filePath: string;
   /** No kind: a file. `extension`: a long-lived extension UI (LongLivedUiTab). */
-  kind?: "terminal" | "agent" | "side" | "extension" | "atlas";
+  kind?: "terminal" | "agent" | "side" | "extension" | "atlas" | "studio";
   closing?: boolean;
   sourceSessionId?: string | null;
   initialDisplayMode?: FileViewerDisplayMode;
@@ -155,6 +155,10 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
               ) : tab.kind === "atlas" ? (
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="8" r="2.5" /><circle cx="10" cy="18" r="2.5" /><path d="M8.3 7l7.4.6M7 8.3l2.2 7.4M16.4 10l-4.6 6" />
+                </svg>
+              ) : tab.kind === "studio" ? (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" />
                 </svg>
               ) : tab.kind === "extension" ? (
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

@@ -182,6 +182,7 @@ test("bindings: shown first, written when told to, and listed with what there is
   const skill = await add("shared", { slug: "tool", license: { status: "unknown" } });
   const asset = await add("shared", { slug: "tree", kind: "asset", files: { "tree.png": "x" }, entrypoints: { main: "tree.png" } });
   const [tool, tree] = [keyOf(skill), keyOf(asset)];
+  assert.deepEqual((await get("resources", { cwd })).resources.map(({ slug }) => slug), ["tool", "tree"]);
   const file = join(cwd, "project.yaml");
   const before = readFileSync(file, "utf8");
 

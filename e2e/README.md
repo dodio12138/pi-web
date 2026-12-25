@@ -23,6 +23,9 @@ the application in a clean checkout and runs the same browser tests with
 `E2E_SERVER_MODE=start` against `next start`. Do not build in a checkout used
 for development.
 
+`node e2e/studio.mjs` checks the Studio tab of this fork, with a server of its own.
+It needs `packages/studio-solver` built.
+
 Coverage:
 
 - A 5,000-message session opens with exactly the last 50 entries, bounded

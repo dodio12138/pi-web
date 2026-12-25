@@ -249,7 +249,7 @@ async function planOptions(settings: StudioSettings, { cwd, mode = "install", ta
 /** As `studio resolve --preview --json`, and of each chosen release what a person should see before using it. */
 const previewBody = ({ result, slugs, problems, plan, releases }: ProjectPreview) => ({
   result, slugs, problems, plan,
-  releases: releases.map(({ lifecycle, manifest: { identity: { libraryId, resourceId }, version, license, permissionsRequested } }) => ({ libraryId, resourceId, version, lifecycle, license, permissionsRequested })),
+  releases: releases.map(({ lifecycle, manifest: { identity: { libraryId, resourceId }, version, metadata: { name }, license, permissionsRequested } }) => ({ libraryId, resourceId, version, name, lifecycle, license, permissionsRequested })),
 });
 
 export async function previewStudioPlan(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {

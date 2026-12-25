@@ -59,6 +59,12 @@ jobs:
       - run: npm run test:e2e
         env:
           E2E_SERVER_MODE: start
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 build --release --locked
+        working-directory: packages/studio-solver
+      - run: node e2e/studio.mjs
+        env:
+          E2E_SERVER_MODE: start
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

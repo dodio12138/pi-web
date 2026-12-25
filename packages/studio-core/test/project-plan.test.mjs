@@ -134,7 +134,7 @@ test("ST-203: files that cannot all be there are refused, whatever is there now"
 test("M02: all conflicts are named together, and so is a new name that an old file's still stands in the way of", () => {
   const input = planInput({ resources: { hero: asset({ a: "new", b: "new", c: "new", d: "new" }), base: template({ e: "x" }) }, receipts: { "art/a": ["old", "hero"], "art/b": ["old", "hero"], "art/gone": ["old", "hero"] } });
   const plan = planFor(input, { "art/a": "theirs", "art/b": "old", "art/c": "theirs", "art/gone": "theirs", e: { rule: "file.directory" } });
-  assert.deepEqual(plan.conflicts, [["art/a", "hero", "file.changed"], ["art/c", "hero", "file.exists"], ["art/gone", "hero", "file.changed"], ["e", "base", "file.directory"]].map(([path, name, rule]) => ({ path, bindingId: bindingId(name), rule })));
+  assert.deepEqual(plan.conflicts, [["art/a", "hero", "file.changed"], ["art/c", "hero", "file.exists"], ["art/gone", "hero", "file.changed", { isWanted: false }], ["e", "base", "file.directory"]].map(([path, name, rule, more]) => ({ path, bindingId: bindingId(name), rule, ...more })), "and which of them has no new file to put beside it");
   assert.deepEqual([outcomes(plan)["art/b"], plan.isCurrent], ["replace", false], "what would be done otherwise is still said");
   // On a disk that tells the two apart, both would be steps of one change, and that is refused.
   const renamed = planInput({ resources: { hero: asset({ "hero.png": "x" }) }, receipts: { "art/Hero.png": ["x", "hero"] } });

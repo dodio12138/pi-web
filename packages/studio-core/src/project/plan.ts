@@ -72,6 +72,8 @@ export interface FileConflict {
   rule: string;
   /** What was chosen for it, if it is one that no choice settles: only an ordinary file can be kept or replaced. */
   choice?: ConflictChoice;
+  /** False when the lock wants no file there, so that there is none to put beside this one. */
+  isWanted?: false;
 }
 /** A conflict that a choice settles. The operations it leads to are among the plan's. */
 export interface ConflictDecision {
@@ -268,7 +270,7 @@ export function planOf(input: PlanInput, wanted: Wanted, current: ReadonlyMap<st
     const choice = choiceFor(choices, path);
     const unsettled = at.type === "other" ? at.rule : !choice ? rule : choice === "replace" && at.type === "file" ? relativePathProblem(oldFilePath(path)) : null;
     if (unsettled || !choice) {
-      conflicts.push({ path, bindingId, rule: unsettled ?? rule });
+      conflicts.push({ path, bindingId, rule: unsettled ?? rule, ...(next ? {} : { isWanted: false }) });
       return;
     }
     if (choice === "beside" && !next) {

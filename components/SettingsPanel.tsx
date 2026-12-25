@@ -46,6 +46,7 @@ import { ConfigButton, ConfigDetailNavigationContext, ConfigSwitch, type ConfigD
 import { FontSettings } from "./FontSettings";
 import { WorkspaceSettings } from "./WorkspaceSettings";
 import { AtlasSettings } from "./atlas/AtlasSettings";
+import { StudioSettings } from "./studio/StudioSettings";
 import { HttpProxyForm } from "./HttpProxyForm";
 import { SettingsSectionIcon } from "./SettingsSectionIcon";
 import { readJsonOrThrow } from "@/lib/fetch-json";
@@ -506,6 +507,8 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
       <WorkspaceSettings />
 
       <AtlasSettings />
+
+      <StudioSettings />
 
       <section className="settings-general-section">
         <h3 className="settings-general-heading">{t("settings.sidebar")}</h3>

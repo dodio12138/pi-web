@@ -1,6 +1,7 @@
 // What a directory is to a Studio, and what stands in its project, for a
 // program that shows it (UI-ADR-0035). Only reads, and asks no solver.
 
+import semver from "semver";
 import { DEFAULT_DECODE_LIMITS } from "#protocol/decode.ts";
 import { parseYamlDocument } from "#protocol/document.ts";
 import { StudioError } from "#protocol/errors.ts";
@@ -14,7 +15,7 @@ import { policyOf } from "#project/policy.ts";
 import { PROJECT_FILE, readProjects, realRoot } from "#registry/projects.ts";
 import { readCatalogSnapshot, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
 import { readStudio } from "#registry/studio.ts";
-import { newChoices } from "#resolver/domain.ts";
+import { RangeCache, newChoices } from "#resolver/domain.ts";
 
 export interface LocateOptions {
   studioRoot: string;
@@ -45,11 +46,15 @@ export async function locateProject({ studioRoot, directory }: LocateOptions): P
 export interface BindingOverview extends Binding {
   /** Null when the project cannot read the resource, or no longer. */
   slug: string | null;
+  /** The name for people, under the same condition. */
+  name: string | null;
   kind: ResourceKind | null;
   /** What the lock says; null when nothing was locked for this binding yet. */
   lockedVersion: string | null;
   /** The best release that could be newly chosen, whatever `range` says; null when there is none. */
   bestVersion: string | null;
+  /** `bestVersion` when it is higher than the locked one, and whether `range` lets the project have it. Null when there is nothing newer, or nothing locked. */
+  newer: { version: string; isInRange: boolean } | null;
   /** Of the locked release, or else of the best one; null when neither can be read. */
   isLicenseUnknown: boolean | null;
 }
@@ -74,6 +79,7 @@ export async function readProjectOverview({ studioRoot, store, projectId, direct
   const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId, directory);
   const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId });
   const releases = Map.groupBy(snapshot.releases, ({ manifest: { identity } }) => formatResourceKey(identity));
+  const ranges = new RangeCache();
   const bindings = manifest.bindings.map((binding): BindingOverview => {
     const key = formatResourceKey(binding.target);
     // Only its own releases, or many bindings would each go through the whole catalog.
@@ -85,7 +91,8 @@ export async function readProjectOverview({ studioRoot, store, projectId, direct
     const used = locked ? choices.find(({ revisionDigest }) => revisionDigest === locked.revisionDigest) : best;
     const shown = used ?? choices[0];
     return {
-      ...binding, slug: shown?.manifest.identity.slug ?? null, kind: shown?.manifest.kind ?? null, lockedVersion: locked?.version ?? null, bestVersion: best?.version ?? null,
+      ...binding, slug: shown?.manifest.identity.slug ?? null, name: shown?.manifest.metadata.name ?? null, kind: shown?.manifest.kind ?? null, lockedVersion: locked?.version ?? null, bestVersion: best?.version ?? null,
+      newer: locked && best && semver.gt(best.version, locked.version) ? { version: best.version, isInRange: ranges.matches(best.version, binding.range) } : null,
       isLicenseUnknown: used ? used.manifest.license.status === "unknown" : null,
     };
   });
