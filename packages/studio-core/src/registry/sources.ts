@@ -153,6 +153,46 @@ export async function approveSource({ studioRoot, sourceId, libraryId, projectId
   });
 }
 
+/** A source whose releases an export holds (M2-ADR-0033). */
+export interface ImportedSource {
+  sourceId: StudioId<"source">;
+  libraryId: StudioId<"library">;
+  /** Whether the library was private where it was exported. */
+  isPrivate: boolean;
+  /** The project that was exported. */
+  projectId: StudioId<"project">;
+}
+
+/**
+ * The approval that lets its releases stand in the catalog, or null when there
+ * is one. Throws when they may not. It may not publish here, so what is
+ * published here never says that it came from there. And nobody may read more
+ * than before: a library that was private is private to the exported project,
+ * registered or not, and whose a library is here does not change.
+ */
+export function importApproval(sources: readonly Source[], { sourceId, libraryId, isPrivate, projectId }: ImportedSource): Omit<ApproveOptions, "studioRoot"> | null {
+  const known = sources.find((source) => source.sourceId === sourceId);
+  if (known && known.libraryId !== libraryId) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: `${sourceId} is approved for another library here.` });
+  const there = sources.find((source) => source.libraryId === libraryId);
+  if (there && !isSupported(there.type)) throw unsupportedType(there.type);
+  if (there && (there.projectId === undefined ? isPrivate : there.projectId !== projectId)) {
+    throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, {
+      message: `${libraryId} is ${there.projectId === undefined ? "shared here, but was private where it was exported" : "private to another project here"}. That cannot change, so nothing can be added to it.`,
+    });
+  }
+  if (known?.status === "withdrawn") throw denied(`The approval of ${sourceId} was withdrawn here, so nothing more is taken from it.`);
+  if (known?.allow.includes("publish")) throw denied(`${sourceId} publishes here, and never published what the export says it did. To take it all the same, approve this source for lifecycle alone first.`);
+  if (known) return null;
+  const owner = there ? there.projectId : isPrivate ? projectId : undefined;
+  return { sourceId, libraryId, type: owner === undefined ? "local" : "project", ...(owner === undefined ? {} : { projectId: owner }), allow: ["lifecycle"] };
+}
+
+/** Approves the source of imported releases, if it is not yet. Safe to repeat. */
+export const approveImported = (studioRoot: string, source: ImportedSource): Promise<SourceChange> => change(studioRoot, source.sourceId, (_, sources) => {
+  const approval = importApproval(sources, source);
+  return approval && { eventId: createId("event"), recordedAt: new Date().toISOString(), action: "approve", ...approval, type: approval.type! };
+});
+
 /** Takes an approval back. Safe to repeat; what became visible before stays. */
 export async function withdrawSource({ studioRoot, sourceId }: Pick<ApproveOptions, "studioRoot" | "sourceId">): Promise<SourceChange> {
   const withdrawal = { sourceId };

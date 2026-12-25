@@ -7,7 +7,7 @@ import { parseDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import type { ResourceKind, ResourceManifest, TreeManifest } from "#protocol/manifest.ts";
 import type { RevisionDigest } from "#protocol/schema/common.ts";
-import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, readDraftFiles, type DraftLimits, type Finding } from "#registry/draft-files.ts";
+import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, readDraftFiles, refusedNameRule, type DraftLimits, type Finding } from "#registry/draft-files.ts";
 
 /** What publishing would make immutable. */
 export interface ValidatedDraft {
@@ -50,6 +50,21 @@ function contentProblems(manifest: ResourceManifest, { files, directories }: { f
   if (manifest.kind === "template" && !directories.has("files") && !refused.has("files")) problems.push({ path: "files", rule: "template.filesMissing" });
   if (manifest.license.file !== undefined && !isFile(manifest.license.file)) problems.push(inManifest("license.fileNotInTree", "/license/file"));
   return problems;
+}
+
+/** Why publishing would never have made this release, for one that was published elsewhere. Its digests and paths are checked already. */
+export function packageProblems(manifest: ResourceManifest, { entries }: TreeManifest): Finding[] {
+  const files = new Set<string>();
+  const directories = new Set<string>();
+  const problems: Finding[] = [];
+  for (const { type, path } of entries) {
+    (type === "file" ? files : directories).add(path);
+    const names = path.split("/");
+    for (let depth = 1; depth < names.length; depth += 1) directories.add(names.slice(0, depth).join("/"));
+    const rule = path === DRAFT_MANIFEST ? "exclude.manifestSource" : names.map(refusedNameRule).find((found) => found !== null);
+    if (rule) problems.push({ path, rule });
+  }
+  return [...problems, ...contentProblems(manifest, { files, directories }, new Set())];
 }
 
 function licenseWarnings({ license }: ResourceManifest): Finding[] {

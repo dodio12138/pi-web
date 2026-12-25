@@ -13,7 +13,7 @@ import { isId, type ResourceKey, type StudioId } from "#protocol/ids.ts";
 import type { ResourceManifest } from "#protocol/manifest.ts";
 import { digestOf } from "#protocol/sha256.ts";
 import { RELEASES_PATH, releaseLog, type ReleaseEntry } from "#registry/catalog.ts";
-import { readDocument, type ContentStore } from "#registry/content-store.ts";
+import { readDocument, type ContentReader, type ContentStore } from "#registry/content-store.ts";
 import { readableLibraries } from "#registry/grants.ts";
 import { EVENTS_PATH, headsOf, readResource, type ReleaseState, type ResourceHeads } from "#registry/lifecycle.ts";
 import { entryName, namesIn } from "#registry/numbered-log.ts";
@@ -154,7 +154,7 @@ async function standingStill(studioRoot: string): Promise<Sweep> {
   throw new StudioError("SOURCE_UNAVAILABLE", { reason: "busy" }, { message: "The catalog kept changing while it was read.", retryable: true });
 }
 
-export async function readManifest(store: ContentStore, { record, kind, slug }: ReleaseEntry): Promise<ResourceManifest> {
+export async function readManifest(store: ContentReader, { record, kind, slug }: Pick<ReleaseEntry, "record" | "kind" | "slug">): Promise<ResourceManifest> {
   const bytes = await readDocument(store, { kind: "manifest", digest: record.revisionDigest, maxBytes: MAX_MANIFEST_BYTES });
   const manifest = revisionDigestInput(decodeJson(bytes, MANIFEST_LIMITS) as unknown as ResourceManifest);
   const { identity } = manifest;

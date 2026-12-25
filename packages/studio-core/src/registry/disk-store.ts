@@ -11,7 +11,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { link, mkdir, open, readdir, readlink, rename, rm, rmdir, symlink, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { DIGEST_PATTERN } from "#protocol/schema/common.ts";
@@ -38,6 +38,12 @@ interface ObjectPlace {
   prefix: string;
 }
 
+/** Where an object stands below a store, or an export, which is laid out the same. Checks nothing. */
+export const objectPath = ({ kind, digest }: Pick<ContentRef, "kind" | "digest">): string => {
+  const name = digest.slice("sha256:".length);
+  return `${SPACES[kind]}/sha256/${name.slice(0, 2)}/${name}`;
+};
+
 const digestPattern = new RegExp(DIGEST_PATTERN);
 const missing = () => new StudioError("SOURCE_UNAVAILABLE", { reason: "missingBlob" });
 const isSameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino;
@@ -51,8 +57,9 @@ function placeOf(ref: ContentRef): ObjectPlace {
     ...(Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? [] : [{ pointer: "/sizeBytes", rule: "ref.sizeBytes" }]),
   ];
   if (issues.length > 0) throw invalid(issues, "ContentRef");
-  const name = digest.slice("sha256:".length);
-  return { digest, sizeBytes, directory: `${STORE_PATH}/${SPACES[kind]}/sha256/${name.slice(0, 2)}`, name, prefix: `${kind}-${name}.` };
+  const path = objectPath(ref);
+  const name = basename(path);
+  return { digest, sizeBytes, directory: `${STORE_PATH}/${dirname(path)}`, name, prefix: `${kind}-${name}.` };
 }
 
 const isLookup = (ref: ContentRef | ContentLookup): ref is ContentLookup => Object.hasOwn(Object(ref), "maxBytes");

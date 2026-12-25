@@ -87,6 +87,9 @@ function isSecretName(name: string): boolean {
   return SECRET_NAMES.has(lower) || (SECRET_PATTERNS.some((pattern) => pattern.test(lower)) && !ENV_TEMPLATE.test(lower));
 }
 
+/** Why publishing would never put a file with this name into a tree, or null. */
+export const refusedNameRule = (name: string): string | null => exclusionRule(name) ?? (isSecretName(name) ? "secret.fileName" : null);
+
 const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----/;
 const PRIVATE_KEY_WORDS = "PRIVATE KEY";
 /** Longer than any header above, so one cut by a chunk border is still seen. */

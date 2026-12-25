@@ -50,7 +50,7 @@ const stale = (cause?: unknown) => new StudioError("PLAN_STALE", { changed: ["ma
  * can change it in between, but an editor can: what it saves after the last look
  * and before the replacement is lost.
  */
-export async function replaceManifest({ project: { root }, bytes }: ManifestFile, next: Uint8Array): Promise<void> {
+export async function replaceManifest({ project: { root }, bytes }: { project: Pick<ManifestFile["project"], "root">; bytes: Uint8Array }, next: Uint8Array): Promise<void> {
   const target = join(root, PROJECT_FILE);
   await withProjectLock(root, () => aboutFile(PROJECT_FILE, async () => {
     const { mode } = await lstat(target).catch((error: unknown) => { throw stale(error); });

@@ -52,7 +52,7 @@ function assertSourceId(sourceId: unknown): void {
   if (!isId("source", sourceId)) throw invalid([{ pointer: "/sourceId", rule: "id.invalid" }], "PublishOptions");
 }
 
-function outcomeOf({ manifest, revisionDigest }: ValidatedDraft, { releases }: ResourceHistory): PublishOutcome {
+export function outcomeOf({ manifest, revisionDigest }: Pick<ValidatedDraft, "manifest" | "revisionDigest">, { releases }: ResourceHistory): PublishOutcome {
   const same = releases.find(({ entry }) => entry.record.version === manifest.version);
   if (same) {
     const { lifecycle, entry: { record } } = same;

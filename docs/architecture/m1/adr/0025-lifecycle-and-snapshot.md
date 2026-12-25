@@ -22,7 +22,7 @@
 ```
 
 1. 每个资源一份编号日志，做法与发布记录相同。一条事件写明事件 ID、时间、来源、`releaseId`、确切的版本与摘要、新状态，以及可选的原因（最多 500 个字符，按码点计算）。
-2. 状态就是解析器的五种：`published`、`deprecated`、`yanked`、`archived`、`revoked`。没有事件就是 `published`，所以旧目录不用迁移。
+2. 状态就是解析器的五种：`published`、`deprecated`、`yanked`、`archived`、`revoked`。没有事件就是 `published`，所以旧目录不用迁移；导入的发布从它带来的状态开始（[M2-ADR-0033](../../m2/adr/0033-portable-export.md)）。
 3. `revoked` 是终点，再改返回 `IDENTITY_CONFLICT`（`immutableRelease`）。其他状态可以互相转换。重复同一状态不写任何东西。
 4. 每条事件都与它之前的全部事件核对过。几个进程同时改，以最后写入的为准，结果中的 `previous` 说明改之前是什么。
 5. 重新发布已有的版本不会改变状态，结果中的 `lifecycle` 会说明。

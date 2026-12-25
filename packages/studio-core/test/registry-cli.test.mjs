@@ -277,6 +277,9 @@ test("ST-101: a wrong command line exits 2, and a question without an answer 3",
     ["project", "recover", "--studio", root], ["project", "recover", "x", "--studio", root], ["project", "recover", a], ["project", "recover", a, name, "--studio", root], ["apply", a, "--studio", root], ["apply", a, "--digest", "x", "--studio", root], ["apply", a, "--digest", digest],
     ["apply", "x", "--digest", digest, "--studio", root], [...apply, "--preview"], [...apply, "--mode", "update"], [...apply, "--mode", "remove"], [...apply, "--mode", "frozen", "--target", name], [...resolve, "--digest", digest],
     [...resolve, "--keep"], [...resolve, "--keep", ""], [...resolve, "--replace", "-x"], [...resolve, "--merge", "x"], [...apply, "--beside", ""], ["project", "recover", a, "--keep", "x", "--studio", root],
+    ["project", "register", "--root", draft, "--apply", "--studio", root], ["project", "create", "--root", draft, "--name", "x", "--adopt", "--studio", root], ["project", "export", a, "--studio", root], ["project", "export", "--to", draft, "--studio", root], ["project", "export", a, "--to", draft],
+    ["project", "export", "x", "--to", draft, "--studio", root], ["project", "export", a, "--to", draft, "--include", "x", "--studio", root], ["project", "export", a, "--to", draft, "--apply", "--studio", root], ["project", "import", "--studio", root], ["project", "import", draft],
+    ["project", "import", draft, "--include", name, "--studio", root], ["project", "import", draft, draft, "--studio", root],
     ["registry", "show", "--studio", root], ["registry", "show", release], ["registry", "show", release, "--project", "a", "--studio", root], ["registry", "show", `sha256:${"0".repeat(64)}`, "--studio", root], ["registry", "show", release.split("@")[0], "--studio", root],
     ["registry", "search", "--project", LIBRARY, "--studio", root], ["source", "approve", LIBRARY, "--allow", "publish", "--project", "a", "--studio", root], ["source", "list", "--project", a, "--studio", root],
     ["source", "list"], ["source", "list", "x", "--studio", root], ["source", "withdraw", "--studio", root], ["source", "withdraw", LIBRARY, "--studio", root], ["constructor", "name"]]) {
@@ -307,6 +310,7 @@ test("ST-104: init makes a Studio, and no other command takes a directory that i
     ["registry", "show", `${LIBRARY}/${KEY.resourceId}@1.0.0`, ...at], ["project", "create", "--root", draft, "--name", "x", ...at], ["project", "register", "--root", draft, ...at], ["project", "list", ...at],
     ["project", "grant", createId("project"), "--reads", createId("project"), ...at], ["project", "revoke", createId("grant"), ...at],
     ["project", "bind", createId("project"), `${LIBRARY}/${KEY.resourceId}`, ...at], ["project", "unbind", createId("project"), `${LIBRARY}/${KEY.resourceId}`, ...at], ["resolve", createId("project"), "--preview", ...at],
+    ["project", "export", createId("project"), "--to", join(other, "x"), ...at], ["project", "import", draft, ...at], ["project", "register", "--root", draft, "--adopt", "--apply", ...at],
     ["project", "recover", createId("project"), ...at], ["apply", createId("project"), "--digest", `sha256:${"0".repeat(64)}`, ...at]];
   for (const args of commands) {
     const refused = await studio(...args);

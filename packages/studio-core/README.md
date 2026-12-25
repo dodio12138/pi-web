@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，和把选定的资源放进项目：先预览，再照预览应用。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio。不认识任何宿主，不访问网络。
 
 M2 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -161,6 +161,7 @@ await permit();                                           // 使用读到的内�
 | `grants.ts` | `.studio/local/grants/` 中项目之间的授权；`readableLibraries` 决定项目能读哪些库 |
 | `release-reader.ts` | 按授权打开一个或许多发布，读它们的清单、树和文件 |
 | `publish.ts` | 预览与发布 |
+| `import-release.ts` | 把在别的 Studio 发布的加入目录 |
 | `snapshot.ts` | 从磁盘得到解析器用的快照；日志现在的状态 |
 | `registry-index.ts` | 索引：重建、核对、检索；registry 中唯一使用数据库的文件 |
 | `studio.ts` | 新建 Studio，读取 `studio.yaml` |
@@ -171,7 +172,7 @@ await permit();                                           // 使用读到的内�
 
 ```ts
 import {
-  applyChanges, applyPlan, bindResource, previewApply, previewResolution, readProjectFiles, recoverChanges, recoverProject, unbindResource, withProjectLock,
+  adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, previewApply, previewExport, previewImport, previewResolution, readProjectFiles, recoverChanges, recoverProject, unbindResource, withProjectLock,
 } from "studio-core/project";
 
 const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
@@ -192,6 +193,11 @@ await withProjectLock(root, (writer) => applyChanges(writer, [      // 全部做
   { path: "assets/hero.png", expected: null, next: { digest, sizeBytes, executable: false, read } }, // expected：现在应有的内容；null 是没有文件
   { path: "assets/old.png", expected: oldDigest, next: null },     // 删除；加上 oldFileTo 就移到 .studio/replaced/ 之下
 ], { removableDirectories: ["assets/pack"] }));                    // 被这次删空时可以一起删掉的目录
+const { resolution, plan: exported } = await exportProject({ studioRoot, store, projectId, target, include: [{ libraryId, resourceId }] }); // previewExport 不写；锁不成立时 plan 为 null，原因在 resolution.result
+exported.content.isComplete; exported.content.leftOut;            // 没有放进去的发布和原因
+const { status, releases: taken } = await importProject({ studioRoot, store, directory: target }); // previewImport 做同样的检查，不写；status："imported" | "unchanged"
+await adoptProject({ studioRoot, root, apply: true });            // 让别的 Studio 的项目改属这里；不加 apply 只预览
+
 await withProjectLock(root, recoverChanges);                       // { status: "nothing" | "undone" | "finished" }；applyChanges 开始时也会做
 ```
 
@@ -224,6 +230,9 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 | `choices.ts` | 对冲突的选择：读取、查找、旁边的名字 |
 | `resource-directories.ts` | `.studio/resources/` 中的目录：建立、核对、清理 |
 | `apply.ts` | 预览与应用 |
+| `export-format.ts` | `export.json` 的结构与规则，许可是否允许转给别人 |
+| `export.ts`、`import.ts` | 导出锁中的发布；检查一份导出并加入这里的目录 |
+| `adopt.ts` | 改写 `project.yaml` 中的 `studioId` |
 
 ## 命令行
 
@@ -256,6 +265,17 @@ npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> --
 
 刚克隆的项目先用 `project register` 登记，再预览和应用一次，都加 `--mode frozen`：补齐锁中有而这里没有的，不改变任何版本。换分支或删掉 `.studio/` 之后也一样。
 
+把项目带到另一台机器或另一个 Studio，不需要网络。项目的文件和锁由 Git 带走，导出只含锁中的发布：
+
+```bash
+npm run --silent studio -- project export <项目 ID> --to <新目录> --studio <原来的根目录> --preview   # 先看哪些放得进去；去掉 --preview 才写
+npm run --silent studio -- project import <目录> --studio <新的根目录>                               # 可以是刚用 init 建好的；加 --preview 只检查
+npm run --silent studio -- project register --root <克隆的目录> --adopt --studio <新的根目录>         # 显示 project.yaml 会改的那一行；加 --apply 才改写并登记
+npm run --silent studio -- resolve <项目 ID> --preview --mode frozen --studio <新的根目录>
+```
+
+许可禁止转发的发布不会放进导出；没有说清楚的默认也不放，你确认可以转发的，用 `--include <库 ID>/<资源 ID>` 逐个加入。缺了什么，导出和导入时都会写明 `INCOMPLETE`。摘要只能发现损坏，不能证明是谁给的：只导入你信任的人给的。导入的来源在这里不能发布；要继续发布那个库，用 `source approve <库 ID> --allow publish` 另批准一个来源。
+
 `resolve` 和 `apply` 要用求解程序：先在 `packages/studio-solver` 运行 `cargo build --locked --release`，或用 `STUDIO_SOLVER_PATH` 指定。没有它时只有 `--mode frozen` 可用。
 
 全部命令：
@@ -270,6 +290,9 @@ npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
 npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--range <范围>] [--pin | --no-pin] [--feature <名称>]… [--mount <路径>] [--apply]
 npm run --silent studio -- project unbind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--apply]
 npm run --silent studio -- project recover <项目 ID> --studio <根目录>                          # 撤回或收尾被中断的改动
+npm run --silent studio -- project register --root <目录> --adopt --studio <根目录> [--apply]    # 别的 Studio 的项目
+npm run --silent studio -- project export <项目 ID> --to <新目录> --studio <根目录> [--include <库 ID>/<资源 ID>]… [--preview]
+npm run --silent studio -- project import <目录> --studio <根目录> [--preview]
 npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]… [--keep <路径>]… [--replace <路径>]… [--beside <路径>]…   # --target 只用于 update，必须有
 npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录> [--mode …] [--target …]… [--keep …]… [--replace …]… [--beside …]…   # 选项与预览时相同
 npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
@@ -293,9 +316,9 @@ npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功，而且可以应用 |
-| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适 |
 | 2 | 命令写错 |
-| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3 |
+| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3。导出的目录损坏或不合规则也是 3；不完整的导出是 0 |
 
 ## 开发
 

@@ -12,7 +12,7 @@ import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
-import { applyPlan, bindResource, previewApply, recoverProject, unbindResource } from "../src/project/index.ts";
+import { adoptProject, applyPlan, bindResource, exportProject, importProject, previewApply, previewExport, previewImport, recoverProject, unbindResource } from "../src/project/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 import { solverPath } from "./solver-path.mjs";
 
@@ -21,6 +21,8 @@ const USAGE = `Usage:
   studio project create --root <dir> --name <name> --studio <root>
   studio project register --root <dir> --studio <root>
       for a directory that has the project.yaml of this Studio's project already, such as a clone
+  studio project register --root <dir> --adopt --studio <root> [--apply]
+      for a project of another Studio: shows the one line of project.yaml that would change, and with --apply changes it and registers the project
   studio project list --studio <root>
   studio project grant <project> --reads <project> [--expires <time>] --studio <root>
       lets the first read the private libraries of the second; <time> is UTC, like 2030-01-31T00:00:00Z
@@ -31,6 +33,11 @@ const USAGE = `Usage:
   studio project unbind <project> <library>/<resource> --studio <root> [--apply]
   studio project recover <project> --studio <root>
       takes back a change of its files that was interrupted, or finishes it
+  studio project export <project> --to <new dir> --studio <root> [--include <library>/<resource>]... [--preview]
+      writes the releases of its lock that may be passed on, for another Studio; the project's own files travel by Git
+      --include: a release whose license leaves that open goes in on your word; never one whose license forbids it
+  studio project import <dir> --studio <root> [--preview]
+      checks everything in an export and adds its releases to this Studio
   studio resolve <project> --preview --studio <root> [--mode <mode>] [--target <library>/<resource>]... [--keep <path>]... [--replace <path>]... [--beside <path>]...
       shows which releases the project would use, and every file that would change
       <mode>: install, which keeps what is locked, update, which needs --target, update-all, or frozen, which takes the lock as it is
@@ -185,6 +192,66 @@ function licenseLine({ status, expression, file, redistribution }) {
   const about = status === "unknown" ? "unknown, so nobody has said what may be done with it" : terms || "declared, but without its terms";
   return `License: ${oneLine(about)}${redistribution ? ` (redistribution ${redistribution})` : ""}`;
 }
+
+/** What becomes of a release in an export. */
+function exportLine({ record: { libraryId, resourceId, version }, slug, lifecycle, license, redistribution, includedBy }) {
+  const name = `  ${slug} ${version}${lifecycle === "published" ? "" : ` (${lifecycle})`}  ${licenseLine(license)}`;
+  if (includedBy) return `${name}${includedBy === "person" ? "; goes in on your word" : ""}`;
+  return redistribution === "restricted" ? name : `${name}; nobody has said that it may be passed on. If it may: --include ${libraryId}/${resourceId}`;
+}
+const LEFT_OUT = { restricted: "its license forbids passing it on", unclear: "nobody has said that it may be passed on" };
+const leftOutLines = (leftOut) => leftOut.map(({ libraryId, resourceId, slug, version, reason }) => `  ${slug} ${version}  ${libraryId}/${resourceId}  ${LEFT_OUT[reason]}`);
+function exportLines({ content: { releases, leftOut, objects }, decisions }) {
+  const group = (title, items) => (items.length > 0 ? [`${title}:`, ...items.map(exportLine).map(oneLine)] : []);
+  const strangers = decisions.filter(({ includedBy, namesProject }) => includedBy && namesProject);
+  return [
+    ...group("Goes in", decisions.filter(({ includedBy }) => includedBy)),
+    ...group("Stays out", decisions.filter(({ includedBy }) => !includedBy)),
+    ...(strangers.length > 0 ? listed("Name another project as their origin, which cannot be taken out", strangers.map(({ slug, record: { version }, namesProject }) => `${slug} ${version}  ${namesProject}`)) : []),
+    leftOut.length > 0 ? `INCOMPLETE: ${count(leftOut.length, "release")} of the lock ${leftOut.length === 1 ? "is" : "are"} missing. The project cannot be restored from this export alone.` : `Complete: ${releases.length === 1 ? "the one release" : `all ${count(releases.length, "release")}`} of the lock.`,
+    `${count(objects.length, "object")}, ${objects.reduce((sum, { sizeBytes }) => sum + sizeBytes, 0)} bytes. The project's own files and its lock are not in it: they travel by Git.`,
+  ];
+}
+async function exportTo(projectId, { studio, to, include = [], preview }) {
+  const options = { studioRoot: studio, store: openDiskStore(studio), projectId, include: include.map(parseKey), target: to };
+  const { resolution: { result, slugs, problems }, plan } = await (preview ? previewExport : exportProject)(options);
+  const last = preview ? ["Preview only: nothing was written."] : [];
+  if (!plan) return { code: PROVEN.includes(result.error.code) ? 1 : 3, json: { result, slugs, problems }, lines: ["The lock cannot be used as it stands, so nothing was exported.", ...failedLines(result, problems, slugs)] };
+  return { code: 0, json: { isWritten: !preview, ...plan }, lines: [...exportLines(plan), ...last, ...(preview ? [] : ["Exported."])] };
+}
+
+function importLine({ record: { version }, slug, lifecycle, license, includedBy, outcome, lifecycleHere, error }) {
+  const state = lifecycle === "published" ? "" : ` (${lifecycle})`;
+  const here = outcome === "conflict" ? `conflict: ${error.message}` : outcome === "new" ? "new" : `here already${lifecycleHere === lifecycle ? "" : `, and ${lifecycleHere} here, which does not change`}`;
+  return `  ${slug} ${version}${state}  ${licenseLine(license)}${includedBy === "person" ? ", passed on by the word of whoever exported it" : ""}  ${here}`;
+}
+function importLines({ releases, leftOut, isComplete, approvals, alsoPublishedHere }) {
+  return [
+    ...(releases.length > 0 ? ["In the export:", ...releases.map(importLine).map(oneLine)] : ["There is no release in the export."]),
+    ...(approvals.length > 0 ? listed("Sources approved for these releases, without the right to publish here", approvals.map(({ sourceId, libraryId, projectId }) => `${sourceId}  ${libraryId}  ${projectId ? `private to ${projectId}` : "shared by all projects"}`)) : []),
+    ...(alsoPublishedHere.length > 0 ? listed("Libraries that this Studio publishes to itself, and that get releases from elsewhere", alsoPublishedHere) : []),
+    ...(isComplete ? [] : [`INCOMPLETE: ${count(leftOut.length, "release")} of the lock ${leftOut.length === 1 ? "is" : "are"} not in the export:`, ...leftOutLines(leftOut)]),
+  ];
+}
+async function importFrom(directory, { studio, preview }) {
+  const options = { studioRoot: studio, store: openDiskStore(studio), directory };
+  const result = await (preview ? previewImport : importProject)(options);
+  const { projectId, releases, status } = result;
+  const next = ["To open the project here:", "  studio project register --root <dir> --adopt --studio <root>", `  studio resolve ${projectId} --preview --mode frozen --studio <root>`];
+  return {
+    code: releases.some(({ outcome }) => outcome === "conflict") ? 1 : 0, json: result,
+    lines: [...importLines(result), ...(preview ? ["Preview only: nothing was written."] : [status === "imported" ? "Imported." : "Nothing changed.", ...next])],
+  };
+}
+
+function adoptionResult({ error, ...adoption }) {
+  const { status, from, to, projectId, previousRoot, registration } = adoption;
+  const line = from === to ? ["project.yaml names this Studio already."] : ["project.yaml:", `  - studioId: ${from}`, `  + studioId: ${to}`];
+  const taken = previousRoot !== null && status !== "unchanged" ? [`${projectId} is registered here already, at ${oneLine(previousRoot)}. ${registration ? "Now this directory is that project" : "With --apply this directory becomes that project"}, with all that it may read.`] : [];
+  const last = status === "refused" ? [errorText(error), "Change it by hand, and then register the project."] : registration ? [projectLine(registration.project), ...(status === "unchanged" ? ["Nothing changed."] : ["Registered."])] : ["Preview only: nothing was written. Add --apply to do it."];
+  return { code: status === "refused" ? 1 : 0, json: { ...adoption, ...(error ? { error } : {}) }, lines: [...line, ...taken, ...last] };
+}
+
 const listed = (title, items) => (items.length > 0 ? [`${title}:`, ...items.map((item) => `  ${oneLine(item)}`)] : [`${title}: none`]);
 function releaseLines({ record, lifecycle, source, manifest, tree }) {
   const { identity: { libraryId, resourceId, slug }, kind, version, metadata: { name, description }, license, permissionsRequested, dependencies } = manifest;
@@ -419,8 +486,18 @@ const COMMANDS = {
     run: async (_, { root, name, studio }) => projectResult(await createProject({ studioRoot: studio, root, name })),
   },
   "project register": {
-    operands: 0, needs: ["root", "studio"], may: [],
-    run: async (_, { root, studio }) => projectResult(await registerProject({ studioRoot: studio, root })),
+    operands: 0, needs: ["root", "studio"], may: ["adopt", "apply"],
+    check: (_, { adopt, apply }) => adopt || !apply,
+    run: async (_, { root, studio, adopt, apply }) => (adopt ? adoptionResult(await adoptProject({ studioRoot: studio, root, apply })) : projectResult(await registerProject({ studioRoot: studio, root }))),
+  },
+  "project export": {
+    operands: 1, needs: ["studio"], may: ["to", "include", "preview"],
+    check: ([project], { to, include = [], preview }) => isId("project", project) && (preview || to !== undefined) && include.every(parseKey),
+    run: ([projectId], options) => exportTo(projectId, options),
+  },
+  "project import": {
+    operands: 1, needs: ["studio"], may: ["preview"],
+    run: ([directory], options) => importFrom(directory, options),
   },
   "project list": {
     operands: 0, needs: ["studio"], may: [],
@@ -577,9 +654,9 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target", ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["feature", "target", "include", ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {

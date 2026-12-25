@@ -90,7 +90,7 @@ export interface ResourceHistory {
 export async function readResource(studioRoot: string, key: ResourceKey, upTo?: ResourceHeads): Promise<ResourceHistory> {
   const { heads, leftovers } = upTo ? { heads: upTo, leftovers: [] } : await headsOf(studioRoot, key);
   const entries = await readReleases(studioRoot, key, heads.releases);
-  const releases = entries.map((entry): ReleaseState => ({ entry, lifecycle: "published", events: [] }));
+  const releases = entries.map((entry): ReleaseState => ({ entry, lifecycle: entry.stateOnImport ?? "published", events: [] }));
   const events = await eventLog.read(studioRoot, eventsOf(key), heads.events);
   for (const entry of events) {
     const { event } = entry;

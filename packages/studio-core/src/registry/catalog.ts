@@ -4,7 +4,7 @@
 //
 // What became of a release afterwards is kept apart from it, in lifecycle.ts.
 
-import type { Static } from "typebox";
+import { Type, type Static } from "typebox";
 import { StudioError } from "#protocol/errors.ts";
 import { isId, type ResourceKey } from "#protocol/ids.ts";
 import { ReleaseRecordSchema, ResourceKindSchema, SlugSchema } from "#protocol/manifest.ts";
@@ -20,6 +20,8 @@ const ReleaseEntrySchema = strictObject({
   kind: ResourceKindSchema,
   slug: SlugSchema,
   record: ReleaseRecordSchema,
+  /** The state it had where it was exported (M2-ADR-0033). It stands here, not in an event, so that the release is never seen without it. Absent for `published`. */
+  stateOnImport: Type.Optional(Type.Union([Type.Literal("deprecated"), Type.Literal("yanked"), Type.Literal("archived")])),
 });
 export type ReleaseEntry = Static<typeof ReleaseEntrySchema>;
 

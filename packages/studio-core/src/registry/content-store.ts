@@ -48,7 +48,10 @@ export interface ContentStore {
   read(ref: ContentRef | ContentLookup): AsyncIterable<Uint8Array>;
 }
 
-async function* once(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
+/** All that reading needs, which an export's directory can do, too. */
+export type ContentReader = Pick<ContentStore, "read">;
+
+export async function* once(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
   yield bytes;
 }
 
@@ -66,10 +69,10 @@ async function* verified(ref: ContentRef, chunks: AsyncIterable<Uint8Array>, wro
 }
 
 /** Content read back and compared. What the store says about itself is not enough. */
-const readVerified = (store: ContentStore, ref: ContentRef) => verified(ref, store.read(ref), () =>
+const readVerified = (store: ContentReader, ref: ContentRef) => verified(ref, store.read(ref), () =>
   new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "The content store does not hold the bytes that were published." }));
 
-async function assertStored(store: ContentStore, ref: ContentRef): Promise<void> {
+async function assertStored(store: ContentReader, ref: ContentRef): Promise<void> {
   const chunks = readVerified(store, ref);
   while (!(await chunks.next()).done) { /* Only how it ends matters. */ }
 }
@@ -94,22 +97,14 @@ async function isRepairable(store: ContentStore, ref: ContentRef, error: unknown
   return error.code === "SOURCE_UNAVAILABLE" && (error as StudioError<"SOURCE_UNAVAILABLE">).details.reason === "missingBlob" && !await store.has(ref);
 }
 
-/** Puts blobs, tree and manifest into the store, then proves that it holds all of them. Damaged content is stored again, once. */
-export async function storeDraft(store: ContentStore, directory: string, draft: ValidatedDraft): Promise<void> {
-  const documents = ([["tree", draft.tree], ["manifest", draft.manifest]] as const).map(([kind, document]) => {
-    const bytes = canonicalBytes(document);
-    // Both documents are in the canonical order of their digest, so their bytes hash to it.
-    return { ref: { kind, digest: blobDigest(bytes) as string, sizeBytes: bytes.length } as ContentRef, bytes };
-  });
-  if (documents[0].ref.digest !== draft.manifest.treeDigest || documents[1].ref.digest !== draft.revisionDigest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+export interface ContentSource {
+  ref: ContentRef;
+  /** Stores it. May be asked for twice. */
+  put(): Promise<void>;
+}
 
-  const blobs = new Map<string, { ref: ContentRef; put: () => Promise<void> }>();
-  for (const entry of draft.tree.entries) {
-    if (entry.type !== "file") continue;
-    const ref: ContentRef = { kind: "blob", digest: entry.blobDigest, sizeBytes: entry.sizeBytes };
-    blobs.set(entry.blobDigest, { ref, put: () => putFile(store, ref, directory, entry.path) });
-  }
-  const all = [...blobs.values(), ...documents.map(({ ref, bytes }) => ({ ref, put: () => store.put(ref, once(bytes)) }))];
+/** Puts all of it into the store, then proves that it is there. Damaged content is stored again, once. */
+export async function storeAll(store: ContentStore, all: readonly ContentSource[]): Promise<void> {
   try {
     for (const { ref, put } of all) if (!await store.has(ref)) await put();
     for (const { ref, put } of all) {
@@ -126,8 +121,26 @@ export async function storeDraft(store: ContentStore, directory: string, draft: 
   }
 }
 
+/** Puts a draft's blobs, tree and manifest into the store. */
+export async function storeDraft(store: ContentStore, directory: string, draft: ValidatedDraft): Promise<void> {
+  const documents = ([["tree", draft.tree], ["manifest", draft.manifest]] as const).map(([kind, document]) => {
+    const bytes = canonicalBytes(document);
+    // Both documents are in the canonical order of their digest, so their bytes hash to it.
+    return { ref: { kind, digest: blobDigest(bytes) as string, sizeBytes: bytes.length } as ContentRef, bytes };
+  });
+  if (documents[0].ref.digest !== draft.manifest.treeDigest || documents[1].ref.digest !== draft.revisionDigest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+
+  const blobs = new Map<string, ContentSource>();
+  for (const entry of draft.tree.entries) {
+    if (entry.type !== "file") continue;
+    const ref: ContentRef = { kind: "blob", digest: entry.blobDigest, sizeBytes: entry.sizeBytes };
+    blobs.set(entry.blobDigest, { ref, put: () => putFile(store, ref, directory, entry.path) });
+  }
+  await storeAll(store, [...blobs.values(), ...documents.map(({ ref, bytes }) => ({ ref, put: () => store.put(ref, once(bytes)) }))]);
+}
+
 /** A whole document, of which only the digest is known. */
-export async function readDocument(store: ContentStore, ref: ContentLookup): Promise<Uint8Array> {
+export async function readDocument(store: ContentReader, ref: ContentLookup): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let length = 0;
   try {
@@ -146,7 +159,7 @@ export async function readDocument(store: ContentStore, ref: ContentLookup): Pro
 }
 
 /** One file of a tree. As with `ContentStore.read`: act on nothing before the end. */
-export async function* readBlob(store: ContentStore, digest: BlobDigest, sizeBytes: number): AsyncGenerator<Uint8Array> {
+export async function* readBlob(store: ContentReader, digest: BlobDigest, sizeBytes: number): AsyncGenerator<Uint8Array> {
   try {
     yield* readVerified(store, { kind: "blob", digest, sizeBytes });
   } catch (error) {
@@ -163,7 +176,7 @@ export interface ContentProblem {
 /** More than the largest tree of a draft: 20,000 paths of up to 3 KiB each. */
 const TREE_LIMITS = { maxBytes: 128 * 1024 * 1024, maxDepth: 3, maxNodes: Infinity };
 
-export async function readTree(store: ContentStore, digest: TreeDigest): Promise<TreeManifest> {
+export async function readTree(store: ContentReader, digest: TreeDigest): Promise<TreeManifest> {
   return parseJsonDocument("TreeManifest", await readDocument(store, { kind: "tree", digest, maxBytes: TREE_LIMITS.maxBytes }), {}, TREE_LIMITS);
 }
 

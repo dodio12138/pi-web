@@ -29,6 +29,7 @@
 | `schemaVersion`、`sequence` | 版本；编号，与文件名相同 |
 | `record` | 协议中的 `ReleaseRecord`，没有改动 |
 | `kind`、`slug` | 从清单抄来，这样不读内容库也能检查。清单仍是权威 |
+| `stateOnImport` | 只有从别的 Studio 导入、而且当时不是 `published` 的才有，见 [M2-ADR-0033](../../m2/adr/0033-portable-export.md) |
 | `entryDigest` | 以上内容规范化后的摘要，用来发现“仍像一条记录”的损坏 |
 
 ### 用编号代替锁

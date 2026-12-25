@@ -1,6 +1,6 @@
 # Studio M2 状态
 
-更新：2026-12-25。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`，ST-203 基于 `7b02fb1b`，它的第二部分基于 `aa92ef78`，ST-204 基于 `10ad76e8`。M1 的记录见 [m1/status.md](../m1/status.md)。
+更新：2026-12-25。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`，ST-203 基于 `7b02fb1b`，它的第二部分基于 `aa92ef78`，ST-204 基于 `10ad76e8`，ST-205 第一部分基于 `0a3b01f1`。M1 的记录见 [m1/status.md](../m1/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -13,7 +13,8 @@
 | ST-203（一）写锁、文件改动的事务与恢复 | PASS | [ADR-0030](adr/0030-file-transactions.md)；`packages/studio-core/src/project/` 的 `write-lock.ts`、`file-changes.ts`、`change-journal.ts` | `test/project-changes.test.mjs`、`project-lock`；结果见下 | 替换和删除之前仍有极短的空隙；每个文件要多次检查路径，几千个文件时较慢 | ST-203（二） |
 | ST-203（二）由锁得出要改的文件，预览与应用 | PASS | [ADR-0031](adr/0031-projection-and-apply.md)；`packages/studio-core/src/project/` 的 `plan.ts`、`apply.ts`、`records.ts`、`resource-directories.ts`，`src/registry/release-reader.ts`，`scripts/studio-cli.mjs` | `test/project-plan.test.mjs`、`project-apply`；结果见下 | 发布之间把文件变成目录或只改大小写，更新时会报告冲突；大素材第一次应用较慢 | 审计，然后 ST-204 |
 | ST-204 冲突时的选择 | PASS | [ADR-0032](adr/0032-conflict-choices.md)；`packages/studio-core/src/project/` 的 `choices.ts`、`plan.ts`、`apply.ts`、`file-changes.ts`、`change-journal.ts`，`scripts/studio-cli.mjs` | `test/project-choices.test.mjs`、`project-plan`、`project-apply`；结果见下 | 克隆后保留过的文件要再选一次；`.studio/replaced/` 不会自动清理 | 审计，然后 ST-205 |
-| ST-205 工作树、快照与导出 | 未开始 | — | NOT RUN | — | ST-204 |
+| ST-205（一）导出项目的资源，离线恢复 | PASS | [ADR-0033](adr/0033-portable-export.md)；`packages/studio-core/src/project/` 的 `export-format.ts`、`export.ts`、`import.ts`、`adopt.ts`，`src/registry/import-release.ts`、`sources.ts`，`scripts/studio-cli.mjs` | `test/project-export.test.mjs`、`registry-cli`；结果见下 | 摘要不是签名，自相一致的假导出只能靠人判断；许可的文字不解释 | 审计 |
+| ST-205（二）工作树与快照 | 未开始 | — | NOT RUN | — | ST-205（一） |
 
 ST-200 不在规范中，由用户于 2026-12-24 同意增加；其余五项来自规范第 28 节。
 
@@ -258,6 +259,56 @@ S03 和 S06 见 ST-202 和 [ST-203 第二部分](#st-203-第二部分的运行�
 
 失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 只有 1 条来自上游测试工具的警告。
 
+### ST-205 第一部分的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 3 至 38（来自其他程序）。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test --test-concurrency=4 "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 470 项全部通过，0 跳过；223 秒、224 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 1 个已知的警告（`react-hook-shim.mjs`），无错误 |
+
+| ID | 覆盖（都在 `packages/studio-core/test/project-export.test.mjs`） | 没有覆盖 |
+|---|---|---|
+| W03 | 命令行上从一个 Studio 导出，Git 克隆，在空的 Studio 导入、改属、用 `frozen` 恢复，资源逐字节相同，再导出也相同；每种许可；缺少的都列出；没有本机路径、别的项目和授权 | LFS 对象和没有提交的改动不在导出里，由 Git 负责，命令不检查；秘密只由发布时的规则和文件名、私钥的检查挡住 |
+| R04 | 许可不明的默认不导出，禁止转发的放回去也会被拒绝；同一版本内容不同时全部不导入；撤回授权后不能导出；不改变库归谁 | 授权的其他部分在 M1 的 `registry-access` |
+| P03 | 导出中的链接、硬链接、越界路径、大小写相撞、`.git`、密钥文件名 | — |
+| O02 | 内容库缺内容时不留下导出；导入时文件在检查后被改 | 真实写满磁盘：NOT RUN |
+
+- 新增 11 项测试，都在 `project-export`，不需要求解程序，单独运行约 30 秒，负载 20 以上时 50 至 65 秒（目标约 20 秒，没有达到，一半用在逐步中断上）。
+- 逐一破坏实现 22 处：20 处立即被发现。其余 2 处：一处是多余的判断，已删去；另一处（改写 `studioId` 之后不核对）补了测试后也能发现。
+- 另用脚本跑了 36 个随机的锁（许可、状态、归属随机），与脚本自己的判断全部一致；随机翻转导出中的一位 900 次，每次都被拒绝，什么都没写。脚本没有入库。
+- 自测中发现并修正：多出一个文件时只说“太大”，现在说出是哪个文件；这里有某个库的发布、却没有任何来源批准过它时，导入可能把私有的变成共享，现在拒绝。
+- 改动的原有测试：`registry-cli` 的错误命令列表增加 12 种写法，“不是 Studio”的列表增加 3 个命令。没有放宽或删除。
+- 对已有源码的改动：`registry/catalog.ts` 的记录多了可选的 `stateOnImport`，`lifecycle.ts` 从它开始；`content-store.ts` 把存入并核对的部分提出来（`storeAll`），读取函数只要求能读；`disk-store.ts` 导出对象的相对路径；`draft.ts`、`draft-files.ts` 导出发布时的规则；`sources.ts` 增加导入时的批准；`project/apply.ts` 导出 `openLocked`。协议 schema 没有改动。
+- `studio-adapter-pi` 的 85 项全部通过（25.8.2）。根目录全量测试见下面的审计。真实 Skill、Linux、Windows、断电、真实写满磁盘、网络盘、上万个文件：NOT RUN。
+
+### ST-205 第一部分的审计
+
+主管通读全部新代码，另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行，259 项核对全部正确：
+
+| 攻击 | 结果 |
+|---|---|
+| 五种许可、一个依赖、一个私有库，导出后在空 Studio 中导入、改归属、`frozen` 应用 | 该留下的留下并说明；恢复的文件逐字节相同；私有库对那里的其他项目仍不可见；从那里再导出，结果相同 |
+| 在导出的全部字节中查找本机路径、用户名、主机名、别的项目、没有导出的内容、撤下的原因 | 一样都没有 |
+| 33 种损坏和伪造，其中 23 种重新算好了摘要 | 全部拒绝，什么都没写，不泄露路径 |
+| 完整但内容不同的包；这里是共享而那里是私有的库 | 冲突，什么都没写 |
+| 导入途中用 `SIGKILL` 结束 52 次 | 看得见的发布都是完整的；再导入一次就补全 |
+
+另选 7 处破坏实现，全部被测试发现。
+
+修正一处：导入包与清单不符时，原来说“目录中的记录损坏”，会让人以为自己的 Studio 坏了。
+
+根目录全量测试（机器负载约 6 至 15）：
+
+| Node | 总数 | 通过 | 失败 | 跳过 |
+|---|---|---|---|---|
+| 25.8.2 | 5295 | 5291 | 1 | 3 |
+| 22.22.3 | 5295 | 5292 | 0 | 3 |
+
+失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 只有 1 条来自上游测试工具的警告。
+
 ### Linux CI
 
 ST-200 至 ST-203 推送后（`8bb13c1e`，Node 22.22.3，运行 51697648410）全部成功：根目录测试 5175 项中 5129 通过、0 失败、46 跳过，端到端测试也通过。跳过的 46 项中，41 项要用求解程序，由求解任务运行；另外 5 项只适用于 Windows、PowerShell 或不区分大小写的磁盘。求解任务 70 项全部通过、0 跳过，与六个文件的总数一致。M2 新增的测试文件逐项核对过，没有漏跑。上面各节“NOT RUN”中的 Linux 以这里为准；主管的攻击脚本没有在 Linux 上运行。
@@ -293,6 +344,11 @@ ST-200 至 ST-203 推送后（`8bb13c1e`，Node 22.22.3，运行 51697648410）�
 | C-61 | 第 9.3 节第 6 步由校验器检查路径与挂载冲突，但解析器看不到文件 | ADR-0031：由计划检查，`PLAN_INVALID` 加 `mount.collision` |
 | C-62 | M0-ADR-0005 的 `PLAN_STALE` 必须说明哪一样变了，只有摘要时说不出来 | ADR-0031：`changed` 改为可选 |
 | C-63 | 第 10.2 节允许对文本做三方合并，二进制可以保留、替换、另存或重新建资源 | 用户于 2026-12-25 决定不做合并。ADR-0032：文本和二进制一样，只有保留、替换、另存 |
+| C-64 | 第 12 节的 portable 导出包括配置和可选的项目源码，第 4.3 节又说代码历史只归 Git | ADR-0033：只含锁中的发布，源码由 Git 带走；thin 导出就是 Git 里的锁 |
+| C-65 | 第 7.1 节的许可可以是 `declared` 而没有条款，`redistribution` 也可以不写或写 `unknown`，第 12 节只说不许重分发的要排除 | ADR-0033：有条款而没有提到转发的可以放，说不清楚的默认不放，由人逐个确认 |
+| C-66 | 第 3.1 节第 9 项要在空的 Studio 打开项目，而 `project.yaml` 写着原来的 `studioId`，登记时必须相符 | ADR-0033：保留检查，另加 `project register --adopt` |
+| C-67 | 第 8.1 节的发布权限由本机的来源配置决定，第 12 节的恢复没有说导入的发布属于哪个来源 | ADR-0033：保留原来的来源 ID，批准它但不许发布 |
+| C-68 | 第 12 节默认排除其他项目的信息，第 7.1 节的 `provenance` 却写着来源项目的 ID，而清单不能改 | ADR-0033：照原样带走，预览中指出 |
 
 ## 恢复入口
 
