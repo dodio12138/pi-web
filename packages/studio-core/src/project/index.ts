@@ -1,6 +1,7 @@
 // Project API, apart from the others: what a registered project wants and has locked, its bindings, what they resolve to and which files that needs, applying it, taking its releases to another Studio, and changing many files at once. It starts no process: the caller hands in the solver.
 export { type AdoptOptions, type Adoption, adoptProject } from "#project/adopt.ts";
 export { type AppliedPlan, type ApplyPlanOptions, type PreviewApplyOptions, type ProjectPreview, applyPlan, previewApply, recoverProject } from "#project/apply.ts";
+export { type AppliedSkills, type AppliedSkillsOptions, type LeftOutReason, readAppliedSkills } from "#project/applied-skills.ts";
 export { type BindOptions, type BindingChange, type UnbindOptions, bindResource, unbindResource } from "#project/bindings.ts";
 export { type ApplyChangesOptions, type FileChange, type NewFile, applyChanges, recoverChanges } from "#project/file-changes.ts";
 export type { ConflictChoice, ConflictChoices } from "#project/choices.ts";

@@ -53,7 +53,7 @@ export interface StudioAnswer {
 
 const json = ({ status = 200, body }: StudioAnswer) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-const isStudioError = (error: unknown): error is Error & { toPublic(): PublicError } => error instanceof Error && typeof (error as { toPublic?: unknown }).toPublic === "function";
+export const isStudioError = (error: unknown): error is Error & { toPublic(): PublicError } => error instanceof Error && typeof (error as { toPublic?: unknown }).toPublic === "function";
 
 function failure(error: unknown): StudioAnswer {
   if (!isStudioError(error)) {

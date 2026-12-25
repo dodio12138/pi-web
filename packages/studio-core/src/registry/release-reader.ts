@@ -64,7 +64,8 @@ const WIDTH = 8;
 /** The same for what is hidden and what does not exist, so that nobody learns which it was. */
 const notFound = () => new StudioError("NOT_FOUND_OR_DENIED", {});
 
-async function mapped<T, R>(items: readonly T[], work: (item: T, index: number) => Promise<R>): Promise<R[]> {
+/** The work on each item, a few at a time, in their order. */
+export async function mapped<T, R>(items: readonly T[], work: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results: R[] = [];
   const queue = items.entries();
   await Promise.all(Array.from({ length: WIDTH }, async () => {

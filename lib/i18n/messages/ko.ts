@@ -315,6 +315,7 @@ export const koLocale: LocalePlugin = {
     "studio.restore": "복구",
     "studio.noSolver": "솔버를 찾지 못해 변경을 미리 볼 수 없습니다.",
     "studio.replacedAt": "이전 파일 위치:",
+    "studio.skillsChanged": "새 대화는 변경된 스킬을 사용합니다. 열려 있는 대화는 다시 불러와야 바뀝니다.",
     "studio.empty": "아직 라이브러리에서 가져온 것이 없습니다.",
     "studio.openLibrary": "라이브러리 열기",
     "studio.notApplied": "아직 적용 안 됨",

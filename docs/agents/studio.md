@@ -1,6 +1,6 @@
 # Studio (fork only)
 
-Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-lock-file.ts` and its four callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes) and `0036-studio-tab.md` (the tab, `components/studio/`).
+Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-skills.ts`, `lib/studio-session.ts`, `lib/studio-lock-file.ts` and its other callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`, `lib/subagent-input.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes), `0036-studio-tab.md` (the tab, `components/studio/`) and `0037-skills-for-pi.md` (sessions).
 
 Nothing of this goes upstream: keep changes to files that upstream owns as small as they are.
 
@@ -24,10 +24,18 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - Focus: name the element with `data-studio-focus` and call `focusOn(name)`; it waits until the element is on the page. Buttons that a person has just pressed get `aria-disabled`, not `disabled`, which would drop the focus. Escape goes one step back and must be marked as handled, or it stops the agent.
 - The top bar's labels go below 950 px, and below 1030 px while Studio's button is there. Measure again when a label changes.
 
+## Skills in a session
+- `createStudioExtension()` is an inline extension of every session but Chat only. pi asks its `resources_discover` handler at each start and reload, so nothing else has to know when Skills change. It is listed last: its `tool_call` handler must see the path that other handlers leave.
+- `studioSkills(cwd)` is the only way to the applied Skills. It never throws and never takes longer than 10 seconds; what is left out goes into `note`, which the session shows and `/api/skills` puts among its diagnostics. It does not look at trust: the caller asks first (`ctx.isProjectTrusted()`, `getProjectTrustStatus().trusted`).
+- `readAppliedSkills()` compares every byte with the release in the Studio's store. Do not hand out a directory below `.studio/resources/` that it did not name, and do not skip the comparison to be faster.
+- A subagent with `load_skills: false` gets the extension with `loadSkills: false`, because pi's `noSkills` keeps what an extension provides.
+- An open chat keeps its Skills until a reload. After a second apply the directories it knows are gone.
+
 ## The lock file
-- A project's lock is a POSIX lock on `.studio/write-lock.sqlite`, held by this process while it applies. Closing any other handle of that file in this process releases it (M2-ADR-0030). So code that opens a file of a project by a path from outside asks `isStudioLockFile()` first, with links resolved. Child processes may open it. pi's own tools, such as `read`, run in this process and are not covered.
+- A project's lock is a POSIX lock on `.studio/write-lock.sqlite`, held by this process while it applies. Closing any other handle of that file in this process releases it (M2-ADR-0030). So code that opens a file of a project by a path from outside asks `isStudioLockFile()` first, with links resolved. Child processes may open it. For pi's `read`, `edit` and `write` the session's extension asks, with the path as pi's `read` would find it; a new built-in tool that opens files in this process belongs into `OPENING_TOOLS`. Tools of other extensions are not covered.
 
 ## Tests
+- `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.
 - `app/api/studio/__fixtures__/studio-routes.mjs` calls the routes with an agent directory of their own. jiti keeps the first `node:fs/promises` function it was asked for, so faults injected with `patchFs()` do not reach code that jiti loaded: use the package natively for those.
 - Tests that need the solver use `solverTest` and are skipped without it; the CI job `solver` runs them through `packages/studio-core/scripts/test-solver.mjs`, which finds them below `app/api/studio/` by their import.
 - `e2e/studio.mjs` is a script of its own, because `run.mjs` checks a page with Studio off. It needs the solver; CI builds it in the `e2e` job. `e2e/studio-fixtures.mjs` makes the synthetic Studio, also for looking at the tab by hand.

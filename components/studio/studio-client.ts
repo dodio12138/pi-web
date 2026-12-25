@@ -51,7 +51,10 @@ export type PlanRequest = PlanIntent & { cwd: string; choices?: ConflictChoices 
 export type ApplyRequest = PlanRequest & { digest: string };
 export interface ApplyAnswer {
   status: "applied" | "unchanged";
+  generationId: string;
   replaced: string | null;
+  /** Whether a chat that starts now has other Skills from here than one that is open. */
+  areSkillsChanged: boolean;
 }
 
 export interface StudioRelease {

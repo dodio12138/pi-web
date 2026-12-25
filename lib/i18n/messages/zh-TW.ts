@@ -315,6 +315,7 @@ export const zhTWLocale: LocalePlugin = {
     "studio.restore": "還原",
     "studio.noSolver": "找不到求解程式，無法預覽變更。",
     "studio.replacedAt": "你原來的檔案在",
+    "studio.skillsChanged": "新對話會使用更新後的 Skill。已開啟的對話重新載入後才會更換。",
     "studio.empty": "這裡還沒有資源庫裡的東西。",
     "studio.openLibrary": "開啟資源庫",
     "studio.notApplied": "還沒套用",

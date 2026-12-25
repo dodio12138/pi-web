@@ -1,12 +1,13 @@
 import { useEffect, useId, useState, type MouseEvent } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
+import { sendAgentCommand } from "@/lib/agent-client";
 import { ConfigButton } from "../SettingsUi";
 import { FolderIcon, MoreIcon, PencilIcon, PinIcon, PinOffIcon, TrashIcon } from "../SidebarIcons";
 import { SidebarMenu, type SidebarMenuAnchor, type SidebarMenuItem } from "../SidebarMenu";
 import { Batches, ErrorText, KindIcon, LineForm, Notice, StateMessage, UpIcon, WarningIcon } from "./StudioParts";
 import type { OpenedResource } from "./StudioPanel";
-import { asClientError, studioApi, StudioCallError, type BindRequest, type BindingOverview, type ClientError, type ReadyProject, type StudioPreview } from "./studio-client";
+import { asClientError, studioApi, StudioCallError, type ApplyAnswer, type BindRequest, type BindingOverview, type ClientError, type ReadyProject, type StudioPreview } from "./studio-client";
 import { forgetRun, type ApplyRun } from "./studio-runs";
 import { bindingRows, nameOf, removedKeys, typedFolder, type BindingRow } from "./studio-view";
 
@@ -31,11 +32,13 @@ interface Props {
   onOpenSettings: () => void;
   onOpenLibrary: () => void;
   onFocus: (name: string) => void;
+  sessionId: string | null;
+  onSessionReloaded: () => void;
 }
 type Edit = { key: string; field: "range" | "mount"; initial: string };
 type Failure = { key: string; error: ClientError; yaml?: string };
 
-export function StudioProjectList({ cwd, project, error, preview, previewError, names, run, isLoading, isSolverMissing, onChanged, onLearn, onOpen, onUpdate, onOpenSettings, onOpenLibrary, onFocus }: Props) {
+export function StudioProjectList({ cwd, project, error, preview, previewError, names, run, isLoading, isSolverMissing, onChanged, onLearn, onOpen, onUpdate, onOpenSettings, onOpenLibrary, onFocus, sessionId, onSessionReloaded }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const [menu, setMenu] = useState<{ row: BindingRow; anchor: SidebarMenuAnchor; opener: HTMLElement } | null>(null);
@@ -116,9 +119,7 @@ export function StudioProjectList({ cwd, project, error, preview, previewError, 
       {isSolverMissing && <Notice tone="warning" action={<ConfigButton size="small" onClick={onOpenSettings}>{t("common.settings")}</ConfigButton>}>{t("studio.noSolver")}</Notice>}
       {previewError && !isSolverMissing && <Notice tone="error"><ErrorText error={previewError} /></Notice>}
       {run?.state === "failed" && <Notice tone="error" onClose={() => forgetRun(cwd)}><ErrorText error={run.error} /></Notice>}
-      {run?.state === "done" && run.answer.replaced !== null && (
-        <Notice onClose={() => forgetRun(cwd)}>{t("studio.replacedAt")} <code className="studio-inline-code" dir="ltr">{run.answer.replaced}</code></Notice>
-      )}
+      {run?.state === "done" && <Applied key={run.answer.generationId} answer={run.answer} sessionId={sessionId} onSessionReloaded={onSessionReloaded} onFocus={onFocus} onClose={() => forgetRun(cwd)} />}
       {project.problems.length > 0 && <Notice tone="warning"><ErrorText error={project.problems[0].error} /></Notice>}
 
       {rows.length === 0 && removed.length === 0 ? (
@@ -196,6 +197,39 @@ function EditLine({ edit, isBusy, failure, onSubmit, onCancel }: { edit: Edit; i
       id={id} label={t(edit.field === "range" ? "studio.rangeLabel" : "studio.folderLabel")} submitLabel={t("studio.save")} initial={edit.initial} isBusy={isBusy}
       error={failure && <ErrorText error={failure.error} yaml={failure.yaml} />} onSubmit={onSubmit} onCancel={onCancel}
     />
+  );
+}
+
+/** What is left to know after an apply. A chat keeps the Skills it began with until it is reloaded. */
+function Applied({ answer: { replaced, areSkillsChanged }, sessionId, onSessionReloaded, onFocus, onClose }: Pick<Props, "sessionId" | "onSessionReloaded" | "onFocus"> & { answer: ApplyAnswer; onClose: () => void }) {
+  const { t } = useI18n();
+  const [isBusy, setBusy] = useState(false);
+  const [isReloaded, setReloaded] = useState(false);
+  const [error, setError] = useState<ClientError | null>(null);
+  const isAboutSkills = areSkillsChanged && !isReloaded;
+  const reload = async (id: string) => {
+    if (isBusy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await sendAgentCommand(id, { type: "reload" });
+      setReloaded(true);
+      onFocus("main");
+      onSessionReloaded();
+      if (replaced === null) onClose();
+    } catch (cause) {
+      setError(asClientError(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (replaced === null && !isAboutSkills) return null;
+  return (
+    <Notice onClose={onClose} action={isAboutSkills && sessionId && <ConfigButton size="small" aria-disabled={isBusy} aria-busy={isBusy || undefined} onClick={() => void reload(sessionId)}>{t("i18n.reloadSession")}</ConfigButton>}>
+      {isAboutSkills && <div>{t("studio.skillsChanged")}</div>}
+      {replaced !== null && <div>{t("studio.replacedAt")} <code className="studio-inline-code" dir="ltr">{replaced}</code></div>}
+      {error && <div role="alert" className="studio-error"><ErrorText error={error} /></div>}
+    </Notice>
   );
 }
 

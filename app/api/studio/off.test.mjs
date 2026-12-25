@@ -6,6 +6,7 @@ import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
+import { fauxSessions, loadLib } from "./__fixtures__/faux-sessions.mjs";
 import { agentDir, allowFolders, base, get, put, requestsFor, send } from "./__fixtures__/studio-routes.mjs";
 
 const { cache } = createRequire(import.meta.url);
@@ -39,6 +40,15 @@ test("off: nothing is loaded or made, and no route but the settings answers", as
   mkdirSync(agentDir);
   writeFileSync(join(agentDir, "pi-web-studio.json"), JSON.stringify({ schemaVersion: 1, enabled: true, studioRoot: join(base, "studio") }));
   assert.equal((await put({ enabled: false })).studioRoot, join(base, "studio"));
+  await isOff();
+
+  // Nor do a session and the list of Skills ask Studio for any, in a folder where some were applied.
+  mkdirSync(join(project, ".studio"));
+  writeFileSync(join(project, ".studio/active-generation.json"), "{}");
+  const { notes, skills } = await fauxSessions(agentDir).start(project);
+  const { loadSkillsWithInstallInfo } = await loadLib("skills-service");
+  assert.deepEqual([notes, skills(), (await loadSkillsWithInstallInfo(project)).diagnostics], [[], { skills: [], diagnostics: [] }, []]);
+  assert.deepEqual(readdirSync(join(project, ".studio")), ["active-generation.json"]);
   await isOff();
 
   // And this test would notice.

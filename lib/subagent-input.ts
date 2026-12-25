@@ -2,6 +2,7 @@ import { readFileSync, realpathSync, statSync } from "fs";
 import { relative, resolve } from "path";
 import { isPathWithinRoots } from "./path-security";
 import { toSlashPath } from "./paths";
+import { isStudioLockFile } from "./studio-lock-file";
 
 export const MAX_SUBAGENT_INPUT_FILES = 8;
 export const MAX_SUBAGENT_INPUT_BYTES = 512 * 1024;
@@ -74,6 +75,7 @@ export function loadSubagentInputFiles(
     if (!fileInfo.isFile()) {
       throw new Error(`Agent input path is not a file: ${requestedPath}`);
     }
+    if (isStudioLockFile(filePath)) throw new Error(`Agent input file is Studio's lock on the project and cannot be read: ${requestedPath}`);
     if (seen.has(filePath)) continue;
     seen.add(filePath);
 

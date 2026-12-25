@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
-import type { BindingChange, PreviewApplyOptions, ProjectPreview } from "@/packages/studio-core/src/project/index";
+import type { AppliedSkills, BindingChange, PreviewApplyOptions, ProjectPreview } from "@/packages/studio-core/src/project/index";
 import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
 import { StudioRequestError, studioErrorStatus, type StudioAnswer } from "./studio-http";
@@ -23,6 +23,7 @@ async function loadCore() {
   ]);
   return { ...protocol, ...registry, ...project, ...resolver };
 }
+type Core = Awaited<ReturnType<typeof loadCore>>;
 
 /** For every route but the settings: while Studio is off there is nothing here. */
 export function studioIsOn(): StudioSettings {
@@ -269,5 +270,31 @@ export async function applyStudioPlan(settings: StudioSettings, body: unknown): 
   const { digest, ...request } = parse(REQUESTS.apply, body);
   const { core, options } = await planOptions(settings, request);
   const { status, recovery, replaced, generationId, preview } = await core.applyPlan({ ...options, planDigest: digest });
-  return { body: { status, recovery, replaced, generationId, ...previewBody(preview) } };
+  const areSkillsChanged = status === "applied" && await changesSkills(core, options, preview);
+  return { body: { status, recovery, replaced, generationId, areSkillsChanged, ...previewBody(preview) } };
+}
+
+/** Whether what was applied gives an agent other Skills than before (`readStudioSkills`). */
+async function changesSkills(core: Core, { studioRoot, store }: PreviewApplyOptions, { result, plan, releases }: ProjectPreview): Promise<boolean> {
+  if (result.status !== "resolved" || !plan) return false;
+  const made = new Set(plan.directories.filter(({ state }) => state !== "sound").map(({ instanceId }) => instanceId));
+  const skills = new Set(releases.filter(({ manifest }) => manifest.kind === "skill").map(({ manifest }) => core.formatResourceKey(manifest.identity)));
+  if (result.lock.instances.some((instance) => made.has(instance.instanceId) && skills.has(core.formatResourceKey(instance)))) return true;
+  for (const { resource, change, from } of result.changes) {
+    if (change !== "removed" || !from) continue;
+    // As the Studio's owner, since the project may have lost the right to read it. Only its kind is used.
+    const kind = await core.openRelease({ studioRoot, store, projectId: null, release: { ...resource, version: from } }).then(({ manifest }) => manifest.kind, () => null);
+    if (kind === "skill") return true;
+  }
+  return false;
+}
+
+// Skills
+
+/** The Skills that are applied in a session's folder (`lib/studio-skills.ts`). Null when it is no project of this Studio. */
+export async function readStudioSkills(settings: StudioSettings, cwd: string, signal: AbortSignal): Promise<AppliedSkills | null> {
+  const { core, catalog } = await openStudio(settings);
+  const located = await core.locateProject({ ...catalog, directory: cwd });
+  if (located.state !== "ready" && located.state !== "elsewhere") return null;
+  return core.readAppliedSkills({ ...catalog, projectId: located.projectId, directory: cwd, signal });
 }

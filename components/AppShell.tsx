@@ -3616,7 +3616,7 @@ export function AppShell() {
           )}
           {studioOpen && (
             <div hidden={activeFileTabId !== STUDIO_TAB_ID} style={{ width: "100%", height: "100%" }}>
-              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={projectTrustCwd} onOpenSettings={openGeneralSettings} />
+              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={projectTrustCwd} sessionId={selectedSession?.id ?? null} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} />
             </div>
           )}
           {terminalTabs.map((tab) => (

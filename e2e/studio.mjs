@@ -168,6 +168,24 @@ try {
   const kept = await panel.locator(".studio-notice code").innerText();
   assert.equal(readFileSync(join(game, kept, "art/hero/hero.png"), "utf8"), "mine");
 
+  // A Skill: the open chat has it once it is reloaded, and that is said once.
+  await panel.getByRole("button", { name: "Close" }).click();
+  await toggle("library").click();
+  await search.fill("sprite painter");
+  await button("Add to project: Sprite painter").click();
+  await button("In the project: Sprite painter").waitFor();
+  await toggle("project").click();
+  await quiet();
+  await button("Preview changes, waiting: 1").click();
+  await quiet();
+  await button("Apply").click();
+  await panel.getByText("New chats have the changed Skills.").waitFor();
+  const skillsOf = async (id) => (await (await fetch(`${base}/api/agent/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "get_commands" }) })).json()).data.commands.map(({ name }) => name).filter((name) => name.startsWith("skill:"));
+  await button("Reload session").click();
+  await panel.getByText("New chats have the changed Skills.").waitFor({ state: "detached" });
+  assert.deepEqual(await skillsOf("game"), ["skill:sprite-painter"]);
+  assert.deepEqual(await skillsOf("other"), []);
+
   // Another chat, another project: nothing of the first is left on the screen.
   await page.getByText("other", { exact: true }).first().click();
   await page.getByText("Chat in other").first().click();

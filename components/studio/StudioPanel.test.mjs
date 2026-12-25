@@ -24,7 +24,7 @@ const buttons = (html) => new Map([...html.matchAll(/<button\b([^>]*)>(.*?)<\/bu
 const names = new Map([1, 2, 3, 4].map((n) => [key(n), `Name ${n}`]));
 const list = (props) => render(h(StudioProjectList, {
   cwd: "/g", project: project([binding(1)]), error: null, preview: preview(), previewError: null, names, run: null, isLoading: false, isSolverMissing: false,
-  onChanged: async () => {}, onLearn: noop, onOpen: noop, onUpdate: noop, onOpenSettings: noop, onOpenLibrary: noop, onFocus: noop, ...props,
+  onChanged: async () => {}, onLearn: noop, onOpen: noop, onUpdate: noop, onOpenSettings: noop, onOpenLibrary: noop, onFocus: noop, sessionId: "s", onSessionReloaded: noop, ...props,
 }));
 const shown = (props) => render(h(StudioPreviewView, { cwd: "/g", intent: { mode: "install" }, known: preview(), names, bindings: [binding(1)], run: null, isShown: true, onBack: noop, onApply: noop, onStale: noop, ...props }));
 
@@ -47,6 +47,18 @@ test("above the list stands what a person has to do something about, each with i
   assert.match(text(list({ run: { state: "done", request: {}, answer: { status: "applied", replaced: ".studio/replaced/x" } } })), /Your old files are in \.studio\/replaced\/x/);
   assert.match(text(list({ error: { code: "NETWORK", message: "" } })), /Pi Web does not answer.*Try again Name 1/, "what was read before is still there");
   assert.ok(buttons(list({ project: project([], { hasLock: false }), preview: null })).has("Open the library"));
+});
+
+test("after an apply that changed a Skill one line says so, with the button for the open chat", () => {
+  const done = (answer, more) => list({ run: { state: "done", request: {}, answer: { status: "applied", generationId: "gen_1", replaced: null, areSkillsChanged: true, ...answer } }, ...more });
+  assert.match(text(done()), /^New chats have the changed Skills\. An open one keeps its own until it is reloaded\. Reload session Name 1/);
+  assert.match(done(), /<div class="studio-notice is-plain" role="status">/, "quietly");
+  assert.ok(!buttons(done({}, { sessionId: null })).has("Reload session"), "no chat is open");
+  assert.equal(text(done({ areSkillsChanged: false })), "Name 1 1.0.0");
+  const both = done({ replaced: ".studio/replaced/x" });
+  assert.match(text(both), /New chats have .* Your old files are in \.studio\/replaced\/x/);
+  assert.equal(both.match(/studio-notice /g).length, 1);
+  assert.ok(!buttons(done({ areSkillsChanged: false, replaced: ".studio/replaced/x" })).has("Reload session"));
 });
 
 test("a conflict comes first, with three choices that say what they do, and Apply waits for all", () => {

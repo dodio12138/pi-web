@@ -315,6 +315,7 @@ export const enMessages = {
   "studio.restore": "Restore",
   "studio.noSolver": "The solver was not found, so changes cannot be previewed.",
   "studio.replacedAt": "Your old files are in",
+  "studio.skillsChanged": "New chats have the changed Skills. An open one keeps its own until it is reloaded.",
   "studio.empty": "Nothing from your library here yet.",
   "studio.openLibrary": "Open the library",
   "studio.notApplied": "Not applied yet",

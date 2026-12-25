@@ -172,7 +172,7 @@ await permit();                                           // 使用读到的内�
 
 ```ts
 import {
-  adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, previewResolution, readProjectFiles, readProjectOverview, recoverChanges, recoverProject, unbindResource, withProjectLock,
+  adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, previewResolution, readAppliedSkills, readProjectFiles, readProjectOverview, recoverChanges, recoverProject, unbindResource, withProjectLock,
 } from "studio-core/project";
 
 const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
@@ -229,6 +229,7 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 | `file-changes.ts` | 一次改动许多文件：检查、暂存、逐项改动 |
 | `change-journal.ts` | 改动的日志和暂存目录，撤回与收尾 |
 | `overview.ts` | 一个目录对这个 Studio 来说是什么，项目的概况；给界面用 |
+| `applied-skills.ts` | 项目应用好的 Skill 的目录，逐个核对过；给读取它们的程序用 |
 | `resolution.ts` | 从磁盘到解析结果 |
 | `plan.ts` | 由锁得出项目需要的文件，与现有的比较；纯函数 |
 | `records.ts` | `projection.json` 和 `active-generation.json` |

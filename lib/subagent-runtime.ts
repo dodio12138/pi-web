@@ -36,6 +36,7 @@ import {
 import type { DebugParentNotification, DebugSubagentRun } from "./debug-types";
 import { buildSubagentPromptPlan, serializeParentContext, subagentPromptLoaderOptions } from "./subagent-prompt";
 import { createSubagentSkillsBinding } from "./subagent-skills";
+import { createStudioExtension } from "./studio-session";
 import { appendSubagentInputFiles, loadSubagentInputFiles, subagentInputLimits } from "./subagent-input";
 import { getProjectTrustStatus } from "./project-trust";
 import { createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
@@ -874,6 +875,7 @@ export function createSubagentController(
         ...(mcp ? [...mcp.extensions, createSubagentMcpPolicyExtension(() => mcpScope)] : []),
         ...(skillsBinding.loaderOptions.extensionFactories ?? []),
         ...projectCommandExtensions,
+        createStudioExtension({ loadSkills: profile.loadSkills }),
       ];
       const baseExtensionLoaderOptions = subagentExtensionLoaderOptions(
         { ...profile, mcp: mcpEnabled },

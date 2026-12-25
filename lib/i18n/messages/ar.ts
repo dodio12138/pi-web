@@ -315,6 +315,7 @@ export const arLocale: LocalePlugin = {
     "studio.restore": "استعادة",
     "studio.noSolver": "لم يُعثر على برنامج الحل، لذا لا يمكن معاينة التغييرات.",
     "studio.replacedAt": "ملفاتك القديمة في",
+    "studio.skillsChanged": "تستخدم المحادثات الجديدة المهارات المتغيرة. أما المفتوحة فتتغير مهاراتها بعد إعادة تحميلها.",
     "studio.empty": "لا يوجد هنا شيء من مكتبتك بعد.",
     "studio.openLibrary": "فتح المكتبة",
     "studio.notApplied": "لم يُطبَّق بعد",

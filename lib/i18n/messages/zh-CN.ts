@@ -315,6 +315,7 @@ export const zhCNLocale: LocalePlugin = {
     "studio.restore": "恢复",
     "studio.noSolver": "没有找到求解程序，不能预览改动。",
     "studio.replacedAt": "你原来的文件在",
+    "studio.skillsChanged": "新对话会使用更新后的 Skill。已打开的对话重新加载后才会更换。",
     "studio.empty": "这里还没有资源库里的东西。",
     "studio.openLibrary": "打开资源库",
     "studio.notApplied": "还没应用",

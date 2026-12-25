@@ -27,6 +27,7 @@ import type {
   SubagentSessionStatus,
 } from "./types";
 import { WebPluginHost } from "./web-plugins";
+import { createStudioExtension } from "./studio-session";
 import {
   createSubagentExtension,
   preferPiWebSubagentExtension,
@@ -909,6 +910,7 @@ export async function startRpcSession(
         : []),
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
       ...subagentProjectCommandExtensions,
+      createStudioExtension({ loadSkills: subagentResources?.loadSkills }),
     ];
     const subagentBaseLoaderOptions = subagentResources
       ? subagentExtensionLoaderOptions(subagentResources, configuredPackageRoots(sessionCwd, agentDir, settingsManager))
@@ -964,6 +966,7 @@ export async function startRpcSession(
                 () => listSubagentProfiles(sessionCwd),
                 isBuiltInSubagentsEnabled,
               ),
+              createStudioExtension(),
             ],
             extensionsOverride: (base) => preferUserPowerShellExtension(
               preferUserBashExtension(preferPiWebSubagentExtension(base)),

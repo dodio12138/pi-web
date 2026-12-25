@@ -315,6 +315,7 @@ export const ruLocale: LocalePlugin = {
     "studio.restore": "Восстановить",
     "studio.noSolver": "Решатель не найден, просмотр изменений недоступен.",
     "studio.replacedAt": "Ваши прежние файлы:",
+    "studio.skillsChanged": "В новых чатах уже изменённые навыки. В открытом они сменятся после перезагрузки.",
     "studio.empty": "Здесь пока ничего нет из библиотеки.",
     "studio.openLibrary": "Открыть библиотеку",
     "studio.notApplied": "Ещё не применено",

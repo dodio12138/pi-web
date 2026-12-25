@@ -43,7 +43,7 @@ export async function createStudio(studioRoot) {
   const publish = publisher(at);
 
   const palette = await publish("palette", { kind: "knowledge", name: "Palette notes", description: "Which colours go together, and why." });
-  const painter = await publish("painter", { name: "Sprite painter", description: "Draws and cleans up pixel sprites, one layer at a time.", needs: [palette], permissionsRequested: ["project.read", "process.execute"] });
+  const painter = await publish("painter", { name: "Sprite painter", description: "Draws and cleans up pixel sprites, one layer at a time.", files: { "SKILL.md": "---\nname: sprite-painter\ndescription: Draws pixel sprites.\n---\n\n# Sprite painter\n" }, needs: [palette], permissionsRequested: ["project.read", "process.execute"] });
   const hero = await publish("hero-pack", { kind: "asset", name: "Hero pack", description: "A hero with four frames.", files: { "hero.png": "one", "hero.json": "{ \"frames\": 4 }\n", "sounds/step.wav": "wav", "sounds/jump.wav": "wav" } });
   const tiles = await publish("forest-tiles", {
     kind: "asset", name: "森林地块与昼夜变化的完整素材包，含四季、雨雪和三种分辨率", description: "三百个小文件，用来看很长的列表：树、石头、水面、草地和它们在白天黑夜的样子。",

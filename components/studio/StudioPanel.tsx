@@ -26,6 +26,9 @@ interface Props {
   active: boolean;
   /** The open chat's folder. */
   cwd: string | null;
+  /** The open chat, if it is one already. */
+  sessionId: string | null;
+  onSessionReloaded: () => void;
   onOpenSettings: () => void;
 }
 
@@ -35,7 +38,7 @@ export function StudioPanel(props: Props) {
   return <StudioFolder key={props.cwd ?? ""} {...props} view={view} onView={setView} />;
 }
 
-function StudioFolder({ active, cwd, onOpenSettings, view, onView }: Props & { view: View; onView: (view: View) => void }) {
+function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, view, onView }: Props & { view: View; onView: (view: View) => void }) {
   const { t } = useI18n();
   const run = useApplyRun(cwd ?? "");
   const isApplying = run?.state === "running";
@@ -83,8 +86,8 @@ function StudioFolder({ active, cwd, onOpenSettings, view, onView }: Props & { v
     setIntent(null);
     focusOn("main");
     setAnnouncement(t("studio.applied"));
-    // Only what a person may still need is kept: where their own files went.
-    if (run.answer.replaced === null) forgetRun(cwd);
+    // Only what a person may still need is kept: where their own files went, and that the open chat has other Skills.
+    if (run.answer.replaced === null && !run.answer.areSkillsChanged) forgetRun(cwd);
   }, [isDone, run, cwd, focusOn, t]);
 
   const show = (next: View) => {
@@ -143,7 +146,7 @@ function StudioFolder({ active, cwd, onOpenSettings, view, onView }: Props & { v
             <StudioProjectList
               cwd={cwd} project={ready} error={error} preview={preview} previewError={previewError} names={names} run={run} isLoading={isLoading} isSolverMissing={isSolverMissing}
               onChanged={reload} onLearn={learn} onOpen={open} onUpdate={(key) => openPreview({ mode: "update", targets: [key] })}
-              onOpenSettings={onOpenSettings} onOpenLibrary={() => show("library")} onFocus={focusOn}
+              onOpenSettings={onOpenSettings} onOpenLibrary={() => show("library")} onFocus={focusOn} sessionId={sessionId} onSessionReloaded={onSessionReloaded}
             />
           </Scroller>
           {opened.project && !isPreviewShown && (

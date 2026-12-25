@@ -1,6 +1,6 @@
 # Studio 小界面的状态
 
-更新：2026-12-25。分支 `feat/studio-m0`。第一步基于 `c9e17a8d`。M2 的记录见 [m2/status.md](../m2/status.md)。
+更新：2026-12-25。分支 `feat/studio-m0`。第一步基于 `c9e17a8d`，第三步基于 `6db971e9`。M2 的记录见 [m2/status.md](../m2/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 用户 2026-12-25 决定在 M3 之前做这个界面，分三步。规范第 28 节没有它，编号 UI-1 至 UI-3 是这里起的。
@@ -9,9 +9,9 @@
 
 | Task | 状态 | 文件 | 测试命令与 exit code | 证据/风险 | 下一步 |
 |---|---|---|---|---|---|
-| UI-1 开关和接口 | PASS | [ADR-0035](adr/0035-studio-in-pi-web.md)；`app/api/studio/`，`lib/studio-*.ts`，`packages/studio-core/src/project/overview.ts` | `app/api/studio/*.test.mjs`、`lib/studio-*.test.mjs`、`project-overview.test.mjs`；结果见下 | Agent 的 `read` 工具能让写锁提前放开，见 ADR-0035，留给 UI-3 | UI-2 |
+| UI-1 开关和接口 | PASS | [ADR-0035](adr/0035-studio-in-pi-web.md)；`app/api/studio/`，`lib/studio-*.ts`，`packages/studio-core/src/project/overview.ts` | `app/api/studio/*.test.mjs`、`lib/studio-*.test.mjs`、`project-overview.test.mjs`；结果见下 | Agent 的 `read` 工具能让写锁提前放开，UI-3 已处理 | UI-2 |
 | UI-2 界面：资源、绑定、预览、应用 | PASS | [ADR-0036](adr/0036-studio-tab.md)；`components/studio/`，`e2e/studio.mjs` | `components/studio/*.test.mjs`、`e2e/studio.mjs`；结果见下 | 每次回到窗口都要一次预览，已应用的文件多时要几秒 | 主管审计 |
-| UI-3 Pi 读取应用好的 Skill | NOT RUN | — | — | — | 依赖 UI-2 |
+| UI-3 Pi 读取应用好的 Skill | PASS | [ADR-0037](adr/0037-skills-for-pi.md)；`lib/studio-session.ts`，`lib/studio-skills.ts`，`packages/studio-core/src/project/applied-skills.ts` | `app/api/studio/skills.test.mjs`、`project-skills.test.mjs`、`lib/studio-lock-file.test.mjs`、`e2e/studio.mjs`；结果见下 | 50 个 Skill 加一个 180 MB 的，每次开始多 1.15 秒；第三方扩展的工具仍能碰写锁文件 | 主管审计 |
 
 ### UI-1 的运行结果
 
@@ -80,6 +80,42 @@ NOT RUN：CI 上的新步骤，`e2e/run.mjs`，仓库全量测试，真实的手
 修正一处设计：两个列表原来每行标出“许可不明”。真实数据中 110 个 Skill 有 96 个没写许可，满屏警告等于没有。现在只在详情和预览中说一次，为它给索引加的一次迁移也一并撤掉。修正后重新编译并走完了上面的流程。
 
 根目录全量测试 5345 项：Node 22.22.3 通过 5342、0 失败、3 跳过；Node 25.8.2 通过 5340、失败 2、3 跳过。失败的是已知的 `lib/plantuml.test.mjs`，和高负载时超时的 `lib/mcp-test.test.mjs` 1 项，后者单独重跑 3 次都通过。CI 新增的端到端步骤、Safari、Firefox、真实手机、屏幕朗读：NOT RUN，也还没有别人用过。
+
+### UI-3 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 4 至 11。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `lib/` 中的 `rpc-manager`、`subagent`、`side`、`skill`、`studio`、`startup`、`builtin`、`mcp-read-only`、`project-trust`、`project-command`、`chat-only`、`pi-packages`、`agent-docs`、`i18n`，`app/api/` 中的 `studio`、`skills`、`agent`，`components/` 中的 `studio`、`AppShell`、`Skills`，`studio-core` 的全部测试 | 25.8.2、22.22.3 | 0、0 | 各 1361 项，1360 通过，1 跳过；344 秒、353 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误 |
+| `npm run lint` | 25.8.2 | 0 | 1 个已知的警告 |
+| `node e2e/studio.mjs`（在仓库外的副本里，`next dev`） | 25.8.2 | 0 | 新增：应用一个 Skill，看到提示，重新加载，会话有了 `/skill:` 命令 |
+
+- 新增 14 项测试，约 20 秒：`skills.test.mjs` 9 项，`project-skills.test.mjs` 4 项，`studio-lock-file.test.mjs` 1 项；另有 `StudioPanel.test.mjs` 1 项。
+- 逐一破坏实现 21 处。起初有 2 处没有被发现：记录指向项目里另一份相同的内容，补了断言后能发现；应用之后立刻忘记那条提示，只有 `e2e/studio.mjs` 能发现，已实际验证。
+- 改动的原有测试：`off.test.mjs` 多了会话和 Skill 列表的一段；`studio-lock-file.test.mjs` 的一个辅助函数多了参数；`StudioPanel.test.mjs` 的公共属性多了两个；`e2e/studio.mjs` 多了一段，它的样例 Skill 换成有 `name` 和 `description` 的。没有放宽的。
+- 真实的浏览器（Chromium，`next dev`，一个把系统提示词中的 Skill 列表原样回答的假模型）：应用之后，打开着的会话仍回答没有；按提示里的按钮重新加载后有了；`/skill:` 菜单在旧会话和新会话的输入框里都有，发出后带着正文；设置里能看到来自哪个路径，开关回答“只读”；改动目录之后，新会话说明没有加载和原因。页面没有报错。
+- 耗时见 ADR-0037。
+
+NOT RUN：仓库全量测试，`next build`，`e2e/run.mjs`，CI，真实的模型，`grep` 和 `find` 工具碰写锁文件（它们启动别的程序，要先下载），Linux，Windows。
+
+### UI-3 的审计
+
+主管通读全部新代码和对上游文件的改动，用 Pi Web 自己的会话代码和假的模型另写脚本：
+
+| 攻击 | 结果 |
+|---|---|
+| 45 秒里不停换版本应用（48 次），同时启动或重新载入会话 133 次 | 没有一次启动失败；提示中的说明与目录的版本始终一致；1 次恰好碰上文件正在改，那次没有载入，并给出提示；安静下来后照常载入 |
+| 用户 30 个真实 Skill 的副本（经同意，在仓库外） | 全部出现在系统提示和 `/skill:` 命令中，Pi 没有诊断；连同首次载入代码，会话启动 3.3 秒；关掉 Studio 后一个都没有 |
+
+产品代码没有要修正的。
+
+根目录全量测试 5360 项：Node 22.22.3 通过 5357、0 失败、3 跳过；Node 25.8.2 通过 5356、失败 1、3 跳过，失败的是已知的 `lib/plantuml.test.mjs`。`tsc` 只有 4 个已知的旧错误，lint 只有 1 条来自上游测试工具的警告。
+
+### 小界面的结论
+
+三步都已完成。没有验证的：真实的模型、Windows、Safari、Firefox、真实手机、屏幕朗读，也还没有别人用过。求解程序仍要自己编译。
 
 ## 规范中的矛盾
 
