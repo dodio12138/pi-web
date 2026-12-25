@@ -10,10 +10,11 @@ import { Compile } from "typebox/compile";
 import { canonicalize } from "#protocol/canonical.ts";
 import { decodeJson } from "#protocol/decode.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
+import { StudioIdSchema, type StudioId } from "#protocol/ids.ts";
 import { BlobDigestSchema, SchemaVersionSchema } from "#protocol/schema/common.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { assessSchemaVersion, SCHEMA_VERSION } from "#protocol/version.ts";
-import { DEFAULT_BUSY_TIMEOUT_MS, assertDatabasePath, databaseFileState, notCreatedYet, openConnection } from "#storage/connection.ts";
+import { DEFAULT_BUSY_TIMEOUT_MS, assertDatabasePath, assertNoOrphans, databaseFileState, notCreatedYet, openConnection } from "#storage/connection.ts";
 import { type DatabaseDefinition, inspectHistory } from "#storage/definition.ts";
 import { nodeSqliteDriver, type SqlConnection, type SqlDriver } from "#storage/driver.ts";
 import { damaged } from "#storage/errors.ts";
@@ -25,6 +26,8 @@ const BackupManifestSchema = strictObject({
   databaseVersion: Type.Integer({ minimum: 1 }),
   sizeBytes: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
   digest: BlobDigestSchema,
+  /** The Studio it belongs to, when whoever made it said so. */
+  studioId: Type.Optional(StudioIdSchema),
 });
 export type BackupManifest = Static<typeof BackupManifestSchema>;
 const manifestValidator = Compile(BackupManifestSchema);
@@ -36,10 +39,6 @@ export function assertIntact(connection: SqlConnection): void {
   const problems = connection.all<{ integrity_check: string }>("PRAGMA integrity_check(1)");
   if (problems.length !== 1 || problems[0].integrity_check !== "ok") throw damaged("The database failed SQLite's integrity check.");
   assertNoOrphans(connection);
-}
-
-export function assertNoOrphans(connection: SqlConnection): void {
-  if (connection.get("PRAGMA foreign_key_check")) throw damaged("The database has rows whose foreign key points nowhere.");
 }
 
 async function digestFile(path: string): Promise<{ digest: string; sizeBytes: number }> {
@@ -66,7 +65,7 @@ function verifyCopy(driver: SqlDriver, path: string, definition: DatabaseDefinit
 }
 
 /** Copies an open database to `target`, which must not exist, and verifies the copy before it gets its name. */
-export async function copyDatabase(driver: SqlDriver, source: SqlConnection, definition: DatabaseDefinition, target: string): Promise<BackupManifest> {
+export async function copyDatabase(driver: SqlDriver, source: SqlConnection, definition: DatabaseDefinition, target: string, studioId?: StudioId<"studio">): Promise<BackupManifest> {
   assertDatabasePath(target);
   await assertFreeTarget(target);
   await assertFreeTarget(manifestPath(target));
@@ -84,7 +83,7 @@ export async function copyDatabase(driver: SqlDriver, source: SqlConnection, def
       copy.close();
     }
     const databaseVersion = verifyCopy(driver, temporary, definition);
-    const manifest = { schemaVersion: 1, database: definition.name, databaseVersion, ...(await digestFile(temporary)) } as BackupManifest;
+    const manifest = { schemaVersion: 1, database: definition.name, databaseVersion, ...(await digestFile(temporary)), ...(studioId === undefined ? {} : { studioId }) } as BackupManifest;
     await writeFile(temporaryManifest, `${canonicalize(manifest)}\n`, { flag: "wx", mode: 0o600 });
     // The manifest goes last: a backup without one is not finished, and restoring refuses it.
     await publishFile(temporary, target);
@@ -93,8 +92,9 @@ export async function copyDatabase(driver: SqlDriver, source: SqlConnection, def
   } catch (error) {
     throw fileError(error);
   } finally {
-    await removeDatabaseFiles(temporary);
-    await rm(temporaryManifest, { force: true });
+    // A leftover is no reason to call failed what was done.
+    await removeDatabaseFiles(temporary).catch(() => {});
+    await rm(temporaryManifest, { force: true }).catch(() => {});
   }
 }
 
@@ -102,12 +102,14 @@ export interface BackupOptions {
   path: string;
   definition: DatabaseDefinition;
   target: string;
+  /** Goes into the manifest, for `restoreDatabase` to compare. */
+  studioId?: StudioId<"studio">;
   busyTimeoutMs?: number;
   driver?: SqlDriver;
 }
 
 /** Backs up a database while other processes keep using it. */
-export async function backupDatabase({ path, definition, target, busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS, driver = nodeSqliteDriver }: BackupOptions): Promise<BackupManifest> {
+export async function backupDatabase({ path, definition, target, studioId, busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS, driver = nodeSqliteDriver }: BackupOptions): Promise<BackupManifest> {
   const state = databaseFileState(path);
   if (state === "missing") throw new StudioError("SOURCE_UNAVAILABLE", { reason: "missingContent" });
   if (state === "empty") throw notCreatedYet();
@@ -116,7 +118,7 @@ export async function backupDatabase({ path, definition, target, busyTimeoutMs =
     source.exec("BEGIN");
     if (inspectHistory(source, definition) === 0) throw notCreatedYet();
     source.exec("ROLLBACK");
-    return await copyDatabase(driver, source, definition, target);
+    return await copyDatabase(driver, source, definition, target, studioId);
   } finally {
     source.close();
   }
@@ -147,6 +149,8 @@ export interface RestoreOptions {
   definition: DatabaseDefinition;
   /** Must not exist: a restore never replaces a database. */
   target: string;
+  /** Refuses a backup of another Studio, or one that does not say whose it is. */
+  studioId?: StudioId<"studio">;
   driver?: SqlDriver;
 }
 
@@ -155,11 +159,14 @@ export interface RestoreOptions {
  * that what was checked is what is used. An older version is restored as it is;
  * `migrateDatabase` brings it forward.
  */
-export async function restoreDatabase({ backup, definition, target, driver = nodeSqliteDriver }: RestoreOptions): Promise<BackupManifest> {
+export async function restoreDatabase({ backup, definition, target, studioId, driver = nodeSqliteDriver }: RestoreOptions): Promise<BackupManifest> {
   assertDatabasePath(backup);
   assertDatabasePath(target);
   await assertFreeTarget(target);
   const manifest = await readManifest(backup, definition);
+  if (studioId !== undefined && manifest.studioId !== studioId) {
+    throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This backup belongs to another Studio, or does not say to which." });
+  }
   const temporary = temporaryPath(target);
   try {
     await copyFile(backup, temporary);
@@ -173,6 +180,7 @@ export async function restoreDatabase({ backup, definition, target, driver = nod
   } catch (error) {
     throw fileError(error);
   } finally {
-    await removeDatabaseFiles(temporary);
+    // A leftover is no reason to call failed what was done.
+    await removeDatabaseFiles(temporary).catch(() => {});
   }
 }

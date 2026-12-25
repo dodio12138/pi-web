@@ -4,7 +4,8 @@
 // begins with nothing, so none ever holds what another one's record holds.
 
 import { basename, dirname, resolve } from "node:path";
-import { changeContext, readContext, type ReadHandle } from "#context/database.ts";
+import { endKey, noteDeletion } from "#context/closings.ts";
+import { changeContext, eraseDeleted, readContext, type ReadHandle } from "#context/database.ts";
 import { StudioError, type PublicError } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { createId, isId, type StudioId } from "#protocol/ids.ts";
@@ -29,6 +30,9 @@ export interface SessionRow {
 export const revisionOf = ({ byte_length: byteLength, digest }: SessionRow): SessionRevision | null =>
   (byteLength === null || digest === null ? null : { byteLength, digest });
 
+const COUNTS = `(SELECT count(*) FROM source_events WHERE session_id = sessions.session_id) AS events,
+  (SELECT count(*) FROM branches WHERE session_id = sessions.session_id) AS branches`;
+
 /** The same for what is hidden and what does not exist. */
 export const hidden = () => new StudioError("NOT_FOUND_OR_DENIED", {});
 
@@ -43,12 +47,16 @@ export function sessionFor(handle: ReadHandle, sessionId: string, projectId: Stu
   return row;
 }
 
+/** Left out by mistake, a project must not mean the owner. One that is not registered gets the answer that everybody gets for what they may not see. */
+async function assertReader(studioRoot: string, projectId: StudioId<"project"> | null): Promise<void> {
+  if (projectId !== null) await readProject(studioRoot, projectId).catch((error: unknown) => { throw error instanceof StudioError && error.code === "NOT_FOUND_OR_DENIED" ? hidden() : error; });
+}
+
 /** Reads what belongs to one session, for whom it is asked. */
 export async function readFor<T>(
   { studioRoot, projectId, sessionId }: SessionRequest, work: (handle: ReadHandle, row: SessionRow) => T,
 ): Promise<T> {
-  // Left out by mistake, it must not mean the owner.
-  if (projectId !== null) await readProject(studioRoot, projectId);
+  await assertReader(studioRoot, projectId);
   const found = await readContext(studioRoot, (handle) => ({ value: work(handle, sessionFor(handle, sessionId, projectId)) }));
   if (!found) throw hidden();
   return found.value;
@@ -142,11 +150,14 @@ export async function assignSession({ studioRoot, host, path, projectId, restart
     ({ status, isWritten, sessionId, hostSessionId, closes: open ? { sessionId: open.session_id, projectId: open.project_id } : null, folder });
 
   if (!apply) return answer(await readContext(studioRoot, decide) ?? { status: "new", row: undefined, open: undefined }, false);
-  return changeContext(studioRoot, (handle) => {
+  return changeContext(studioRoot, (handle, { ended }) => {
     const decision = decide(handle);
     const { status, row, open } = decision;
     if (status === "conflict" || status === "unchanged") return answer(decision, false);
-    const now = new Date().toISOString();
+    // Each time in a project has a beginning of its own, whatever the clock says: by it the log of what ended knows it.
+    let time = Date.now();
+    while (row && ended.has(endKey({ session_id: row.session_id, assigned_at: new Date(time).toISOString() }))) time += 1;
+    const now = new Date(time).toISOString();
     if (open) handle.run("UPDATE sessions SET ended_at = ?, path = NULL WHERE session_id = ?", now, open.session_id);
     if (row) {
       handle.run("UPDATE sessions SET path = ?, ended_at = NULL, assigned_at = ? WHERE session_id = ?", place, status === "moved" ? row.assigned_at : now, row.session_id);
@@ -173,6 +184,34 @@ export async function removeSession({ studioRoot, sessionId, apply = false }: { 
   return { status: apply && !isWritten ? "unchanged" : "changed", isWritten, projectId };
 }
 
+export interface Deletion {
+  /** `unchanged`: it was deleted before. */
+  status: "changed" | "unchanged";
+  isWritten: boolean;
+  /** What goes, or null when it is gone. */
+  record: { projectId: StudioId<"project">; hostSessionId: string; events: number; branches: number; isInProject: boolean } | null;
+}
+
+/**
+ * Deletes one record for good, for the Studio's owner: nobody reads it again,
+ * also not from an older backup. If it is in its project, this takes it out.
+ * The host's session file stays, and can be assigned again as a new record.
+ */
+export async function deleteSession({ studioRoot, sessionId, apply = false }: { studioRoot: string; sessionId: StudioId<"session">; apply?: boolean }): Promise<Deletion> {
+  const found = await readContext(studioRoot, (handle, { deleted }) => {
+    if (deleted.has(sessionId)) return { record: null };
+    const row = sessionFor(handle, sessionId, null);
+    const { events, branches } = handle.get<{ events: number; branches: number }>(`SELECT ${COUNTS} FROM sessions WHERE session_id = ?`, sessionId)!;
+    return { record: { projectId: row.project_id, hostSessionId: row.host_session_id, events, branches, isInProject: row.ended_at === null } };
+  });
+  if (!found) throw hidden();
+  // The log comes first. From then on every other command does the rest, too, if this one is stopped.
+  const isWritten = apply && await noteDeletion(studioRoot, sessionId);
+  if (apply) await eraseDeleted(studioRoot);
+  const { record } = found;
+  return { status: record === null || (apply && !isWritten) ? "unchanged" : "changed", isWritten, record };
+}
+
 export interface ListedSession {
   sessionId: StudioId<"session">;
   projectId: StudioId<"project">;
@@ -196,11 +235,9 @@ const STATES = { same: "current", appended: "grown", stale: "stale" } as const;
 
 /** The sessions of a project; with `null` every record there is. Looks at each file, and records nothing. */
 export async function listSessions({ studioRoot, host, projectId }: { studioRoot: string; host: SessionHost; projectId: StudioId<"project"> | null }): Promise<ListedSession[]> {
-  if (projectId !== null) await readProject(studioRoot, projectId);
+  await assertReader(studioRoot, projectId);
   const rows = await readContext(studioRoot, (handle) => handle.all<SessionRow & { events: number; branches: number }>(`
-    SELECT sessions.*, (SELECT count(*) FROM source_events WHERE session_id = sessions.session_id) AS events,
-      (SELECT count(*) FROM branches WHERE session_id = sessions.session_id) AS branches
-    FROM sessions WHERE ${projectId === null ? "?" : "project_id = ? AND ended_at"} IS NULL ORDER BY assigned_at, session_id`, projectId)) ?? [];
+    SELECT sessions.*, ${COUNTS} FROM sessions WHERE ${projectId === null ? "?" : "project_id = ? AND ended_at"} IS NULL ORDER BY assigned_at, session_id`, projectId)) ?? [];
   const listed: ListedSession[] = [];
   for (const row of rows) {
     const revision = revisionOf(row);

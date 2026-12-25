@@ -8,7 +8,7 @@ import { StudioError, invalid } from "#protocol/errors.ts";
 import { assertSupportedPlatform } from "#protocol/fs-path.ts";
 import { type DatabaseDefinition, assertStillOpens, inspectHistory, latestVersion, newerThanBuild, readUserVersion } from "#storage/definition.ts";
 import { nodeSqliteDriver, type SqlConnection, type SqlDriver, type SqlRow, type SqlValue } from "#storage/driver.ts";
-import { damaged, sqliteCode } from "#storage/errors.ts";
+import { damaged, isBusy, sqliteCode } from "#storage/errors.ts";
 import { assertHandleStatement } from "#storage/sql-script.ts";
 
 export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
@@ -99,6 +99,10 @@ function setting(connection: SqlConnection, name: string): SqlValue {
 export function setForeignKeys(connection: SqlConnection, on: boolean): void {
   connection.exec(`PRAGMA foreign_keys = ${on ? "ON" : "OFF"}`);
   if (setting(connection, "foreign_keys") !== (on ? 1 : 0)) throw unsupported("storage.foreignKeys");
+}
+
+export function assertNoOrphans(connection: SqlConnection): void {
+  if (connection.get("PRAGMA foreign_key_check")) throw damaged("The database has rows whose foreign key points nowhere.");
 }
 
 function setQueryOnly(connection: SqlConnection, on: boolean): void {
@@ -278,6 +282,39 @@ export class StudioDatabase {
       if (this.#connection.inTransaction) assertStillOpens(this.#connection, this.definition);
       commit(this.#connection);
     });
+  }
+
+  /**
+   * `transaction` for taking out many rows. SQLite would search a table without
+   * a fitting index for what points at each of them; one check at the end does
+   * instead, so `work` must take out whatever refers to them.
+   */
+  remove<T>(work: (handle: WriteHandle) => T): T {
+    setForeignKeys(this.#connection, false);
+    try {
+      return this.#within("write", work, () => {
+        assertNoOrphans(this.#connection);
+        assertStillOpens(this.#connection, this.definition);
+        commit(this.#connection);
+      });
+    } finally {
+      setForeignKeys(this.#connection, true);
+    }
+  }
+
+  /**
+   * Writes the whole file anew and empties the journal. `secure_delete` alone
+   * leaves pieces of removed rows where SQLite had moved them between pages.
+   * False when another process kept it from being finished.
+   */
+  compact(): boolean {
+    try {
+      this.#connection.exec("VACUUM");
+      return this.#connection.get<{ busy: number }>("PRAGMA wal_checkpoint(TRUNCATE)")!.busy === 0;
+    } catch (error) {
+      if (isBusy(error)) return false;
+      throw error;
+    }
   }
 
   close(): void {

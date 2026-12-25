@@ -2,7 +2,7 @@
 // changed afterwards. The rows are the ledger as well, so the two cannot differ.
 // The text is read from the session file each time and checked.
 
-import { changeContext, type ReadHandle, type WriteHandle } from "#context/database.ts";
+import { ATTEMPTS, changeContext, type ReadHandle, type WriteHandle } from "#context/database.ts";
 import { hidden, openFile, placeOf, readFor, revisionOf, sessionFor, type SessionRequest, type SessionRow } from "#context/sessions.ts";
 import { parseDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
@@ -23,9 +23,6 @@ async function openRecorded(host: SessionHost, row: SessionRow): Promise<HostSes
     throw error;
   }
 }
-
-/** How often another process may be faster before this one gives up. */
-const ATTEMPTS = 10;
 
 function ledgerOf(handle: ReadHandle, row: SessionRow): SessionLedger {
   const events = handle.all<{ host_event_id: string; event_id: StudioId<"event">; seq: number }>("SELECT host_event_id, event_id, seq FROM source_events WHERE session_id = ?", row.session_id);

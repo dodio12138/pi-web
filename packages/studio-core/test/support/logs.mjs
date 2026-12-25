@@ -113,9 +113,10 @@ async function recordedSteps(studioRoot, work, before = () => {}) {
 /**
  * One change against everything that can interrupt it. `prepare()` gives a new
  * root, `work(root)` makes the change here and `job`, or what it gives for the root, in a worker, `read(root)`
- * gives the state; it must be one of `old` and `next`, and `next` after a repeat.
+ * gives the state; it must be one of `old` and `next`, and `next` after a repeat. `codes`: how each step fails;
+ * `only`: the steps to look at, when others do it for the rest.
  */
-export async function assertSurvivesInterruption(t, { prepare, work, job, read, old, next, verify = () => {} }) {
+export async function assertSurvivesInterruption(t, { prepare, work, job, read, old, next, verify = () => {}, codes = ["ENOSPC", "EACCES", "EIO"], only = /^/ }) {
   const steps = await recordedSteps(await prepare(), work);
   const finish = async (studioRoot, message) => {
     assert.ok([old, next].includes(await read(studioRoot)), message);
@@ -123,8 +124,9 @@ export async function assertSurvivesInterruption(t, { prepare, work, job, read, 
     assert.equal(await read(studioRoot), next, message);
     await verify(studioRoot, message);
   };
-  for (const [index, step] of steps.entries()) {
-    for (const code of ["ENOSPC", "EACCES", "EIO"]) {
+  const chosen = [...steps.entries()].filter(([, step]) => only.test(step));
+  for (const [index, step] of chosen) {
+    for (const code of codes) {
       const studioRoot = await prepare();
       const error = await recordedSteps(studioRoot, work, (at) => { if (at === index) throw systemError(code); }).then(() => null, (reason) => reason);
       const message = `${code} at ${step}: ${error?.stack}`;
@@ -148,7 +150,7 @@ export async function assertSurvivesInterruption(t, { prepare, work, job, read, 
     await finish(studioRoot, `killed before ${step}`);
   };
   // Killed before a flush or before the step after it, a process leaves the same files.
-  const stops = [...steps.entries()].filter(([, step]) => !step.startsWith("sync"));
+  const stops = chosen.filter(([, step]) => !step.startsWith("sync"));
   assert.ok(stops.some(([, step]) => /^(link|rename) /.test(step)));
   // A few processes at a time: this machine may be busy.
   for (let start = 0; start < stops.length; start += 4) await Promise.all(stops.slice(start, start + 4).map(kill));

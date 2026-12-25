@@ -5,10 +5,15 @@
 // It is the only copy of who may read which session and of what was recorded,
 // so nothing here drops it or takes a damaged one for an empty one. What was
 // said stays in the session files.
+//
+// It may be older than it looks: a backup that somebody put back. So before
+// anybody reads or changes it, it is brought in line with the log of what was
+// taken out and deleted (M3-ADR-0039).
 
+import { type Closings, type End, beginClosings, endKey, noteEnds, readClosings } from "#context/closings.ts";
 import { StudioError } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
-import { ensureDirectory, fileError, publishFile, removeDatabaseFiles, temporaryPath } from "#storage/files.ts";
+import { ensureDirectory, fileError, publishFile, removeDatabaseFiles, removeTemporaries, temporaryPath } from "#storage/files.ts";
 import { defineDatabase, migrateDatabase, openDatabase, type ReadHandle, type StudioDatabase, type WriteHandle } from "#storage/index.ts";
 
 export type { ReadHandle, WriteHandle };
@@ -83,27 +88,27 @@ const isMissing = (error: unknown) => error instanceof StudioError && error.code
 function named(error: unknown): unknown {
   if (!(error instanceof StudioError) || !["INTEGRITY_FAILED", "UNSUPPORTED_VERSION", "RECOVERY_REQUIRED"].includes(error.code)) return error;
   // It gets its name when it is complete, so an empty one was not left by an interruption.
-  const message = error.code === "RECOVERY_REQUIRED" ? "The database is empty, which it never was. Restore a backup." : error.message;
+  const message = error.code === "RECOVERY_REQUIRED" ? "The database is empty, which it never was. Restore a backup."
+    : (error as StudioError<"UNSUPPORTED_VERSION">).details.direction === "older" ? "An older build wrote this database. Upgrade it with: studio session upgrade" : error.message;
   return new StudioError(error.code, error.details, { message: `${CONTEXT_FILE}: ${message}`, cause: error });
 }
 
 /** Opens it, or gives null when there is none. */
-function openIfThere(path: string): StudioDatabase | null {
+export function openIfThere(path: string, definition = contextDatabase): StudioDatabase | null {
   try {
-    return openDatabase({ path, definition: contextDatabase });
+    return openDatabase({ path, definition });
   } catch (error) {
     if (isMissing(error)) return null;
     throw named(error);
   }
 }
 
-function using<T>(db: StudioDatabase, work: (db: StudioDatabase) => T): T {
+/** Its errors say which database they are about. */
+function inDatabase<T>(work: () => T): T {
   try {
-    return work(db);
+    return work();
   } catch (error) {
     throw named(error);
-  } finally {
-    db.close();
   }
 }
 
@@ -121,23 +126,128 @@ async function create(path: string): Promise<void> {
   }
 }
 
-const contextPath = async (studioRoot: string) => (await resolveInsideRoot(studioRoot, CONTEXT_FILE)).absolutePath;
+export const contextPath = async (studioRoot: string) => (await resolveInsideRoot(studioRoot, CONTEXT_FILE)).absolutePath;
 
-/** Reads in one transaction. Null when no session was ever assigned: reading makes no database. */
-export async function readContext<T>(studioRoot: string, work: (handle: ReadHandle) => T): Promise<T | null> {
-  const db = openIfThere(await contextPath(studioRoot));
-  return db && using(db, () => db.read(work));
+interface Assigned extends End {
+  ended_at: string | null;
 }
 
-/** Changes it in one transaction, all or nothing, and makes it before the first change. */
-export async function changeContext<T>(studioRoot: string, work: (handle: WriteHandle) => T): Promise<T> {
-  const path = await contextPath(studioRoot);
-  let db = openIfThere(path);
-  if (!db) {
-    await ensureDirectory(studioRoot, DATABASE_DIRECTORY);
-    await create(path);
-    db = openDatabase({ path, definition: contextDatabase });
+/** Where the database and the log of what ended differ. */
+export function differences(handle: ReadHandle, { deleted, ended }: Closings) {
+  const rows = handle.all<Assigned>("SELECT session_id, assigned_at, ended_at FROM sessions");
+  const left = rows.filter((row) => !deleted.has(row.session_id));
+  const isNoted = (row: Assigned) => ended.has(endKey(row));
+  return {
+    /** Deleted since, but still here. */
+    deleted: rows.filter((row) => deleted.has(row.session_id)).map((row) => row.session_id),
+    /** Taken out since, but still in the project here. */
+    ended: left.filter((row) => row.ended_at === null && isNoted(row)),
+    /** Taken out here, and not in the log yet. */
+    unnoted: left.filter((row) => row.ended_at !== null && !isNoted(row)),
+  };
+}
+
+/** Takes out of the database what the log says is gone. */
+export function settle(db: StudioDatabase, closings: Closings): void {
+  db.remove((handle) => {
+    const { deleted, ended } = differences(handle, closings);
+    for (const table of ["source_events", "branches", "sessions"]) for (const id of deleted) handle.run(`DELETE FROM ${table} WHERE session_id = ?`, id);
+    for (const row of ended) handle.run("UPDATE sessions SET ended_at = ?, path = NULL WHERE session_id = ?", closings.ended.get(endKey(row))!, row.session_id);
+  });
+}
+
+/** How often another process may be faster before this one gives up. */
+export const ATTEMPTS = 10;
+
+interface Context {
+  db: StudioDatabase;
+  closings: Closings;
+}
+
+/** Opens it with the log beside it, or gives null when there is none. */
+async function openContext(studioRoot: string): Promise<Context | null> {
+  const { absolutePath, type } = await resolveInsideRoot(studioRoot, CONTEXT_FILE);
+  // The log first: when that is damaged, the database is not even opened.
+  const known = type === "file" ? await readClosings(studioRoot) : null;
+  const db = openIfThere(absolutePath);
+  return db && { db, closings: known ?? await readClosings(studioRoot) };
+}
+
+/** Runs `work` in a transaction that begins with the database and the log in line. */
+async function inLine<T>(studioRoot: string, { db, closings: known }: Context, access: "read" | "transaction", work: (handle: WriteHandle, closings: Closings) => T): Promise<T> {
+  let closings = known;
+  for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+    const done = inDatabase(() => db[access]((handle) => {
+      const found = differences(handle, closings);
+      return Object.values(found).some((rows) => rows.length > 0) ? { found } : { value: work(handle as WriteHandle, closings) };
+    }));
+    if (done.found === undefined) return done.value;
+    // A command was stopped, another process is just at it, or somebody put an older database back.
+    const { deleted, ended, unnoted } = done.found;
+    if (deleted.length + ended.length > 0) inDatabase(() => settle(db, closings));
+    if (deleted.length > 0) inDatabase(() => db.compact());
+    await noteEnds(studioRoot, unnoted);
+    closings = await readClosings(studioRoot);
   }
-  const opened = db;
-  return using(opened, () => opened.transaction(work));
+  throw new StudioError("SOURCE_UNAVAILABLE", { reason: "busy" }, { message: "Other processes keep changing which sessions are in a project.", retryable: true });
+}
+
+/** Reads in one transaction. Null when no session was ever assigned: reading makes no database. */
+export async function readContext<T>(studioRoot: string, work: (handle: ReadHandle, closings: Closings) => T): Promise<T | null> {
+  const context = await openContext(studioRoot);
+  if (!context) return null;
+  try {
+    return await inLine(studioRoot, context, "read", work);
+  } finally {
+    context.db.close();
+  }
+}
+
+/** For what failed after the change itself was made. */
+const unfinished = (message: string) => (cause?: unknown) => new StudioError("UNKNOWN", {}, { message: `${message} Do the same again.`, retryable: true, cause });
+const notNoted = unfinished("The change was made, but it is not certain that it holds after an older backup is restored.");
+
+/** Changes it in one transaction, all or nothing, and makes it before the first change. */
+export async function changeContext<T>(studioRoot: string, work: (handle: WriteHandle, closings: Closings) => T): Promise<T> {
+  let context = await openContext(studioRoot);
+  if (!context) {
+    await ensureDirectory(studioRoot, DATABASE_DIRECTORY);
+    // First: a database without the log is one whose log was lost.
+    await beginClosings(studioRoot);
+    const path = await contextPath(studioRoot);
+    await create(path);
+    context = { db: openDatabase({ path, definition: contextDatabase }), closings: await readClosings(studioRoot) };
+  }
+  const { db } = context;
+  try {
+    const { result, closings } = await inLine(studioRoot, context, "transaction", (handle, known) => ({ result: work(handle, known), closings: known }));
+    const { unnoted } = inDatabase(() => db.read((handle) => differences(handle, closings)));
+    await noteEnds(studioRoot, unnoted).catch((error: unknown) => { throw notNoted(error); });
+    return result;
+  } finally {
+    db.close();
+  }
+}
+
+const notErased = unfinished("It is deleted, and nothing of it can be read or restored here. But its bytes may still be in the database's files, because of a failure or because another process is using them.");
+
+/** Leaves nothing of what was deleted in the database's files. */
+export async function eraseDeleted(studioRoot: string): Promise<void> {
+  const path = await contextPath(studioRoot);
+  let isErased = false;
+  try {
+    const db = openIfThere(path);
+    if (!db) return;
+    try {
+      settle(db, await readClosings(studioRoot));
+      isErased = db.compact();
+    } finally {
+      db.close();
+    }
+    // Of a restoring that was killed. None can be at work here: it needs a database that is missing or damaged.
+    await removeTemporaries(path);
+  } catch (error) {
+    throw notErased(error);
+  }
+  if (!isErased) throw notErased();
 }

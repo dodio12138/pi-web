@@ -51,6 +51,7 @@ export function onDiskSteps(root, before) {
     mkdir: async (real, path, ...rest) => { await step("mkdir", path); return real(path, ...rest); },
     link: async (real, from, to) => { await step("link", from, to); return real(from, to); },
     symlink: async (real, to, path) => { await step("symlink", path); return real(to, path); },
+    copyFile: async (real, from, to, ...rest) => { await step("copy", to); return real(from, to, ...rest); },
     rename: async (real, from, to) => { await step("rename", from, to); return real(from, to); },
     rm: async (real, path, ...rest) => { await step("rm", path); return real(path, ...rest); },
     unlink: async (real, path) => { await step("unlink", path); return real(path); },

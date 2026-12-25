@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { link, lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
@@ -9,6 +9,12 @@ import { SIDECARS } from "#storage/connection.ts";
 /** A name in the same directory, so that publishing it stays within one file system. */
 export function temporaryPath(target: string): string {
   return join(dirname(target), `.${basename(target)}.tmp-${randomUUID()}`);
+}
+
+/** Removes what killed processes left under names of `temporaryPath`. Only while none can be at work. */
+export async function removeTemporaries(target: string): Promise<void> {
+  const prefix = `.${basename(target)}.tmp-`;
+  for (const name of await readdir(dirname(target))) if (name.startsWith(prefix)) await rm(join(dirname(target), name), { force: true });
 }
 
 export async function removeDatabaseFiles(path: string): Promise<void> {

@@ -36,7 +36,10 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 
 ## Sessions in the Studio (command line only so far)
 - `packages/studio-core/src/context/` keeps which Pi session belongs to which project, and its events, in `.studio/db/context.sqlite` ([ADR 0038](../architecture/m3/adr/0038-sessions-in-studio.md)). No route, component or session of Pi Web uses it yet.
-- It is authoritative: never drop, rebuild or recreate it. A new table is a new migration, and an existing database then needs `migrateDatabase()` with a backup directory before it opens; nothing calls that yet.
+- It is authoritative: never drop, rebuild or recreate it. A new table is a new migration, and an existing database then has to be upgraded by the person (`session upgrade`) before it opens. A table that points at a session also belongs into `settle()`, or deleting fails its check. No virtual table: a search index goes into a rebuildable database of its own, and restoring refuses one here.
+- What was taken out or deleted also stands in `.studio/local/sessions/` ([ADR 0039](../architecture/m3/adr/0039-deletion-and-backups.md)), because an older database may be put back. Reach the database only through `readContext()` and `changeContext()`: they bring it in line with that log first. Deleting writes the log before the database, taking out the database before the log.
+- No old copy of the database may be put below `.studio/`: a deletion has to be gone from every file there.
+- A new exported function of `context/` goes into the table of `test/context-access.test.mjs`.
 - `studio-core` gets the host from the caller (`SessionHost`, implemented by `piSessions` in `packages/studio-adapter-pi`). Do not import the adapter in `src/`.
 - `sessionFor()` alone decides who may read a session. After reading the file, ask again. A grant between projects does not open one.
 - A path stands in `sessions.path` only. `ListedSession.path` and `Assignment.folder` are for the person at the machine: no answer of a route may hold them.

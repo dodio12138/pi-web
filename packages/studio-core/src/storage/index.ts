@@ -8,5 +8,5 @@ export {
 export { type DatabaseDefinition, type Migration, defineDatabase, migrationChecksum } from "#storage/definition.ts";
 export { type SqlConnection, type SqlDriver, type SqlRow, type SqlValue, nodeSqliteDriver } from "#storage/driver.ts";
 export { isBusy, isConstraint } from "#storage/errors.ts";
-export { type MigrateOptions, type MigrationResult, type RebuildOptions, migrateDatabase, rebuildDatabase } from "#storage/migrate.ts";
+export { type MigrateOptions, type MigrationResult, type RebuildOptions, type ReplaceOptions, migrateDatabase, rebuildDatabase, replaceDatabase } from "#storage/migrate.ts";
 export { containsSymbols, indexText, matchQuery } from "#storage/search-text.ts";

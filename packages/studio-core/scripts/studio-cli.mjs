@@ -6,6 +6,7 @@
 // there, or it is certain that the project does not resolve like this; 2 the
 // command line is wrong; 3 there is no answer, only a part of one, or no
 // permission, and the output says why.
+import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { RESOURCE_KINDS, createId, formatResourceKey, isId, isUtcTimestamp, parseResourceKey, toStudioError } from "../src/index.ts";
 import {
@@ -13,7 +14,9 @@ import {
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
 import { adoptProject, applyPlan, bindResource, exportProject, importProject, previewApply, previewExport, previewImport, recoverProject, unbindResource } from "../src/project/index.ts";
-import { assignSession, listSessions, readEntryText, readRecorded, recordSession, removeSession } from "../src/context/index.ts";
+import {
+  assignSession, backupContext, beginNewLog, deleteSession, listSessions, readEntryText, readRecorded, recordSession, removeSession, restoreContext, upgradeContext,
+} from "../src/context/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
 import { piSessions } from "../../studio-adapter-pi/src/index.ts";
@@ -72,6 +75,8 @@ const USAGE = `Usage:
       --restart: the file does not go on from what was recorded; begins a new record, and closes the old one as it is
   studio session remove <session> --studio <root> [--apply]
       takes it out of its project, which then reads nothing of it; the record stays
+  studio session delete <session> --studio <root> [--apply]
+      deletes the record for good, also one that is still in a project; the session file stays where it is
   studio session list --studio <root> [--project <id>]
   studio session record <session> --studio <root> [--apply]
       shows how much is new in the file, and records it with --apply; the text itself stays in the file
@@ -79,6 +84,15 @@ const USAGE = `Usage:
       its branches and events; --branch: only what this branch sees
   studio session text <session> <entry> --studio <root> [--project <id>]
       the text of a recorded entry, from the session file; <entry>: the ID that show prints
+  studio session backup --to <new file> --studio <root>
+      writes the records of all sessions to a file outside .studio/; the session files are not in it
+  studio session restore <backup> --replaced <new file> --studio <root> [--apply]
+      shows what putting the backup in the place of the records would do, and does it with --apply; what was deleted or taken out since stays so
+      --replaced: where the records go that are there now
+  studio session upgrade --to <dir> --studio <root> [--apply]
+      for records of an older build: writes a backup into the directory, and brings them to this version
+  studio session new-log --studio <root> [--apply]
+      only when .studio/local/sessions is lost, which says what was taken out and deleted: begins it anew
 project bind, unbind, recover and export, resolve and apply also take --at <dir>:
       another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
 Every command takes --json.`;
@@ -488,6 +502,35 @@ function assignmentResult(assignment) {
     ],
   };
 }
+const FILE_STAYS = "Pi's session file is not touched: it is still there, and can be assigned again as a new record. Backups you made before still hold the record, but restoring one does not bring it back.";
+function deletionResult(deletion) {
+  const { status, isWritten, record } = deletion;
+  const what = record && `${count(record.events, "event")} and ${record.branches} ${record.branches === 1 ? "branch" : "branches"} of Pi session ${record.hostSessionId}, recorded for ${record.projectId}${record.isInProject ? ", which reads them now" : ""}`;
+  return {
+    code: 0, json: { deletion },
+    lines: status === "unchanged" ? ["It was deleted before. Nothing changed."] : [`${isWritten ? "Deleted for good" : "This would delete for good"}: ${what}.`, FILE_STAYS, ...(isWritten ? [] : [PREVIEWED])],
+  };
+}
+const REPLACED = {
+  backup: "The records that were there are in the file you named, as a backup.", damagedFiles: "The database that was there is damaged. Its files are where you named, as they were.", nothing: "There was no database, so nothing was replaced.",
+};
+function restoringResult(restoring) {
+  const { isWritten, records, deleted, ended, missing, replaced } = restoring;
+  const list = (title, ids) => (ids.length > 0 ? [title, ...some(ids, (id) => id)] : []);
+  return {
+    code: 0, json: { restoring },
+    lines: [
+      `The backup is sound. There ${isWritten ? "are" : "would be"} ${count(records, "record")}.`,
+      ...list("Deleted since the backup, so not restored:", deleted), ...list("Taken out since the backup, so in no project until you assign it again:", ended),
+      ...list(`Not in the backup, so ${isWritten ? "no longer here" : "they would go"}:`, missing ?? []), ...(missing === null ? ["What is there now cannot be read, so this cannot say what the backup lacks."] : []),
+      "What was recorded since the backup can be recorded again from the session files.", isWritten ? REPLACED[replaced] : PREVIEWED,
+    ],
+  };
+}
+function upgradeResult(upgrade) {
+  const { status, isWritten, from, to, backup } = upgrade;
+  return { code: 0, json: { upgrade }, lines: status === "unchanged" ? ["The records are of this version already, or there are none. Nothing changed."] : [`Version ${from} to ${to}.`, isWritten ? `Upgraded. The backup is ${oneLine(basename(backup))}.` : PREVIEWED] };
+}
 const SESSION_STATES = {
   notRecorded: () => "nothing recorded yet", current: () => "recorded", grown: () => "there is more to record", stale: () => "its recorded part changed", removed: () => "taken out",
   unavailable: ({ error }) => `${error.code}: ${error.message}`,
@@ -731,6 +774,37 @@ const COMMANDS = {
       return { code: 0, json: { removal }, lines: status === "unchanged" ? ["It is in no project. Nothing changed."] : [`${isWritten ? "It was" : "It would be"} taken out of ${projectId}, which then reads nothing of it. The record stays.`, ...(isWritten ? [] : [PREVIEWED])] };
     },
   },
+  "session delete": {
+    operands: 1, needs: ["studio"], may: ["apply"],
+    check: ([session]) => isId("session", session),
+    run: async ([sessionId], { studio, apply }) => deletionResult(await deleteSession({ studioRoot: studio, sessionId, apply })),
+  },
+  "session backup": {
+    operands: 0, needs: ["to", "studio"], may: [],
+    async run(_, { studio, to }) {
+      const manifest = await backupContext({ studioRoot: studio, to });
+      return { code: 0, json: { manifest }, lines: [`Backed up and checked: ${manifest.sizeBytes} bytes, ${manifest.digest}. Keep the file and its .manifest.json together. The session files are not in it.`] };
+    },
+  },
+  "session restore": {
+    operands: 1, needs: ["replaced", "studio"], may: ["apply"],
+    run: async ([backup], { studio, replaced, apply }) => restoringResult(await restoreContext({ studioRoot: studio, backup, replaced, apply })),
+  },
+  "session upgrade": {
+    operands: 0, needs: ["to", "studio"], may: ["apply"],
+    run: async (_, { studio, to, apply }) => upgradeResult(await upgradeContext({ studioRoot: studio, to, apply })),
+  },
+  "session new-log": {
+    operands: 0, needs: ["studio"], may: ["apply"],
+    async run(_, { studio, apply }) {
+      const { status, isWritten } = await beginNewLog({ studioRoot: studio, apply });
+      return {
+        code: 0, json: { status, isWritten },
+        lines: status === "unchanged" ? ["The log of what was taken out and deleted is there. Nothing changed."]
+          : ["What was taken out or deleted before is not known any more, so an older backup, or this database if it is one, can bring it back. Look at: studio session list", isWritten ? "A new log begins." : PREVIEWED],
+      };
+    },
+  },
   "session list": {
     operands: 0, needs: ["studio"], may: ["project"],
     async run(_, { studio, project = null }) {
@@ -764,7 +838,7 @@ const COMMANDS = {
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "at", "branch"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "include", ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 

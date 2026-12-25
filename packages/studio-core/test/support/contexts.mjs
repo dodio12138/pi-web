@@ -2,11 +2,11 @@
 // leave a session file is marked, so that a test can look for it anywhere.
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { header, reply, text, user } from "../../../studio-adapter-pi/test/support/sessions.mjs";
 import { piSessions } from "../../../studio-adapter-pi/src/index.ts";
-import { assignSession, readRecorded, recordSession } from "../../src/context/index.ts";
+import { assignSession, backupContext, deleteSession, listSessions, readRecorded, recordSession, removeSession, restoreContext } from "../../src/context/index.ts";
 import { createProject, initStudio } from "../../src/registry/index.ts";
 import { temporaryDirectory } from "./databases.mjs";
 import { withoutFlushes } from "./disk-steps.mjs";
@@ -48,6 +48,27 @@ export async function contextSetting(t, names = ["a", "b"]) {
   };
 }
 
+/** The same, with what a test of deleting and restoring does. */
+export async function copiesSetting(t, names) {
+  const setting = await contextSetting(t, names);
+  const { studioRoot, at, projects, file } = setting;
+  const place = dirname(studioRoot);
+  let count = 0;
+  const fresh = () => join(place, `file-${count += 1}.sqlite`);
+  return {
+    ...setting, place, fresh,
+    session: (id) => file([head({ id }), ...LINES.slice(1)], `${id}.jsonl`),
+    remove: (sessionId) => removeSession({ studioRoot, sessionId, apply: true }),
+    erase: (sessionId) => deleteSession({ studioRoot, sessionId, apply: true }),
+    async backup() {
+      const to = fresh();
+      await backupContext({ studioRoot, to });
+      return to;
+    },
+    restore: (backup, options) => restoreContext({ studioRoot, backup, replaced: fresh(), apply: true, ...options }),
+    listed: async (project) => (await listSessions({ ...at, projectId: project ? projects[project] : null })).map(({ sessionId }) => sessionId).sort(),
+  };
+}
 export const entryIds = ({ events }) => events.filter(({ seq }) => seq > 0).map(({ hostEventId }) => hostEventId);
 
 /** Everything the database's files hold, as they are on the disk. */

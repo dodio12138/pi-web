@@ -54,7 +54,7 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `driver.ts` | 唯一认识 `node:sqlite` 的文件 |
 | `connection.ts` | 打开时的检查、读写事务 |
 | `definition.ts`、`sql-script.ts` | 数据库定义、迁移历史、迁移与句柄的 SQL 限制 |
-| `migrate.ts` | 新建、升级、重建索引 |
+| `migrate.ts` | 新建、升级、重建索引，换成另一份内容 |
 | `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、边写边核对摘要、逐级建目录并刷盘 |
 | `search-text.ts` | 中文切分、安全的查询、含符号的词的核对 |
 | `errors.ts` | SQLite 结果码到 `StudioError` |
@@ -246,7 +246,9 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 单独的入口。哪个会话属于哪个项目，记录了它的哪些事件。存在 `.studio/db/context.sqlite`，不能重建，要备份。正文不在里面，每次从会话文件读。
 
 ```ts
-import { assignSession, listSessions, readEntryText, readRecorded, readSpanText, recordSession, removeSession } from "studio-core/context";
+import {
+  assignSession, backupContext, deleteSession, listSessions, readEntryText, readRecorded, readSpanText, recordSession, removeSession, restoreContext, upgradeContext,
+} from "studio-core/context";
 import { piSessions } from "studio-adapter-pi";
 
 const options = { studioRoot, host: piSessions };
@@ -256,17 +258,24 @@ await listSessions({ ...options, projectId });                    // 每个会�
 await readRecorded({ studioRoot, projectId, sessionId, branchId }); // 分支和事件；有 branchId 时只有这个分支看得到的
 await readEntryText({ ...options, projectId, sessionId, entryId }); // 与记录的摘要核对；readSpanText 读一个 SourceSpan
 await removeSession({ studioRoot, sessionId, apply: true });      // 项目从此读不到，记录还在
+await deleteSession({ studioRoot, sessionId, apply: true });      // 永久删除这份记录，恢复旧备份也不会回来；会话文件不动
+await backupContext({ studioRoot, to });                          // to：.studio/ 以外的新文件
+await restoreContext({ studioRoot, backup, replaced, apply: true }); // replaced：新文件，放被换下来的数据库
+await upgradeContext({ studioRoot, to, apply: true });            // 旧版本的数据库：先备份到 to 目录，再升级
 ```
 
 - `projectId` 必须写明，`null` 是 Studio 的主人。别的项目的会话和不存在的返回同一个错误，项目之间的授权也打不开。
 - 会话文件移动过，从新位置再 `assignSession` 一次。
 - `stale` 是已记录的部分变了：什么都不写。用 `restart: true` 归入一次，就按现在的文件开始新的记录，旧的原样关闭。
+- 拿出和删除另外记在 `.studio/local/sessions/`。每次读写之前都先与它对齐，所以换回旧的数据库也读不到已经收回的内容。它损坏或不见时，会话全部报错；确实找不回来，用 `beginNewLog`。
 - `listSessions` 的 `path` 和 `assignSession` 的 `folder` 是本机路径，不要交给别人。
 
 | 文件 | 内容 |
 |---|---|
-| `database.ts` | 数据库的定义、建立和打开；唯一使用数据库的文件 |
-| `sessions.ts` | 归入、拿出、列出；`sessionFor` 决定谁能读 |
+| `database.ts` | 数据库的定义、建立和打开；读写之前与 `closings.ts` 的日志对齐 |
+| `closings.ts` | `.studio/local/sessions/`：哪些会话被拿出、被删除 |
+| `copies.ts` | 备份、恢复、升级 |
+| `sessions.ts` | 归入、拿出、删除、列出；`sessionFor` 决定谁能读 |
 | `events.ts` | 记录，读回分支、事件和正文 |
 
 ## 命令行
@@ -356,6 +365,11 @@ npm run --silent studio -- session list --studio <根目录> [--project <项目 
 npm run --silent studio -- session show <会话 ID> --studio <根目录> [--project <项目 ID>] [--branch <分支 ID>]
 npm run --silent studio -- session text <会话 ID> <条目 ID> --studio <根目录> [--project <项目 ID>]
 npm run --silent studio -- session remove <会话 ID> --studio <根目录> [--apply]
+npm run --silent studio -- session delete <会话 ID> --studio <根目录> [--apply]                     # 永久删除记录
+npm run --silent studio -- session backup --to <新文件> --studio <根目录>
+npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库
+npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [--apply]
+npm run --silent studio -- session new-log --studio <根目录> [--apply]                             # 只在 .studio/local/sessions 丢失时用
 ```
 
 都可以加 `--json`。`project bind`、`unbind`、`recover`、`export`、`resolve` 和 `apply` 都可以加 `--at <目录>`，用那个目录里的项目文件，而不是登记的位置。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
@@ -383,7 +397,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts` 或 `#context/<文件>.ts`，后五种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#registry/projects.ts`，其中 `database.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts` 或 `#context/<文件>.ts`，后五种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。
