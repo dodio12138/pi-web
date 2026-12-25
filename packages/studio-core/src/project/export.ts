@@ -10,6 +10,7 @@ import { assertSupportedPlatform } from "#protocol/fs-path.ts";
 import { formatResourceKey, type ResourceKey, type StudioId } from "#protocol/ids.ts";
 import { openLocked } from "#project/apply.ts";
 import { EXPORT_FILE, exportBytes, redistributionOf, type ExportContent, type ExportedRelease, type Redistribution } from "#project/export-format.ts";
+import type { ProjectPlace } from "#project/files.ts";
 import { previewResolution, type ResolutionPreview } from "#project/resolution.ts";
 import { once, type ContentRef } from "#registry/content-store.ts";
 import { objectPath } from "#registry/disk-store.ts";
@@ -17,8 +18,7 @@ import type { OpenedRelease, OpenedReleases } from "#registry/release-reader.ts"
 import type { CatalogOptions } from "#registry/snapshot.ts";
 import { codeOf, disk, fileError, statOrNull, sync, temporaryPath, writeVerified } from "#storage/files.ts";
 
-export interface PreviewExportOptions extends CatalogOptions {
-  projectId: StudioId<"project">;
+export interface PreviewExportOptions extends CatalogOptions, ProjectPlace {
   /** Resources with an unclear license that the person may pass on, and says so. */
   include?: readonly ResourceKey[];
   /** The directory to make. There must be nothing by that name, and the one above it must exist. */
@@ -91,8 +91,8 @@ function assertIncludable(include: readonly ResourceKey[], opened: readonly Open
   if (issues.length > 0) throw new StudioError("PLAN_INVALID", { issues }, { message: "Only a release of the lock whose license leaves open whether it may be passed on can be included on your word. Nothing was written." });
 }
 
-async function prepare({ studioRoot, store, projectId, include = [] }: PreviewExportOptions): Promise<Prepared> {
-  const resolution = await previewResolution({ studioRoot, store, projectId, mode: { type: "frozen" }, solver: NO_SOLVER });
+async function prepare({ studioRoot, store, projectId, at, include = [] }: PreviewExportOptions): Promise<Prepared> {
+  const resolution = await previewResolution({ studioRoot, store, projectId, at, mode: { type: "frozen" }, solver: NO_SOLVER });
   if (resolution.result.status === "failed") return { preview: { resolution, plan: null }, work: null };
   const { lock, lockDigest } = resolution.result;
   const opened = await openLocked({ studioRoot, store, projectId }, lock);

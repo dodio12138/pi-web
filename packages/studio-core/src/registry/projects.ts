@@ -99,7 +99,7 @@ async function register(studioRoot: string, projectId: StudioId<"project">, root
 }
 
 /** The directory's own path, without links, so that it is known by one name only. */
-const realRoot = async (root: string) => dirname((await resolveInsideRoot(root, PROJECT_FILE)).absolutePath);
+export const realRoot = async (root: string) => dirname((await resolveInsideRoot(root, PROJECT_FILE)).absolutePath);
 
 /**
  * Makes a project of an existing directory: writes project.yaml, touches

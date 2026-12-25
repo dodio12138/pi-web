@@ -1,6 +1,6 @@
 # Studio M2 状态
 
-更新：2026-12-25。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`，ST-203 基于 `7b02fb1b`，它的第二部分基于 `aa92ef78`，ST-204 基于 `10ad76e8`，ST-205 第一部分基于 `0a3b01f1`。M1 的记录见 [m1/status.md](../m1/status.md)。
+更新：2026-12-25。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`，ST-203 基于 `7b02fb1b`，它的第二部分基于 `aa92ef78`，ST-204 基于 `10ad76e8`，ST-205 第一部分基于 `0a3b01f1`，第二部分基于 `514d6d43`。M1 的记录见 [m1/status.md](../m1/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -14,7 +14,7 @@
 | ST-203（二）由锁得出要改的文件，预览与应用 | PASS | [ADR-0031](adr/0031-projection-and-apply.md)；`packages/studio-core/src/project/` 的 `plan.ts`、`apply.ts`、`records.ts`、`resource-directories.ts`，`src/registry/release-reader.ts`，`scripts/studio-cli.mjs` | `test/project-plan.test.mjs`、`project-apply`；结果见下 | 发布之间把文件变成目录或只改大小写，更新时会报告冲突；大素材第一次应用较慢 | 审计，然后 ST-204 |
 | ST-204 冲突时的选择 | PASS | [ADR-0032](adr/0032-conflict-choices.md)；`packages/studio-core/src/project/` 的 `choices.ts`、`plan.ts`、`apply.ts`、`file-changes.ts`、`change-journal.ts`，`scripts/studio-cli.mjs` | `test/project-choices.test.mjs`、`project-plan`、`project-apply`；结果见下 | 克隆后保留过的文件要再选一次；`.studio/replaced/` 不会自动清理 | 审计，然后 ST-205 |
 | ST-205（一）导出项目的资源，离线恢复 | PASS | [ADR-0033](adr/0033-portable-export.md)；`packages/studio-core/src/project/` 的 `export-format.ts`、`export.ts`、`import.ts`、`adopt.ts`，`src/registry/import-release.ts`、`sources.ts`，`scripts/studio-cli.mjs` | `test/project-export.test.mjs`、`registry-cli`；结果见下 | 摘要不是签名，自相一致的假导出只能靠人判断；许可的文字不解释 | 审计 |
-| ST-205（二）工作树与快照 | 未开始 | — | NOT RUN | — | ST-205（一） |
+| ST-205（二）同一个项目的几个工作树 | PASS | [ADR-0034](adr/0034-worktrees.md)；`packages/studio-core/src/project/files.ts`、`apply.ts`、`bindings.ts`、`export.ts`、`resolution.ts`，`scripts/studio-cli.mjs` | `test/project-places.test.mjs`、`registry-cli`；结果见下 | 忘了写 `--at` 就作用于登记的位置；删除工作树会一起删除它的 `.studio/` | 审计；快照与写租约（W01、W02）是否移到 M4 由用户决定 |
 
 ST-200 不在规范中，由用户于 2026-12-24 同意增加；其余五项来自规范第 28 节。
 
@@ -309,6 +309,44 @@ S03 和 S06 见 ST-202 和 [ST-203 第二部分](#st-203-第二部分的运行�
 
 失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 只有 1 条来自上游测试工具的警告。
 
+### ST-205 第二部分的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 6 至 18。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test --test-concurrency=4 "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 474 项全部通过，0 跳过；206 秒、193 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 1 个已知的警告（`react-hook-shim.mjs`），无错误 |
+
+| ID | 覆盖（都在 `packages/studio-core/test/project-places.test.mjs`） | 没有覆盖 |
+|---|---|---|
+| M04 | 两个工作树各按自己分支的锁应用，互相逐字节不变；一个分支的更新合并过来，再用 `frozen` | 运行中固定某一代，等 M3 |
+| M03 | 一个工作树的应用停在中途并被强制结束，另一个照常应用，恢复时互不影响 | 断电：NOT RUN |
+| R04 | 撤回授权后，在另一个目录里同样不能解析、应用、绑定和导出 | — |
+| W01、W02 | — | 没有做：写租约和快照属于 Agent 的运行，建议移到 M4，等用户决定 |
+
+- 新增 4 项测试，单独运行约 9 至 12 秒。
+- 逐一破坏实现 13 处，全部被测试发现。
+- 另用脚本试过两个分支都改了绑定和锁的合并：Git 报冲突，预览拒绝；两个文件都取一边，再绑定另一边的资源，就能照常应用。脚本没有入库。
+- 核对过登记的位置还在哪里使用：项目的文件都经过 `readManifestFile` 或 `placeToChange`；其余只有 `project list`、登记和 `--adopt` 的显示。
+- 改动的原有测试：`registry-cli` 的错误命令列表增加 5 种写法。没有放宽或删除。
+- 协议 schema 没有改动。
+- 全量运行之后只删去测试中一个没有用到的变量，单独重跑了 `project-places`。根目录全量测试、`studio-adapter-pi`、真实 Skill、Linux、Windows、网络盘：NOT RUN。
+
+### ST-205 第二部分的审计
+
+主管通读全部改动，另写脚本攻击，在 Node 25.8.2 上运行，100 项核对全部正确：四个目录（登记的、旁边的、嵌在项目里的、就在素材挂载目录之下的）随机更新 12 次，其余三个逐字节不变；三个进程从登记的位置和 `--at` 同时应用同一个目录，共 6 轮；四种不对的目录，每条命令都拒绝，什么都不写。
+
+根目录全量测试（机器负载约 10 至 25）：
+
+| Node | 总数 | 通过 | 失败 | 跳过 |
+|---|---|---|---|---|
+| 25.8.2 | 5299 | 5295 | 1 | 3 |
+| 22.22.3 | 5299 | 5296 | 0 | 3 |
+
+失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 只有 1 条来自上游测试工具的警告。
+
 ### Linux CI
 
 ST-200 至 ST-203 推送后（`8bb13c1e`，Node 22.22.3，运行 51697648410）全部成功：根目录测试 5175 项中 5129 通过、0 失败、46 跳过，端到端测试也通过。跳过的 46 项中，41 项要用求解程序，由求解任务运行；另外 5 项只适用于 Windows、PowerShell 或不区分大小写的磁盘。求解任务 70 项全部通过、0 跳过，与六个文件的总数一致。M2 新增的测试文件逐项核对过，没有漏跑。上面各节“NOT RUN”中的 Linux 以这里为准；主管的攻击脚本没有在 Linux 上运行。
@@ -349,6 +387,8 @@ ST-200 至 ST-203 推送后（`8bb13c1e`，Node 22.22.3，运行 51697648410）�
 | C-66 | 第 3.1 节第 9 项要在空的 Studio 打开项目，而 `project.yaml` 写着原来的 `studioId`，登记时必须相符 | ADR-0033：保留检查，另加 `project register --adopt` |
 | C-67 | 第 8.1 节的发布权限由本机的来源配置决定，第 12 节的恢复没有说导入的发布属于哪个来源 | ADR-0033：保留原来的来源 ID，批准它但不许发布 |
 | C-68 | 第 12 节默认排除其他项目的信息，第 7.1 节的 `provenance` 却写着来源项目的 ID，而清单不能改 | ADR-0033：照原样带走，预览中指出 |
+| C-69 | 第 3.1 节第 5 项要按分支的锁装配每个工作树，M1-ADR-0027 却只为一个项目记一个位置 | ADR-0034：不多记，每条命令用 `--at` 写明 |
+| C-70 | 第 28 节把工作树和快照放在 ST-205，第 11 节的快照和写租约却要引用任务的尝试、运行时和上下文，这些到 M3、M4 才有 | ADR-0034：ST-205 只做工作树，其余建议移到 M4，等用户决定 |
 
 ## 恢复入口
 

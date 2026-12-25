@@ -3,9 +3,9 @@
 // plan.ts and apply.ts.
 
 import { StudioError } from "#protocol/errors.ts";
-import { formatResourceKey, type ResourceKey, type StudioId } from "#protocol/ids.ts";
+import { formatResourceKey, type ResourceKey } from "#protocol/ids.ts";
 import type { ProjectManifest } from "#protocol/project.ts";
-import { readProjectFiles, type ProjectFiles } from "#project/files.ts";
+import { readProjectFiles, type ProjectFiles, type ProjectPlace } from "#project/files.ts";
 import { policyOf } from "#project/policy.ts";
 import { readCatalogSnapshot, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
 import { resolveProject, type ResolveOptions } from "#resolver/resolve.ts";
@@ -14,8 +14,7 @@ import type { CatalogSnapshot, ResolveMode, ResolveResult, SnapshotRelease } fro
 /** `remove` is left out: unbind the resource, then install. */
 export type PreviewMode = Extract<ResolveMode, { type: "install" | "updateAll" | "frozen" }> | { type: "update"; targets: ResourceKey[] };
 
-export interface PreviewResolutionOptions extends CatalogOptions, ResolveOptions {
-  projectId: StudioId<"project">;
+export interface PreviewResolutionOptions extends CatalogOptions, ResolveOptions, ProjectPlace {
   mode: PreviewMode;
 }
 export interface ResolutionPreview {
@@ -50,7 +49,7 @@ function slugsIn(result: ResolveResult, chosen: readonly SnapshotRelease[], { re
 }
 
 /** Resolves what project.yaml and project.lock.yaml say now. Writes nothing. */
-export const previewResolution = async (options: PreviewResolutionOptions): Promise<ResolutionPreview> => resolveFiles(options, await readProjectFiles(options.studioRoot, options.projectId));
+export const previewResolution = async (options: PreviewResolutionOptions): Promise<ResolutionPreview> => resolveFiles(options, await readProjectFiles(options.studioRoot, options.projectId, options.at));
 
 /** The same for what these files held when the caller read them. */
 export async function resolveFiles({ studioRoot, store, projectId, mode, solver, signal }: PreviewResolutionOptions, { manifest, lock }: Pick<ProjectFiles, "manifest" | "lock">): Promise<ResolutionPreview> {

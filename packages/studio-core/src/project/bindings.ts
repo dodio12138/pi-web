@@ -4,11 +4,11 @@
 import { canonicalize } from "#protocol/canonical.ts";
 import { parseDocument } from "#protocol/document.ts";
 import { StudioError, type PublicError } from "#protocol/errors.ts";
-import { createId, formatResourceKey, type ResourceKey, type StudioId } from "#protocol/ids.ts";
+import { createId, formatResourceKey, type ResourceKey } from "#protocol/ids.ts";
 import type { ResourceKind } from "#protocol/manifest.ts";
 import { assertRelativePath } from "#protocol/path.ts";
 import type { Binding, Mount, ProjectManifest } from "#protocol/project.ts";
-import { readManifestFile, type ManifestFile } from "#project/files.ts";
+import { readManifestFile, type ManifestFile, type ProjectPlace } from "#project/files.ts";
 import { bindingsYaml, replaceManifest, withBindings } from "#project/manifest-edit.ts";
 import { policyOf } from "#project/policy.ts";
 import { readCatalogSnapshot, type CatalogOptions } from "#registry/snapshot.ts";
@@ -53,8 +53,7 @@ async function change(file: ManifestFile, previous: Binding | null, binding: Bin
   return { status: "changed", isWritten: apply, previous, binding };
 }
 
-export interface BindOptions extends CatalogOptions {
-  projectId: StudioId<"project">;
+export interface BindOptions extends CatalogOptions, ProjectPlace {
   target: ResourceKey;
   /** `^` of the best release that could be chosen now, unless given or bound already. */
   range?: string;
@@ -93,8 +92,8 @@ function noRelease(releases: readonly Candidate[], range: string | undefined): S
  * what is given changes. What the project may not see is the same error as what
  * is not there.
  */
-export async function bindResource({ studioRoot, store, projectId, target, range, isPinned, features, mountPath, apply = false }: BindOptions): Promise<BindingChange & { slug: string; kind: ResourceKind }> {
-  const file = await readManifestFile(studioRoot, projectId);
+export async function bindResource({ studioRoot, store, projectId, at, target, range, isPinned, features, mountPath, apply = false }: BindOptions): Promise<BindingChange & { slug: string; kind: ResourceKind }> {
+  const file = await readManifestFile({ studioRoot, projectId, at });
   const { manifest } = file;
   const { snapshot } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId });
   const reason = snapshot.sources.some(({ libraryId }) => libraryId === target.libraryId) ? incompleteness(snapshot, target.libraryId) : null;
@@ -118,16 +117,14 @@ export async function bindResource({ studioRoot, store, projectId, target, range
   return { ...await change(file, previous, binding, apply), slug, kind };
 }
 
-export interface UnbindOptions {
-  studioRoot: string;
-  projectId: StudioId<"project">;
+export interface UnbindOptions extends ProjectPlace {
   target: ResourceKey;
   /** Without it project.yaml is only read. */
   apply?: boolean;
 }
 
 /** Takes a resource's binding out. Whether the resource can still be read does not matter. */
-export async function unbindResource({ studioRoot, projectId, target, apply = false }: UnbindOptions): Promise<BindingChange> {
-  const file = await readManifestFile(studioRoot, projectId);
+export async function unbindResource({ studioRoot, projectId, at, target, apply = false }: UnbindOptions): Promise<BindingChange> {
+  const file = await readManifestFile({ studioRoot, projectId, at });
   return change(file, bindingOf(file.manifest, target), null, apply);
 }

@@ -11,7 +11,7 @@ import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
 import type { StudioId } from "#protocol/ids.ts";
 import { lockIssues } from "#protocol/lock.ts";
 import type { ProjectLock, ProjectManifest } from "#protocol/project.ts";
-import { PROJECT_FILE, assertOfStudio, readProject, type Project } from "#registry/projects.ts";
+import { PROJECT_FILE, assertOfStudio, readProject, realRoot, type Project } from "#registry/projects.ts";
 import { readStudio } from "#registry/studio.ts";
 
 export const LOCK_FILE = "project.lock.yaml";
@@ -36,19 +36,36 @@ export interface ManifestFile {
   bytes: Uint8Array;
 }
 
-/** The project.yaml of a registered project. That of another project or Studio is an error, and so is none. */
-export async function readManifestFile(studioRoot: string, projectId: StudioId<"project">): Promise<ManifestFile> {
+/** Which files of a registered project are meant. */
+export interface ProjectPlace {
+  studioRoot: string;
+  projectId: StudioId<"project">;
+  /** Another directory with the project's files, such as a Git worktree, instead of where it is registered. Nothing remembers it. */
+  at?: string;
+}
+
+/** The project.yaml of a registered project, and with it where its files are: only here is `at` looked at. That of another project or Studio is an error, and so is none. */
+export async function readManifestFile({ studioRoot, projectId, at }: ProjectPlace): Promise<ManifestFile> {
   const { studioId } = await readStudio(studioRoot);
-  const project = await readProject(studioRoot, projectId);
+  const registered = await readProject(studioRoot, projectId);
   return aboutFile(PROJECT_FILE, async () => {
+    const project = at === undefined ? registered : { ...registered, root: await realRoot(at) };
     const bytes = await readFileInsideRoot(project.root, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes);
     const manifest = parseYamlDocument("ProjectManifest", bytes);
     assertOfStudio(manifest, studioId);
     // Another project in its place: this one is not there.
     if (manifest.projectId !== projectId) throw new StudioError("NOT_FOUND_OR_DENIED", {});
     return { project, manifest, bytes };
-  }, "This project is no longer where it is registered, or the file cannot be read. If it has moved, register it there.");
+  }, at === undefined ? "This project is no longer where it is registered, or the file cannot be read. If it has moved, register it there." : "This project is not in the directory that was named, or the file cannot be read.");
 }
+
+/**
+ * Where a change is to be made. Taking the write lock makes a .studio/, so a
+ * directory that somebody named must first prove to be this project. The
+ * registered one did when it was registered, and can be recovered whatever has
+ * become of its project.yaml.
+ */
+export const placeToChange = async (place: ProjectPlace): Promise<Project> => (place.at === undefined ? readProject(place.studioRoot, place.projectId) : (await readManifestFile(place)).project);
 
 export interface LockFile {
   lock: ProjectLock;
@@ -83,7 +100,7 @@ export interface ProjectFiles {
 }
 
 /** What a registered project wants and what is locked for it. Whether the two fit together is for the resolver to say. */
-export async function readProjectFiles(studioRoot: string, projectId: StudioId<"project">): Promise<ProjectFiles> {
-  const { project, manifest } = await readManifestFile(studioRoot, projectId);
+export async function readProjectFiles(studioRoot: string, projectId: StudioId<"project">, at?: string): Promise<ProjectFiles> {
+  const { project, manifest } = await readManifestFile({ studioRoot, projectId, at });
   return { project, manifest, lock: (await readLockFile(project))?.lock ?? null };
 }

@@ -188,6 +188,7 @@ plan.operations; plan.takenOver; plan.conflicts; plan.notes;      // 会改哪�
 await applyPlan({ ...options, planDigest: plan.digest });         // 重新计算，与预览不同就是 PLAN_STALE；status："applied" | "unchanged"
 const choices = { keep: ["assets/hero.png"], replace: ["assets/ui/"], beside: [] }; // 对冲突的选择，预览和应用都要给；结果在 plan.decisions，应用后 replaced 是旧文件所在的目录
 await recoverProject({ studioRoot, projectId });                  // 处理被中断的改动；applyPlan 开始时也会做
+await previewApply({ ...options, at: worktree });                 // 项目在另一个目录里的文件，例如 Git 工作树；绑定、应用、恢复和导出也一样，每次都要写
 
 await withProjectLock(root, (writer) => applyChanges(writer, [      // 全部做完，或和原来一样
   { path: "assets/hero.png", expected: null, next: { digest, sizeBytes, executable: false, read } }, // expected：现在应有的内容；null 是没有文件
@@ -213,11 +214,12 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 - 一个项目同时只有一个写者，`bind` 和 `unbind` 写 `project.yaml` 时也是。别人占用超过 5 秒就返回 `SOURCE_UNAVAILABLE`（`busy`）。
 - `DIRTY_CONFLICT` 列出与 `expected` 不符的文件，什么都没改。`RECOVERY_REQUIRED` 列出被中断的改动撤不回的文件：把它们移到别处，再做一次。
 - 替换和删除之前会再看一次文件，但编辑器恰好在那一瞬间保存的内容会丢失。
+- `at` 指的目录必须有这个项目的 `project.yaml`。它不改变登记的位置，也不会被记住；项目能读什么，在每个目录都相同。
 - 项目的 `.studio/` 在第一次写入时建立，Git 看不到它。改动途中不要删它，旧文件在里面。
 
 | 文件 | 内容 |
 |---|---|
-| `files.ts` | 读 `project.yaml` 和锁，核对 ID |
+| `files.ts` | 项目的文件在哪个目录；读 `project.yaml` 和锁，核对 ID |
 | `manifest-edit.ts` | 替换 `bindings` 的文字，核对，一步写入 |
 | `bindings.ts` | 绑定与解除：装配方式、默认范围 |
 | `policy.ts` | `policyRef` 指的策略 |
@@ -265,6 +267,16 @@ npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> --
 
 刚克隆的项目先用 `project register` 登记，再预览和应用一次，都加 `--mode frozen`：补齐锁中有而这里没有的，不改变任何版本。换分支或删掉 `.studio/` 之后也一样。
 
+同一个项目的 Git 工作树不用登记，每条命令加上 `--at`，就按那个目录里的锁装配：
+
+```bash
+git worktree add ../game-next -b next                                                                          # 在项目目录里
+npm run --silent studio -- resolve <项目 ID> --preview --mode frozen --at <工作树> --studio <根目录>
+npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --mode frozen --at <工作树> --studio <根目录>
+```
+
+两个工作树互不影响，可以同时应用。`git worktree remove` 会一起删除那里的 `.studio/`，包括 `.studio/replaced/` 中被换下的文件，而且不提醒。
+
 把项目带到另一台机器或另一个 Studio，不需要网络。项目的文件和锁由 Git 带走，导出只含锁中的发布：
 
 ```bash
@@ -307,7 +319,7 @@ npm run --silent studio -- registry show <库 ID>/<资源 ID>@<版本> --studio 
 npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 ```
 
-都可以加 `--json`。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
+都可以加 `--json`。`project bind`、`unbind`、`recover`、`export`、`resolve` 和 `apply` 都可以加 `--at <目录>`，用那个目录里的项目文件，而不是登记的位置。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
 
 `source approve` 加 `--project`，库就是这个项目私有的，否则所有项目共享，以后不能改。`registry search` 和 `registry show` 加 `--project`，看到的就是这个项目能看到的；不加时看到全部。
 

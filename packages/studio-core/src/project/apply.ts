@@ -11,14 +11,13 @@ import type { BlobDigest, InstanceId } from "#protocol/schema/common.ts";
 import { REPLACED_PATH, hasPendingChange, isExecutable, issueAt, look, replacedDirectory, replacedSuffix, type RecoveryStatus } from "#project/change-journal.ts";
 import type { ConflictChoices } from "#project/choices.ts";
 import { applyChanges, recoverChanges, type FileChange, type NewFile } from "#project/file-changes.ts";
-import { LOCK_FILE, lockYaml, readLockFile, readManifestFile, type ManifestFile } from "#project/files.ts";
+import { LOCK_FILE, lockYaml, placeToChange, readLockFile, readManifestFile, type ManifestFile, type ProjectPlace } from "#project/files.ts";
 import { directoriesAbove, planOf, projectionOf, wantedOf, type CurrentFile, type PlanInput, type ProjectPlan, type Wanted } from "#project/plan.ts";
 import { policyOf } from "#project/policy.ts";
 import { generationFile, projectionFile, type Generation } from "#project/records.ts";
 import { buildDirectory, clearBuilds, directoryState, placeDirectories, removeDirectories, type DirectoryState } from "#project/resource-directories.ts";
 import { resolveFiles, type PreviewResolutionOptions, type ResolutionPreview } from "#project/resolution.ts";
 import { withProjectLock } from "#project/write-lock.ts";
-import { readProject } from "#registry/projects.ts";
 import { openReleases, type OpenedReleases } from "#registry/release-reader.ts";
 import { disk } from "#storage/files.ts";
 
@@ -88,10 +87,10 @@ async function prepare({ choices, ...options }: PreviewApplyOptions, { project, 
 
 /** What a project's lock would become and which files that needs. Writes nothing. */
 export async function previewApply(options: PreviewApplyOptions): Promise<ProjectPreview> {
-  const file = await readManifestFile(options.studioRoot, options.projectId);
+  const file = await readManifestFile(options);
   if (await hasPendingChange(file.project.root)) {
     throw new StudioError("RECOVERY_REQUIRED", {}, {
-      message: `A change of this project was interrupted, or something is making one now. If nothing is, \`studio project recover ${options.projectId}\` takes it back or finishes it.`,
+      message: `A change of this project was interrupted, or something is making one now. If nothing is, \`studio project recover ${options.projectId}${options.at === undefined ? "" : " --at <dir>"}\` takes it back or finishes it.`,
     });
   }
   return (await prepare(options, file)).preview;
@@ -163,12 +162,11 @@ function changesOf({ input, wanted, plan, files }: NonNullable<Prepared["work"]>
  * revoked before that stops the apply while the project is still untouched.
  */
 export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): Promise<AppliedPlan> {
-  const { studioRoot, projectId } = options;
-  const { root } = await readProject(studioRoot, projectId);
+  const { root } = await placeToChange(options);
   return withProjectLock(root, async (writer) => {
     const { status: recovery } = await recoverChanges(writer);
-    const file = await readManifestFile(studioRoot, projectId);
-    // It was registered at another place meanwhile, whose lock this is not.
+    const file = await readManifestFile(options);
+    // It is at another place meanwhile, whose lock this is not.
     if (file.project.root !== root) throw stale();
     const { preview, work } = await prepare(options, file, planDigest);
     const { result } = preview;
@@ -201,7 +199,7 @@ export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): P
         removableDirectories: directoriesAbove(plan.operations, input.projection),
         async beforeFirstChange() {
           await opened.permit();
-          if (blobDigest((await readManifestFile(studioRoot, projectId)).bytes) !== input.manifestDigest) throw stale();
+          if (blobDigest((await readManifestFile(options)).bytes) !== input.manifestDigest) throw stale();
           await placeDirectories(root, toMake.map(({ directory }) => directory));
         },
       });
@@ -222,7 +220,7 @@ export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): P
 }
 
 /** Takes back what an interrupted change left in a project, or finishes it. Needs nothing but the project's place. */
-export async function recoverProject({ studioRoot, projectId }: { studioRoot: string; projectId: StudioId<"project"> }): Promise<{ status: RecoveryStatus }> {
-  const { root } = await readProject(studioRoot, projectId);
+export async function recoverProject(place: ProjectPlace): Promise<{ status: RecoveryStatus }> {
+  const { root } = await placeToChange(place);
   return withProjectLock(root, recoverChanges);
 }

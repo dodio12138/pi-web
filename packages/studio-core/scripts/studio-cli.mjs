@@ -64,6 +64,8 @@ const USAGE = `Usage:
       --all: also releases that are yanked, archived or revoked
   studio registry show <library>/<resource>@<version> --studio <root> [--project <id>]
       --project: what this project sees, instead of everything
+project bind, unbind, recover and export, resolve and apply also take --at <dir>:
+      another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
 Every command takes --json.`;
 
 const HIDDEN = /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\u0000-\u0009\u000b-\u001f]/g;
@@ -212,8 +214,8 @@ function exportLines({ content: { releases, leftOut, objects }, decisions }) {
     `${count(objects.length, "object")}, ${objects.reduce((sum, { sizeBytes }) => sum + sizeBytes, 0)} bytes. The project's own files and its lock are not in it: they travel by Git.`,
   ];
 }
-async function exportTo(projectId, { studio, to, include = [], preview }) {
-  const options = { studioRoot: studio, store: openDiskStore(studio), projectId, include: include.map(parseKey), target: to };
+async function exportTo(projectId, { studio, at, to, include = [], preview }) {
+  const options = { studioRoot: studio, store: openDiskStore(studio), projectId, at, include: include.map(parseKey), target: to };
   const { resolution: { result, slugs, problems }, plan } = await (preview ? previewExport : exportProject)(options);
   const last = preview ? ["Preview only: nothing was written."] : [];
   if (!plan) return { code: PROVEN.includes(result.error.code) ? 1 : 3, json: { result, slugs, problems }, lines: ["The lock cannot be used as it stands, so nothing was exported.", ...failedLines(result, problems, slugs)] };
@@ -409,9 +411,9 @@ function failedLines({ error, explanation, lockProblems = [], incompleteLibrarie
     ...(solverFailure === "missing" ? [NO_SOLVER] : []),
   ];
 }
-function resolveOptions(projectId, { studio, mode = "install", target = [], keep, replace, beside }) {
+function resolveOptions(projectId, { studio, at, mode = "install", target = [], keep, replace, beside }) {
   const type = mode === "update-all" ? "updateAll" : mode;
-  return { studioRoot: studio, store: openDiskStore(studio), projectId, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }), choices: { keep, replace, beside } };
+  return { studioRoot: studio, store: openDiskStore(studio), projectId, at, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }), choices: { keep, replace, beside } };
 }
 const isResolveCommand = ([project], { mode = "install", target }) => isId("project", project) && MODES.includes(mode) && (mode === "update") === (target !== undefined) && (target ?? []).every(parseKey);
 
@@ -422,10 +424,10 @@ async function preview(projectId, options) {
   if (!plan) return { code: PROVEN.includes(result.error.code) && !result.solverFailure ? 1 : 3, json: { result, slugs, problems }, lines: [...failedLines(result, problems, slugs), last] };
   const { mode, target = [] } = options;
   const hasConflicts = plan.conflicts.length > 0;
-  // The Studio's path is the caller's own, and no output holds one.
+  // The paths of the Studio and of --at are the caller's own, and no output holds one.
   const command = ["studio apply", projectId, "--digest", plan.digest, ...(mode ? ["--mode", mode] : []), ...target.flatMap((key) => ["--target", key]),
     // With "=", also a path that begins with "-" is one.
-    ...CHOICES.flatMap((choice) => (options[choice] ?? []).map((path) => `--${choice}=${shellWord(path)}`)), "--studio <root>"].join(" ");
+    ...CHOICES.flatMap((choice) => (options[choice] ?? []).map((path) => `--${choice}=${shellWord(path)}`)), ...(options.at === undefined ? [] : ["--at <dir>"]), "--studio <root>"].join(" ");
   return {
     code: hasConflicts ? 1 : 0, json: { result, slugs, problems, plan },
     lines: [...resolvedLines(result, releases, nameOf), ...planLines(plan, nameOf), ...(hasConflicts || plan.isCurrent ? [] : ["To do exactly this:", `  ${command}`]), last],
@@ -491,7 +493,7 @@ const COMMANDS = {
     run: async (_, { root, studio, adopt, apply }) => (adopt ? adoptionResult(await adoptProject({ studioRoot: studio, root, apply })) : projectResult(await registerProject({ studioRoot: studio, root }))),
   },
   "project export": {
-    operands: 1, needs: ["studio"], may: ["to", "include", "preview"],
+    operands: 1, needs: ["studio"], may: ["at", "to", "include", "preview"],
     check: ([project], { to, include = [], preview }) => isId("project", project) && (preview || to !== undefined) && include.every(parseKey),
     run: ([projectId], options) => exportTo(projectId, options),
   },
@@ -523,37 +525,37 @@ const COMMANDS = {
     },
   },
   "project bind": {
-    operands: 2, needs: ["studio"], may: ["range", "pin", "no-pin", "feature", "mount", "apply"],
+    operands: 2, needs: ["studio"], may: ["at", "range", "pin", "no-pin", "feature", "mount", "apply"],
     check: ([project, resource], { pin, "no-pin": unpin }) => isId("project", project) && parseKey(resource) && !(pin && unpin),
-    async run([projectId, resource], { studio, range, pin, "no-pin": unpin, feature, mount, apply }) {
+    async run([projectId, resource], { studio, at, range, pin, "no-pin": unpin, feature, mount, apply }) {
       const { slug, kind, ...change } = await bindResource({
-        studioRoot: studio, store: openDiskStore(studio), projectId, target: parseKey(resource), range, isPinned: pin ? true : unpin ? false : undefined, features: feature, mountPath: mount, apply,
+        studioRoot: studio, store: openDiskStore(studio), projectId, at, target: parseKey(resource), range, isPinned: pin ? true : unpin ? false : undefined, features: feature, mountPath: mount, apply,
       });
       const { code, json, lines } = bindingResult(`${slug}  ${kind}  ${resource}`, change);
       return { code, json: { slug, kind, ...json }, lines };
     },
   },
   "project unbind": {
-    operands: 2, needs: ["studio"], may: ["apply"],
+    operands: 2, needs: ["studio"], may: ["at", "apply"],
     check: ([project, resource]) => isId("project", project) && parseKey(resource),
     // It may be one that the project can no longer read, so it has no name here.
-    run: async ([projectId, resource], { studio, apply }) => bindingResult(resource, await unbindResource({ studioRoot: studio, projectId, target: parseKey(resource), apply })),
+    run: async ([projectId, resource], { studio, at, apply }) => bindingResult(resource, await unbindResource({ studioRoot: studio, projectId, at, target: parseKey(resource), apply })),
   },
   "project recover": {
-    operands: 1, needs: ["studio"], may: [],
+    operands: 1, needs: ["studio"], may: ["at"],
     check: ([project]) => isId("project", project),
-    async run([projectId], { studio }) {
-      const { status } = await recoverProject({ studioRoot: studio, projectId });
+    async run([projectId], { studio, at }) {
+      const { status } = await recoverProject({ studioRoot: studio, projectId, at });
       return { code: 0, json: { status }, lines: [RECOVERIES[status]] };
     },
   },
   resolve: {
-    operands: 1, needs: ["studio", "preview"], may: ["mode", "target", ...CHOICES],
+    operands: 1, needs: ["studio", "preview"], may: ["at", "mode", "target", ...CHOICES],
     check: isResolveCommand,
     run: ([projectId], options) => preview(projectId, options),
   },
   apply: {
-    operands: 1, needs: ["studio", "digest"], may: ["mode", "target", ...CHOICES],
+    operands: 1, needs: ["studio", "digest"], may: ["at", "mode", "target", ...CHOICES],
     check: (operands, options) => isResolveCommand(operands, options) && /^sha256:[0-9a-f]{64}$/.test(options.digest),
     run: ([projectId], options) => apply(projectId, options),
   },
@@ -655,7 +657,7 @@ const COMMANDS = {
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "at"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "include", ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
