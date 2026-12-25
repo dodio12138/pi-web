@@ -15,6 +15,7 @@ export * from "#protocol/manifest.ts";
 export * from "#protocol/path.ts";
 export * from "#protocol/project.ts";
 export * from "#protocol/scope.ts";
+export type * from "#protocol/session.ts";
 export * from "#protocol/spans.ts";
 export * from "#protocol/studio.ts";
 export * from "#protocol/version.ts";

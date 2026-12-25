@@ -13,7 +13,10 @@ import {
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
 import { adoptProject, applyPlan, bindResource, exportProject, importProject, previewApply, previewExport, previewImport, recoverProject, unbindResource } from "../src/project/index.ts";
+import { assignSession, listSessions, readEntryText, readRecorded, recordSession, removeSession } from "../src/context/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
+// The package itself knows no host. Here the two are put together.
+import { piSessions } from "../../studio-adapter-pi/src/index.ts";
 import { solverPath } from "./solver-path.mjs";
 
 const USAGE = `Usage:
@@ -64,6 +67,18 @@ const USAGE = `Usage:
       --all: also releases that are yanked, archived or revoked
   studio registry show <library>/<resource>@<version> --studio <root> [--project <id>]
       --project: what this project sees, instead of everything
+  studio session assign <session file> --project <id> --studio <root> [--restart] [--apply]
+      shows what putting this Pi session into the project would do, and does it with --apply; also for a file that was moved, and to move a session to another project
+      --restart: the file does not go on from what was recorded; begins a new record, and closes the old one as it is
+  studio session remove <session> --studio <root> [--apply]
+      takes it out of its project, which then reads nothing of it; the record stays
+  studio session list --studio <root> [--project <id>]
+  studio session record <session> --studio <root> [--apply]
+      shows how much is new in the file, and records it with --apply; the text itself stays in the file
+  studio session show <session> --studio <root> [--project <id>] [--branch <id>]
+      its branches and events; --branch: only what this branch sees
+  studio session text <session> <entry> --studio <root> [--project <id>]
+      the text of a recorded entry, from the session file; <entry>: the ID that show prints
 project bind, unbind, recover and export, resolve and apply also take --at <dir>:
       another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
 Every command takes --json.`;
@@ -454,6 +469,57 @@ async function apply(projectId, { digest, ...options }) {
   };
 }
 
+const PREVIEWED = "Preview only: nothing was written. Add --apply to do it.";
+const ASSIGNED = {
+  new: () => "The project gets a new record of this session.",
+  resumed: ({ sessionId }) => `The project goes on with the record it had before, ${sessionId}.`,
+  moved: ({ sessionId }) => `This is ${sessionId}, which is in the project already. Its file is here from now on.`,
+  unchanged: ({ sessionId }) => `It is in the project already, as ${sessionId}. Nothing changed.`,
+  conflict: ({ sessionId }) => `Conflict: the file does not begin with what was recorded of this session as ${sessionId}. It was rewritten, or it is another session with the same ID. To begin a new record and close that one, add --restart.`,
+};
+function assignmentResult(assignment) {
+  const { status, isWritten, sessionId, hostSessionId, closes, folder } = assignment;
+  return {
+    code: status === "conflict" ? 1 : 0, json: { assignment },
+    lines: [
+      `Pi session ${hostSessionId}${folder === null ? "" : `, which ran in ${oneLine(folder)}`}`, ASSIGNED[status](assignment),
+      ...(closes ? [`The record ${closes.sessionId} of ${closes.projectId} is closed. That project reads nothing of it any more.`] : []),
+      ...(["unchanged", "conflict"].includes(status) ? [] : isWritten ? [`Assigned as ${sessionId}. Record it with: studio session record ${sessionId} --studio <root> --apply`] : [PREVIEWED]),
+    ],
+  };
+}
+const SESSION_STATES = {
+  notRecorded: () => "nothing recorded yet", current: () => "recorded", grown: () => "there is more to record", stale: () => "its recorded part changed", removed: () => "taken out",
+  unavailable: ({ error }) => `${error.code}: ${error.message}`,
+};
+const sessionLines = (session) => [
+  `${session.sessionId}  ${session.projectId}  ${SESSION_STATES[session.state](session)}`,
+  `  ${count(session.events, "event")}, ${session.branches} ${session.branches === 1 ? "branch" : "branches"}${session.path === null ? "" : `  ${oneLine(session.path)}`}`,
+];
+/** A list that a damaged file can make very long. */
+const some = (items, line) => [...items.slice(0, 10).map((item) => `  ${line(item)}`), ...(items.length > 10 ? [`  and ${items.length - 10} more`] : [])];
+function recordingResult(recording) {
+  const { status, isWritten, added, events, incompleteTail, damage, noLongerReadable } = recording;
+  const main = {
+    stale: () => [`The recorded part of the file has changed. Nothing was recorded, and the ${count(events, "event")} from before stay as they are.`, "To go on with the file as it is now, assign it again with --restart."],
+    unchanged: () => [`Nothing is new. ${count(events, "event")} recorded.`],
+    recorded: () => [`${count(added, "new event")}, ${events} in all.`, ...(isWritten ? ["Recorded."] : [PREVIEWED])],
+  };
+  return {
+    code: status === "stale" ? 1 : 0, json: { recording },
+    lines: [
+      ...(damage.length > 0 ? [`${count(damage.length, "line")} of the file cannot be used, nor what depends on them:`, ...some(damage, ({ line, rule }) => `line ${line}  ${rule}`)] : []),
+      ...(noLongerReadable.length > 0 ? ["Recorded before, but not readable any more:", ...some(noLongerReadable, oneLine)] : []),
+      ...(incompleteTail ? ["The last line is not complete yet, so it does not count."] : []),
+      ...main[status](),
+    ],
+  };
+}
+function branchLine({ branchId, firstEntryId, parent, events }) {
+  return `  ${branchId}  from ${firstEntryId}, ${count(events, "event")}${parent ? `  left ${parent.branchId} after ${parent.cutoffEventId}` : ""}`;
+}
+const eventLine = ({ seq, eventId, hostEventId, type, payload }) => `  ${seq}  ${hostEventId}  ${type}${typeof payload.role === "string" ? ` ${oneLine(payload.role)}` : ""}  ${eventId}`;
+
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
 const ACTIONS = ["publish", "lifecycle"];
 const MODES = ["install", "update", "update-all", "frozen"];
@@ -652,12 +718,53 @@ const COMMANDS = {
       return { code: 0, json: { record, lifecycle, source, manifest, tree }, lines: releaseLines(opened) };
     },
   },
+  "session assign": {
+    operands: 1, needs: ["studio", "project"], may: ["restart", "apply"],
+    run: async ([path], { studio, project, restart, apply }) => assignmentResult(await assignSession({ studioRoot: studio, host: piSessions, path, projectId: project, restart, apply })),
+  },
+  "session remove": {
+    operands: 1, needs: ["studio"], may: ["apply"],
+    check: ([session]) => isId("session", session),
+    async run([sessionId], { studio, apply }) {
+      const removal = await removeSession({ studioRoot: studio, sessionId, apply });
+      const { status, isWritten, projectId } = removal;
+      return { code: 0, json: { removal }, lines: status === "unchanged" ? ["It is in no project. Nothing changed."] : [`${isWritten ? "It was" : "It would be"} taken out of ${projectId}, which then reads nothing of it. The record stays.`, ...(isWritten ? [] : [PREVIEWED])] };
+    },
+  },
+  "session list": {
+    operands: 0, needs: ["studio"], may: ["project"],
+    async run(_, { studio, project = null }) {
+      const sessions = await listSessions({ studioRoot: studio, host: piSessions, projectId: project });
+      return { code: 0, json: { sessions }, lines: sessions.length > 0 ? sessions.flatMap(sessionLines) : ["No session is assigned."] };
+    },
+  },
+  "session record": {
+    operands: 1, needs: ["studio"], may: ["apply"],
+    check: ([session]) => isId("session", session),
+    run: async ([sessionId], { studio, apply }) => recordingResult(await recordSession({ studioRoot: studio, host: piSessions, sessionId, apply })),
+  },
+  "session show": {
+    operands: 1, needs: ["studio"], may: ["project", "branch"],
+    check: ([session]) => isId("session", session),
+    async run([sessionId], { studio, project = null, branch }) {
+      const session = await readRecorded({ studioRoot: studio, projectId: project, sessionId, branchId: branch });
+      return { code: 0, json: { session }, lines: [`${sessionId}  ${session.projectId}  Pi session ${session.hostSessionId}`, "Branches:", ...session.branches.map(branchLine), "Events:", ...session.events.map(eventLine)] };
+    },
+  },
+  "session text": {
+    operands: 2, needs: ["studio"], may: ["project"],
+    check: ([session]) => isId("session", session),
+    async run([sessionId, entryId], { studio, project = null }) {
+      const { digest, blocks } = await readEntryText({ studioRoot: studio, host: piSessions, projectId: project, sessionId, entryId });
+      return { code: 0, json: { entryId, digest, blocks }, lines: blocks.length > 0 ? blocks.map(({ text }) => text) : ["This entry holds no text."] };
+    },
+  },
 };
 /** The options that are IDs, and of what. */
-const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project" };
+const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "at"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "at", "branch"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "include", ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 

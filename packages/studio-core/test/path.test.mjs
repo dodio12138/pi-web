@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { assertRelativePath, assertSupportedPlatform, foldPath, pathSetIssues, readFileInsideRoot, relativePathProblem, resolveInsideRoot } from "../src/index.ts";
 import { assertCode, assertCodeAsync } from "./helpers.mjs";
+import { patchFs } from "./support/fs-faults.mjs";
 
 test("M0-P04: ordinary paths pass", () => {
   for (const path of [
@@ -137,6 +138,32 @@ test("M0-P04: what is not a file or directory is refused, and size is bounded", 
   assert.equal((await readFileInsideRoot(root, "dir/文件.txt", 6)).length, 6);
   await assertCodeAsync(readFileInsideRoot(root, "dir/文件.txt", 5), "INVALID_SCHEMA", "input.tooLarge");
   assert.deepEqual(readdirSync(root).sort(), ["dir", "pipe"], "checking creates nothing");
+});
+
+test("ST-301: a file that is replaced while it is opened is worth another try; what is no ordinary file is not", async (t) => {
+  const { root, outside } = scratch(t);
+  const path = join(root, "dir", "文件.txt");
+  const other = join(root, "new.txt");
+  const cases = {
+    "another file, by rename": [() => { writeFileSync(other, "新内容"); renameSync(other, path); }, "SOURCE_UNAVAILABLE", true, "新内容"],
+    "another file, made anew": [() => { renameSync(path, other); writeFileSync(path, "新内容"); }, "SOURCE_UNAVAILABLE", true, "新内容"],
+    "a link": [() => { rmSync(path); symlinkSync(join(outside, "secret.txt"), path); }, "PERMISSION_DENIED"],
+    "a pipe": [() => { rmSync(path); execFileSync("mkfifo", [path]); }, "PERMISSION_DENIED"],
+    "a directory": [() => { rmSync(path); mkdirSync(path); }, "NOT_FOUND_OR_DENIED"],
+    nothing: [() => rmSync(path), "NOT_FOUND_OR_DENIED"],
+    "a link above it": [() => { renameSync(join(root, "dir"), join(root, "old")); symlinkSync(join(root, "old"), join(root, "dir")); }, "PERMISSION_DENIED"],
+  };
+  for (const [name, [replace, expected, isRetryable, next]] of Object.entries(cases)) {
+    rmSync(join(root, "dir"), { recursive: true, force: true });
+    mkdirSync(join(root, "dir"));
+    writeFileSync(path, "内容");
+    const restore = patchFs({ open: async (real, ...args) => { const handle = await real(...args); replace(); return handle; } });
+    const error = await readFileInsideRoot(root, "dir/文件.txt", MAX).then(() => assert.fail(name), (reason) => reason).finally(restore);
+    assert.deepEqual([error.code, error.retryable], [expected, isRetryable], name);
+    assert.ok(!JSON.stringify(error).includes(root));
+    const again = await readFileInsideRoot(root, "dir/文件.txt", MAX).then((bytes) => Buffer.from(bytes).toString(), (reason) => reason.code);
+    assert.equal(again, next ?? expected, `${name}, the second time`);
+  }
 });
 
 test("M0-P04: a platform without a tested basis fails closed", () => {

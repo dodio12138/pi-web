@@ -32,3 +32,4 @@ import { importSession } from "../../../studio-adapter-pi/src/index.ts"; // expe
 import { probePiHost } from "studio-adapter-pi/host"; // expect: studio-adapter-pi/host
 import { publishDraft } from "#registry/publish.ts"; // expect: #registry/publish.ts
 import { bindResource } from "#project/bindings.ts"; // expect: #project/bindings.ts
+import { recordSession } from "#context/events.ts"; // expect: #context/events.ts

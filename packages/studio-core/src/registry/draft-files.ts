@@ -99,8 +99,8 @@ const PRIVATE_KEY_OVERLAP = 128;
 export const draftChanged = (cause?: unknown) =>
   new StudioError("PLAN_STALE", { changed: ["files"] }, { message: "The draft changed while it was being read.", retryable: true, cause });
 
-/** Whether a file that was listed as an ordinary one could not be opened as that: it is gone, or a link or a second name took its place. */
-export const isReplaced = (error: StudioError) => error.code === "NOT_FOUND_OR_DENIED" || error.code === "PERMISSION_DENIED";
+/** Whether a file that was listed as an ordinary one could not be opened as that: it is gone, or another file, a link or a second name took its place. */
+export const isReplaced = (error: StudioError) => error.code === "NOT_FOUND_OR_DENIED" || error.code === "PERMISSION_DENIED" || (error.code === "SOURCE_UNAVAILABLE" && error.retryable === true);
 
 interface Listing {
   files: Map<string, BigIntStats>;

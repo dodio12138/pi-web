@@ -165,6 +165,7 @@ function refusal(error: unknown): string {
   if (!(error instanceof StudioError)) throw fileError(error);
   if (error.code === "PERMISSION_DENIED") return "file.notOrdinary";
   if (error.code === "INVALID_SCHEMA") return (error as StudioError<"INVALID_SCHEMA">).details.issues[0].rule;
+  if (error.code === "SOURCE_UNAVAILABLE" && error.retryable) return "file.changing";
   if (error.code !== "NOT_FOUND_OR_DENIED") throw error;
   const code = codeOf(error.cause);
   if (["EACCES", "EPERM"].includes(code)) return "file.unreadable";

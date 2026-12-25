@@ -60,7 +60,7 @@ async function readSkill(root: string): Promise<{ said: FrontMatter; problems: F
   } catch (error) {
     if (!(error instanceof StudioError)) throw error;
     if (error.code === "INVALID_SCHEMA") return { said: {}, problems: problemsOf((error as StudioError<"INVALID_SCHEMA">).details.issues) };
-    throw isReplaced(error) ? new StudioError(error.code, error.details, { message: "SKILL.md cannot be read: it is a link, has another name elsewhere, or access to it is not allowed.", cause: error }) : error;
+    throw isReplaced(error) && !error.retryable ? new StudioError(error.code, error.details, { message: "SKILL.md cannot be read: it is a link, has another name elsewhere, or access to it is not allowed.", cause: error }) : error;
   }
 }
 

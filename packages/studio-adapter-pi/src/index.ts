@@ -2,6 +2,7 @@
 export * from "#adapter/capabilities.ts";
 export * from "#adapter/events.ts";
 export * from "#adapter/live.ts";
+export * from "#adapter/sessions.ts";
 export * from "#adapter/session/entries.ts";
 export * from "#adapter/session/read.ts";
 export * from "#adapter/session/revision.ts";

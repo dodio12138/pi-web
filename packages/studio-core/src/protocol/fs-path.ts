@@ -19,6 +19,8 @@ export interface ResolvedPath {
 
 const HIDDEN_PATH = { kind: "path", reason: "hostPrivate" } as const;
 const escape = () => new StudioError("PERMISSION_DENIED", { reason: "pathEscape" }, { redactedRefs: [HIDDEN_PATH] });
+/** Another ordinary file took the name between two steps, as an editor saves. Neither was read; reading again finds the new one. */
+const replaced = () => new StudioError("SOURCE_UNAVAILABLE", { reason: "busy" }, { message: "The file was replaced while it was being opened.", retryable: true });
 const notFound = (cause?: unknown) => new StudioError("NOT_FOUND_OR_DENIED", {}, { cause });
 
 export function assertSupportedPlatform(platform: string = process.platform): void {
@@ -114,8 +116,10 @@ export async function withFileInsideRoot<T>(
     }
     // A parent directory may have become a symlink between the two steps.
     const again = await resolveInsideRoot(root, relativePath);
-    const now = await statOrNull(again.absolutePath);
-    if (!now || now.dev !== opened.dev || now.ino !== opened.ino) throw escape();
+    const now = again.type === "file" ? await statOrNull(again.absolutePath) : null;
+    if (!now) throw notFound();
+    if (!now.isFile()) throw escape();
+    if (now.dev !== opened.dev || now.ino !== opened.ino) throw replaced();
     return await read(handle, opened);
   } finally {
     await handle.close();

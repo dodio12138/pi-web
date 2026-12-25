@@ -2,7 +2,7 @@
 
 Studio 与 Pi 之间唯一的接点：只读导入 Pi 会话，把条目映射成来源引用和 Studio 事件，并报告宿主能力。
 
-M0 阶段，还没有接入 Pi Web。设计理由见 [ADR-0016](../../docs/architecture/m0/adr/0016-read-only-session-import.md) 至 [0019](../../docs/architecture/m0/adr/0019-host-capabilities-and-observation.md)。
+还没有接入 Pi Web。`studio-core` 的 `context/` 通过 `piSessions` 使用它，见 [M3-ADR-0038](../../docs/architecture/m3/adr/0038-sessions-in-studio.md)。设计理由见 [ADR-0016](../../docs/architecture/m0/adr/0016-read-only-session-import.md) 至 [0019](../../docs/architecture/m0/adr/0019-host-capabilities-and-observation.md)。
 
 ## 用法
 
@@ -28,6 +28,7 @@ readReference(laterCut, reference);                // 文件前缀变过就抛�
 | `session/lines.ts`、`json-scan.ts`、`entries.ts` | 逐行检查：编码、JSON、重复键、深度、条目字段 |
 | `session/snapshot.ts` | 父子关系、分支、`cut` |
 | `session/revision.ts`、`source.ts` | 追加与过期的判断；引用与它在文件中的原始字节 |
+| `sessions.ts` | `piSessions`：`studio-core` 记录会话时用的接口 |
 | `events.ts`、`live.ts` | 条目到事件与去重；实时帧只用于显示 |
 | `capabilities.ts` | 各 SDK 版本的能力表，未知版本取最保守的值 |
 | `host.ts` | 唯一引用 Pi SDK 的文件 |

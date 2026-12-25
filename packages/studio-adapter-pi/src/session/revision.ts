@@ -1,15 +1,9 @@
 // Which bytes of a session file something was read from. Pi only appends, so an
 // older revision stays good exactly as long as it is still the file's beginning.
 
-import { blobDigest, type BlobDigest } from "#core";
+import { blobDigest, type RevisionChange, type SessionRevision } from "#core";
 
-export interface SessionRevision {
-  byteLength: number;
-  /** SHA-256 of the first `byteLength` bytes. */
-  digest: BlobDigest;
-}
-
-export type RevisionChange = "same" | "appended" | "stale";
+export type { RevisionChange, SessionRevision };
 
 export function revisionOf(bytes: Uint8Array): SessionRevision {
   return Object.freeze({ byteLength: bytes.byteLength, digest: blobDigest(bytes) });

@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio，以及用户归入项目的会话和它们的事件。不认识任何宿主，不访问网络。
 
 M2 已完成。Pi Web 通过 `app/api/studio/` 使用它，默认关闭，还没有界面，见 [ADR-0035](../../docs/architecture/ui/adr/0035-studio-in-pi-web.md)。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -31,6 +31,7 @@ lockDigest(lock);                                     // sha256:…
 | `manifest.ts`、`project.ts`、`lock.ts` | 资源与发布、项目与锁、闭包检查 |
 | `scope.ts`、`access.ts`、`events.ts` | 作用域与授权、事件 |
 | `host.ts` | 宿主能力的结构与最保守的默认值 |
+| `session.ts` | 宿主的 adapter 要给出的会话接口，只有类型 |
 | `schema/` | 公共字段与生成的 JSON Schema |
 
 ## 存储（`src/storage/`）
@@ -240,6 +241,34 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 | `export.ts`、`import.ts` | 导出锁中的发布；检查一份导出并加入这里的目录 |
 | `adopt.ts` | 改写 `project.yaml` 中的 `studioId` |
 
+## 会话（`src/context/`）
+
+单独的入口。哪个会话属于哪个项目，记录了它的哪些事件。存在 `.studio/db/context.sqlite`，不能重建，要备份。正文不在里面，每次从会话文件读。
+
+```ts
+import { assignSession, listSessions, readEntryText, readRecorded, readSpanText, recordSession, removeSession } from "studio-core/context";
+import { piSessions } from "studio-adapter-pi";
+
+const options = { studioRoot, host: piSessions };
+const { status, sessionId } = await assignSession({ ...options, path, projectId, apply: true }); // 不加 apply 只预览；status："new" | "resumed" | "moved" | "unchanged" | "conflict"
+await recordSession({ ...options, sessionId, apply: true });      // 只写新的；status："recorded" | "unchanged" | "stale"
+await listSessions({ ...options, projectId });                    // 每个会话现在的 state
+await readRecorded({ studioRoot, projectId, sessionId, branchId }); // 分支和事件；有 branchId 时只有这个分支看得到的
+await readEntryText({ ...options, projectId, sessionId, entryId }); // 与记录的摘要核对；readSpanText 读一个 SourceSpan
+await removeSession({ studioRoot, sessionId, apply: true });      // 项目从此读不到，记录还在
+```
+
+- `projectId` 必须写明，`null` 是 Studio 的主人。别的项目的会话和不存在的返回同一个错误，项目之间的授权也打不开。
+- 会话文件移动过，从新位置再 `assignSession` 一次。
+- `stale` 是已记录的部分变了：什么都不写。用 `restart: true` 归入一次，就按现在的文件开始新的记录，旧的原样关闭。
+- `listSessions` 的 `path` 和 `assignSession` 的 `folder` 是本机路径，不要交给别人。
+
+| 文件 | 内容 |
+|---|---|
+| `database.ts` | 数据库的定义、建立和打开；唯一使用数据库的文件 |
+| `sessions.ts` | 归入、拿出、列出；`sessionFor` 决定谁能读 |
+| `events.ts` | 记录，读回分支、事件和正文 |
+
 ## 命令行
 
 从一个 Skill 目录到发布，ID 都由命令打印，不用自己编：
@@ -321,6 +350,12 @@ npm run --silent studio -- resource lifecycle <库 ID>/<资源 ID>@<版本> yank
 npm run --silent studio -- registry search [<文字>] --studio <根目录> [--kind <类型>] [--library <库 ID>] [--project <项目 ID>] [--all]
 npm run --silent studio -- registry show <库 ID>/<资源 ID>@<版本> --studio <根目录> [--project <项目 ID>]
 npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
+npm run --silent studio -- session assign <会话文件> --project <项目 ID> --studio <根目录> [--restart] [--apply]   # 打印会话的 ID；移动过的文件和换项目也用它
+npm run --silent studio -- session record <会话 ID> --studio <根目录> [--apply]                     # 只记录新的
+npm run --silent studio -- session list --studio <根目录> [--project <项目 ID>]
+npm run --silent studio -- session show <会话 ID> --studio <根目录> [--project <项目 ID>] [--branch <分支 ID>]
+npm run --silent studio -- session text <会话 ID> <条目 ID> --studio <根目录> [--project <项目 ID>]
+npm run --silent studio -- session remove <会话 ID> --studio <根目录> [--apply]
 ```
 
 都可以加 `--json`。`project bind`、`unbind`、`recover`、`export`、`resolve` 和 `apply` 都可以加 `--at <目录>`，用那个目录里的项目文件，而不是登记的位置。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
@@ -332,7 +367,7 @@ npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功，而且可以应用 |
-| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适；会话文件接不上已经记录的内容 |
 | 2 | 命令写错 |
 | 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3。导出的目录损坏或不合规则也是 3；不完整的导出是 0 |
 
@@ -348,7 +383,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts` 或 `#project/<文件>.ts`，后四种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts` 或 `#context/<文件>.ts`，后五种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#registry/projects.ts`，其中 `database.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

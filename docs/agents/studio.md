@@ -34,6 +34,14 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 ## The lock file
 - A project's lock is a POSIX lock on `.studio/write-lock.sqlite`, held by this process while it applies. Closing any other handle of that file in this process releases it (M2-ADR-0030). So code that opens a file of a project by a path from outside asks `isStudioLockFile()` first, with links resolved. Child processes may open it. For pi's `read`, `edit` and `write` the session's extension asks, with the path as pi's `read` would find it; a new built-in tool that opens files in this process belongs into `OPENING_TOOLS`. Tools of other extensions are not covered.
 
+## Sessions in the Studio (command line only so far)
+- `packages/studio-core/src/context/` keeps which Pi session belongs to which project, and its events, in `.studio/db/context.sqlite` ([ADR 0038](../architecture/m3/adr/0038-sessions-in-studio.md)). No route, component or session of Pi Web uses it yet.
+- It is authoritative: never drop, rebuild or recreate it. A new table is a new migration, and an existing database then needs `migrateDatabase()` with a backup directory before it opens; nothing calls that yet.
+- `studio-core` gets the host from the caller (`SessionHost`, implemented by `piSessions` in `packages/studio-adapter-pi`). Do not import the adapter in `src/`.
+- `sessionFor()` alone decides who may read a session. After reading the file, ask again. A grant between projects does not open one.
+- A path stands in `sessions.path` only. `ListedSession.path` and `Assignment.folder` are for the person at the machine: no answer of a route may hold them.
+- Before this runs inside Pi Web's process, the rule above for the lock file has to cover `context.sqlite`, too: closing another handle of it in the same process drops SQLite's locks.
+
 ## Tests
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.
 - `app/api/studio/__fixtures__/studio-routes.mjs` calls the routes with an agent directory of their own. jiti keeps the first `node:fs/promises` function it was asked for, so faults injected with `patchFs()` do not reach code that jiti loaded: use the package natively for those.

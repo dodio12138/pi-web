@@ -3,46 +3,15 @@
 // or again after a lost connection, records nothing twice (M0-ADR-0018).
 
 import {
-  StudioError, blobDigest, createId, parseDocument, type RuntimeEvent, type StudioId,
+  StudioError, blobDigest, createId, parseDocument, type RecordOptions, type RecordedEvents, type RuntimeEvent, type SessionLedger, type StudioId,
 } from "#core";
-import type { SessionRevision } from "#adapter/session/revision.ts";
 import type { SessionEntry, SessionSnapshot } from "#adapter/session/snapshot.ts";
 
-/**
- * What has been recorded of one session. Plain data; the caller stores it in the
- * same transaction as the events, or neither.
- */
-export interface SessionLedger {
-  readonly sessionId: StudioId<"session">;
-  readonly hostSessionId: string;
-  /** The file as it was when last recorded. Null before the first time. */
-  readonly revision: SessionRevision | null;
-  readonly createdEventId: StudioId<"event"> | null;
-  /** Pi entry ID to event ID. */
-  readonly eventIds: Readonly<Record<string, StudioId<"event">>>;
-  /** First entry of a branch to branch ID. */
-  readonly branchIds: Readonly<Record<string, StudioId<"branch">>>;
-}
+export type { RecordOptions, RecordedEvents, SessionLedger };
 
 /** The Studio identity of a session the user picked. */
 export function createLedger(snapshot: SessionSnapshot, sessionId: StudioId<"session"> = createId("session")): SessionLedger {
   return { sessionId, hostSessionId: snapshot.header.hostSessionId, revision: null, createdEventId: null, eventIds: {}, branchIds: {} };
-}
-
-export interface RecordedEvents {
-  /** Only what the ledger did not know yet, in file order. */
-  events: RuntimeEvent[];
-  /** The ledger to store with them. The given one is unchanged. */
-  ledger: SessionLedger;
-  /** Entries recorded before that later lines made unreadable, such as by using an ID again. Their events stay as they are. */
-  noLongerReadable: string[];
-}
-
-export interface RecordOptions {
-  /** UTC timestamp of this recording. */
-  recordedAt: string;
-  /** The project the user assigned the session to. Leave it out if there is none; never guess it from a path. */
-  projectId?: StudioId<"project">;
 }
 
 export function recordEvents(snapshot: SessionSnapshot, ledger: SessionLedger, options: RecordOptions): RecordedEvents {
@@ -110,13 +79,14 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /** Type and a small description. The text itself stays in the file; `payloadRef` is the digest of the entry's raw line. */
 function describe(entry: SessionEntry): { type: string; payload: Record<string, unknown> } {
   const value = entry.read();
-  const payload: Record<string, unknown> = { entryType: entry.type, source: { startByte: entry.startByte, endByte: entry.endByte } };
+  const payload: Record<string, unknown> = { source: { startByte: entry.startByte, endByte: entry.endByte } };
   const keep = (from: Record<string, unknown>, ...names: string[]) => {
     for (const name of names) {
       const item = from[name];
-      if (typeof item === "boolean" || Number.isSafeInteger(item) || (typeof item === "string" && item.length <= 256)) payload[name] = item;
+      if (typeof item === "boolean" || Number.isSafeInteger(item) || (typeof item === "string" && item.length <= 256 && item.isWellFormed())) payload[name] = item;
     }
   };
+  keep({ entryType: entry.type }, "entryType");
   // An extension event is recorded and drives nothing.
   const extension = (kind: string, name: string) => ({ type: `pi.${kind}/${NAME.test(name) ? name : "other"}`, payload });
   if (!entry.recognized) return extension("unrecognized", entry.type);

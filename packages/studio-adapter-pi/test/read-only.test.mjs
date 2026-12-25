@@ -174,6 +174,29 @@ test("ST-006: reading while the file is rewritten gives one of its versions or s
   });
 });
 
+test("ST-301: reading while the file is replaced by rename gives one of its versions or an error worth a retry", { timeout: 30_000 }, async (t) => {
+  const directory = temporaryDirectory(t);
+  const path = join(directory, "s.jsonl");
+  const versions = ["甲", "乙"].map((mark) => text([header(), user("u1", null, mark.repeat(50))]));
+  writeFileSync(path, versions[0]);
+  let replaced = 0;
+  await whileWriting(path, `
+    const all = ${JSON.stringify(versions)};
+    for (let n = 0, round = 0; ;) for (round = allowed(round); n < round * 20; n++) { fs.writeFileSync(path + ".new", all[n % 2]); fs.renameSync(path + ".new", path); }`, async (nextRound) => {
+    for (let round = 0; round < 400 || (replaced === 0 && round < 4000); round++) {
+      nextRound();
+      const read = await readSessionBytes(directory, "s.jsonl").then((found) => Buffer.from(found).toString(), (error) => {
+        assert.deepEqual([error.code, error.retryable], ["SOURCE_UNAVAILABLE", true], error.stack);
+        replaced += 1;
+        return versions[0];
+      });
+      assert.ok(versions.includes(read));
+    }
+  });
+  t.diagnostic(`replaced ${replaced} times`);
+  assert.ok(replaced > 0, "the race was never met");
+});
+
 test("ST-006: what is read is a state the file was in, never one put together from two", { timeout: 60_000 }, async (t) => {
   const directory = temporaryDirectory(t);
   const path = join(directory, "s.jsonl");
