@@ -201,11 +201,11 @@ html[data-skin="pixel"] .markdown-code-line .markdown-code-line-number {
 }
 
 /* Fold toggles and the folded-lines chip read as HUD keys. */
-html[data-skin="pixel"] .markdown-code-fold-placeholder {
+html[data-skin="pixel"] .markdown-code-line-fold-placeholder {
   border-color: color-mix(in srgb, var(--hud-bar) 60%, var(--bg));
   color: var(--hud-yellow);
 }
-html[data-skin="pixel"] .markdown-code-fold-placeholder:hover {
+html[data-skin="pixel"] .markdown-code-line-fold-placeholder:hover {
   background: var(--hud-bar);
   border-color: var(--hud-bar);
   color: var(--hud-bar-text);

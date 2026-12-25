@@ -165,6 +165,11 @@ interface Props {
    * waiting card sits in the transcript, so unlike `extensionUiOpen` it leaves the menus alone.
    */
   extensionUiWaiting?: boolean;
+  /**
+   * An extension asked something the person has not answered: a dialog, or what a run waits for.
+   * No message is steered or queued beside it. A panel a command opened (`/context`) asks nothing.
+   */
+  awaitsAnswer?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
   onGetArgumentCompletions?: (name: string, prefix: string, signal: AbortSignal) => Promise<Array<{ value: string; label: string; description?: string }> | null>;
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
@@ -465,7 +470,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   savedDefaultThinkingLevel, onSetDefaultThinkingLevel,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onGetArgumentCompletions,
-  extensionUiOpen = false, extensionUiWaiting = false,
+  extensionUiOpen = false, extensionUiWaiting = false, awaitsAnswer = false,
   onBuiltinCommand,
   soundEnabled, onSoundToggle, onAudioUnlock,
   onPromptWithStreamingBehavior,
@@ -1081,8 +1086,19 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     ? t(slashQuery ? "chat.match" : "chat.command")
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
   const hasInputText = Boolean(value.trim());
-  const canQueueStreamingMessage = hasInputText || attachedImages.length > 0 || attachedReferences.length > 0;
+  const holdsMessages = isStreaming && awaitsAnswer;
+  const canQueueStreamingMessage = !holdsMessages && (hasInputText || attachedImages.length > 0 || attachedReferences.length > 0);
   const stackedComposer = stacksComposerLayout(compact, isMobile, isStreaming);
+  // A phone has no Esc, and its controls strip is folded (and gone with the
+  // keyboard up), so its Stop sits in the run's row instead.
+  const stopInRunRow = stackedComposer && !compact;
+  // Beside Stop the run's labels may not fit the line (Russian at 360px, most
+  // languages at 320px): a button then gives way, and its label wraps out of the
+  // one line it shows, leaving the icon.
+  const runButtonFit: React.CSSProperties = stopInRunRow
+    ? { flexWrap: "wrap", justifyContent: "center", height: 36, minWidth: 38, padding: "0 12px", overflow: "hidden", whiteSpace: "nowrap" }
+    : { padding: "7px 12px" };
+  const runIconHeight = stopInRunRow ? 34 : 12;
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
   const showImageUnsupportedWarning = (
@@ -1495,7 +1511,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     onPromptWithStreamingBehavior,
     onSteer,
     onFollowUp,
-  }), [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand, handleSend]);
+    awaitsAnswer: holdsMessages,
+  }), [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, holdsMessages, clearInput, onAudioUnlock, runBuiltinCommand, handleSend]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = displayedSlashCommands.length - 1;
@@ -2530,7 +2547,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             style={{
               minWidth: 0,
               display: "flex",
-              flexDirection: stackedComposer ? "column" : "row",
+              flexDirection: stackedComposer && !stopInRunRow ? "column" : "row",
+              // The draft takes a whole line; Stop and the run's buttons wrap to the next.
+              flexWrap: stopInRunRow ? "wrap" : undefined,
               gap: 8,
               alignItems: stackedComposer ? "stretch" : "center",
               background: "var(--bg)",
@@ -2584,6 +2603,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             placeholder={
               isCompacting
                 ? t("chat.compactingPlaceholder")
+                : holdsMessages ? t("chat.waitingForAnswer")
                 : isStreaming && (onSteer || onFollowUp)
                 ? t("chat.steerPlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
@@ -2610,8 +2630,39 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           />
           <PixelCaret textareaRef={textareaRef} enabled={skin === "pixel"} value={value} />
 
+          {stopInRunRow && (
+            // At the row's start: when the run ends the row goes and Send comes back at
+            // its end, so a second tap on Stop cannot send the draft.
+            <button
+              type="button"
+              onClick={onAbort}
+              title={t("chat.stopAgent")}
+              aria-label={t("chat.stop")}
+              style={{
+                flexShrink: 0,
+                marginInlineEnd: "auto",
+                width: 44,
+                display: "grid", placeItems: "center",
+                padding: 0,
+                background: "rgba(239,68,68,0.08)",
+                border: "1px solid rgba(239,68,68,0.3)",
+                borderRadius: 8,
+                color: "var(--danger)",
+                cursor: "pointer",
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <rect x="1.5" y="1.5" width="7" height="7" rx="1.5" fill="currentColor" />
+              </svg>
+            </button>
+          )}
           {isStreaming && !bashMode ? (
-            <div style={{ display: "flex", alignItems: "stretch", gap: 6, flexShrink: 0, alignSelf: "flex-end" }}>
+            <div
+              style={{
+                display: "flex", alignItems: "stretch", gap: 6, alignSelf: "flex-end",
+                ...(stopInRunRow ? { flex: "1 1 0", minWidth: 0, justifyContent: "flex-end" } : { flexShrink: 0 }),
+              }}
+            >
               {onSideChat && (
                 <button
                   type="button"
@@ -2621,6 +2672,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   aria-label={t("chat.sideChat")}
                   className="chat-run-action"
                   style={{
+                    flexShrink: 0,
                     width: 34,
                     display: "grid", placeItems: "center",
                     padding: 0,
@@ -2642,12 +2694,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <button
                   onClick={() => sendQueued("steer")}
                   disabled={!canQueueStreamingMessage}
-                  title={t("chat.steerHint")}
+                  title={holdsMessages ? t("chat.waitingForAnswer") : t("chat.steerHint")}
                   aria-label={t("chat.steer")}
                   className="chat-run-action"
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
-                    padding: "6px 12px",
+                    ...runButtonFit,
                     background: "#eab308",
                     border: "none",
                     borderRadius: 8,
@@ -2658,7 +2710,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     transition: "filter 0.12s, opacity 0.12s",
                   }}
                 >
-                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="12" height={runIconHeight} viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M5 1 L9 5 L5 9" /><line x1="1" y1="5" x2="9" y2="5" />
                   </svg>
                   <span className="chat-composer-run-label">{t("chat.steer")}</span>
@@ -2668,13 +2720,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <button
                   onClick={() => sendQueued("followup")}
                   disabled={!canQueueStreamingMessage}
-                  title={`${t("chat.followUpHint")} (${enterSendMode === "ctrlEnter" ? "Ctrl/Cmd+" : ""}Alt/Option+Enter)`}
+                  title={holdsMessages
+                    ? t("chat.waitingForAnswer")
+                    : `${t("chat.followUpHint")} (${enterSendMode === "ctrlEnter" ? "Ctrl/Cmd+" : ""}Alt/Option+Enter)`}
                   aria-label={t("chat.followUp")}
                   aria-keyshortcuts={enterSendMode === "ctrlEnter" ? "Control+Alt+Enter Meta+Alt+Enter" : "Alt+Enter"}
                   className="chat-run-action"
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
-                    padding: "6px 12px",
+                    ...runButtonFit,
                     background: "#6366f1",
                     border: "none",
                     borderRadius: 8,
@@ -2685,7 +2739,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     transition: "filter 0.12s, opacity 0.12s",
                   }}
                 >
-                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="12" height={runIconHeight} viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="5" y1="1" x2="5" y2="6" /><polyline points="2.5 3.5 5 1 7.5 3.5" />
                     <line x1="2" y1="9" x2="8" y2="9" />
                   </svg>
@@ -3085,7 +3139,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             )}
 
-            {isStreaming && (
+            {isStreaming && !stopInRunRow && (
               <button
                 onClick={onAbort}
                  title={t("chat.stopAgent")}
