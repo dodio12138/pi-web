@@ -15,6 +15,8 @@ import { projectSetting } from "./support/projects.mjs";
 import { solverTest } from "./support/solver.mjs";
 
 const LAST = "Preview only: nothing was written.\n";
+/** A preview without what it says about files, which is in project-apply.test.mjs. */
+const aboutLock = (text) => text.replace(/^(Changes to files of the project:|No file of the project changes\.|The project is as its lock says\.)\n[^]*(?=Preview only)/m, "");
 const keyOf = ({ libraryId, resourceId }) => `${libraryId}/${resourceId}`;
 const requires = ({ libraryId, resourceId }, type = "required") => [{ target: { libraryId, resourceId }, range: "^1.0.0", type }];
 
@@ -29,7 +31,7 @@ async function setting(t, names) {
     assert.deepEqual(stateOf(place), before);
     return answer;
   };
-  /** Puts a lock where ST-203 will, once the files are in place. */
+  /** Puts a lock where `apply` does, but without the files. */
   const writeLock = (project, lock) => writeFileSync(join(place, project, "project.lock.yaml"), dump(lock));
   return {
     ...made, bind, resolve, writeLock,
@@ -60,9 +62,9 @@ solverTest("ST-202: a dependency comes along, and everything unusual about a rel
   const { projects, studioRoot, store, add, set, bind, resolve, lock, writeLock, manifestOf } = await setting(t, ["a"]);
   const notes = await add("a", { slug: "boss-notes" });
   const guide = await add("shared", { slug: "boss-guide", dependencies: requires(notes), permissionsRequested: ["project.read", "git.push"], license: { status: "unknown" } });
-  assert.equal(await resolve("a"), `No release changes. The lock would only be brought up to date with project.yaml.\nThe project uses: none\n${LAST}`);
+  assert.equal(aboutLock(await resolve("a")), `No release changes. The lock would only be brought up to date with project.yaml.\nThe project uses: none\n${LAST}`);
   assert.equal((await bind("a", guide)).binding.range, "^1.0.0");
-  assert.deepEqual(sorted(await resolve("a")), sorted([
+  assert.deepEqual(sorted(aboutLock(await resolve("a"))), sorted([
     "Changes to the lock:", "  added       boss-guide 1.0.0  (direct)", "  added       boss-notes 1.0.0  (as a dependency)",
     "The project uses:", "  boss-guide 1.0.0  unknown license; asks for git.push, project.read", "  boss-notes 1.0.0", LAST,
   ].join("\n")));
@@ -217,7 +219,7 @@ solverTest("R04: what comes from a private library resolves while a grant holds,
   assert.equal(await resolve("b", [], 3), closed);
   await studio(["project", "unbind", projects.b, keyOf(guide), "--apply", "--studio", studioRoot]);
   // Its own lock still names what it can no longer read.
-  assert.deepEqual(sorted(await resolve("b")), sorted(`Changes to the lock:\n  removed     ${keyOf(notes)} 1.0.0\n  removed     boss-guide 1.0.0\nThe project uses: none\n${LAST}`));
+  assert.deepEqual(sorted(aboutLock(await resolve("b"))), sorted(`Changes to the lock:\n  removed     ${keyOf(notes)} 1.0.0\n  removed     boss-guide 1.0.0\nThe project uses: none\n${LAST}`));
 
   // A library that never was gets the same answer.
   await bind("b", other);
@@ -232,7 +234,7 @@ test("ST-202: without the solver program frozen works, and the other modes say h
   assert.equal((await resolve("a", ["--json"], 3)).result.solverFailure, "missing");
   assert.match(await resolve("a", ["--mode", "frozen"], 1), /^PLAN_INVALID: .*\n {2}\/lock frozen\.lockRequired\n/);
   writeLock("a", lockOf({ releases: [] }, manifestOf("a"), {}));
-  assert.equal(await resolve("a", ["--mode", "frozen"]), `The lock stays as it is.\nThe project uses: none\n${LAST}`);
+  assert.equal(aboutLock(await resolve("a", ["--mode", "frozen"])), `The lock stays as it is.\nThe project uses: none\n${LAST}`);
   await bind("a", await add("shared"));
   assert.match(await resolve("a", ["--mode", "frozen"], 1), /^PLAN_STALE: /);
 });

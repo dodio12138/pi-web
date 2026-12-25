@@ -44,7 +44,8 @@ const DETAILS = {
   BUDGET_EXCEEDED: strict({ dimension: TokenSchema }),
   PERMISSION_DENIED: strict({ reason: reason("noGrant", "policy", "pathEscape", "hardLink") }),
   PLAN_STALE: strict({
-    changed: Type.Array(reason("manifest", "lock", "policy", "source", "files"), { minItems: 1, uniqueItems: true }),
+    /** Absent when all that is known of the old plan is its digest. */
+    changed: Type.Optional(Type.Array(reason("manifest", "lock", "policy", "source", "files"), { minItems: 1, uniqueItems: true })),
   }),
   DIRTY_CONFLICT: strict({ issues: IssuesSchema }),
   INTEGRITY_FAILED: strict({ reason: reason("digestMismatch", "sourceRevisionMismatch", "quoteHashMismatch", "corruptRecord") }),

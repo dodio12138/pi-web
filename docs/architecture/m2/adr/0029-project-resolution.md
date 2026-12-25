@@ -8,7 +8,7 @@
 
 解析器和磁盘上的目录都有了，但没有命令把资源写进 `project.yaml`，也没有代码把项目、锁和目录放在一起读。要定下：怎样改人手写的 `project.yaml` 而不丢东西，版本范围和装配方式从哪里来，`policyRef` 现在指什么，预览的每种结果用什么退出码。
 
-锁和文件不在这里写：规范第 10.3 节要求文件就位之后才提交锁，那是 ST-203。
+锁和文件不在这里写：规范第 10.3 节要求文件就位之后才提交锁，见 [ADR-0031](0031-projection-and-apply.md)。
 
 ## 来源
 
@@ -58,15 +58,15 @@
 
 ### 预览
 
-`studio resolve <项目> --preview` 读项目、锁、快照和策略，交给已有的 `resolveProject`，不另作判断，也不写任何东西。`--mode` 有 `install`、`update`（要 `--target`）、`update-all`、`frozen`。`remove` 就是先 `unbind` 再 `install`。
+`studio resolve <项目> --preview` 读项目、锁、快照和策略，交给已有的 `resolveProject`，不另作判断，也不写任何东西。解析成功后还列出会改动的文件，见 [ADR-0031](0031-projection-and-apply.md)。`--mode` 有 `install`、`update`（要 `--target`）、`update-all`、`frozen`。`remove` 就是先 `unbind` 再 `install`。
 
-项目看不到的资源没有名称，只有它自己的文件或它能读的清单中写着的 ID。`frozen` 不求解，失败时用校验器的发现说明锁中哪个资源、哪个版本、为什么不能用（`lockProblems`）。JSON 中的 `inputs` 供 ST-203 判断预览是否过时。
+项目看不到的资源没有名称，只有它自己的文件或它能读的清单中写着的 ID。`frozen` 不求解，失败时用校验器的发现说明锁中哪个资源、哪个版本、为什么不能用（`lockProblems`）。预览是否过时由计划的摘要判断（ADR-0031），不用 JSON 中的 `inputs`。
 
 | 退出码 | 结果 | code |
 |---|---|---|
-| 0 | 解析成功 | — |
+| 0 | 解析成功，文件没有冲突 | — |
 | 1 | 已证明不行 | `UNSATISFIABLE`、`PERMISSION_DENIED`（策略）、`UNSUPPORTED_CAPABILITY`（扩展、环） |
-| 1 | 锁不合适，或请求与清单矛盾；`bind`、`unbind` 不能照办 | `PLAN_INVALID`、`PLAN_STALE`（锁对应以前的清单）、`IDENTITY_CONFLICT`；`DIRTY_CONFLICT` |
+| 1 | 锁不合适，或请求与清单矛盾；`bind`、`unbind` 不能照办 | `PLAN_INVALID`、`PLAN_STALE`（锁对应以前的清单）、`IDENTITY_CONFLICT`；`DIRTY_CONFLICT`，文件有冲突时也是（ADR-0031） |
 | 2 | 命令写错 | — |
 | 3 | 没有答案 | `SOURCE_INCOMPLETE`、`SOURCE_UNAVAILABLE`、`CANCELLED`、`BUDGET_EXCEEDED`、`UNKNOWN`；没有求解程序；没有这个项目，或看不到这个资源；文件损坏；不认识的策略；写之前 `project.yaml` 变了（`PLAN_STALE`，再做一次即可） |
 

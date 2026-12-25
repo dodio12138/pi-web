@@ -14,7 +14,7 @@ export { type PreviewOptions, type PublishOptions, type PublishOutcome, type Pub
 export {
   type FoundResource, type IndexProblem, type RebuildIndexOptions, type RebuildReport, type SearchOptions, type SearchReport, rebuildRegistryIndex, searchRegistry,
 } from "#registry/registry-index.ts";
-export { type OpenOptions, type OpenedRelease, openRelease } from "#registry/release-reader.ts";
+export { type OpenManyOptions, type OpenOptions, type OpenedRelease, type OpenedReleases, type ReadFile, openRelease, openReleases } from "#registry/release-reader.ts";
 export { type SnapshotOptions, type SnapshotProblem, type SnapshotReport, catalogLibraries, readCatalogSnapshot } from "#registry/snapshot.ts";
 export { type ApproveOptions, type Source, type SourceAction, type SourceChange, type SourceType, approveSource, readSources, withdrawSource } from "#registry/sources.ts";
 export { type InitOptions, initStudio, readStudio } from "#registry/studio.ts";

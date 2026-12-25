@@ -12,7 +12,7 @@ import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
-import { bindResource, previewResolution, unbindResource } from "../src/project/index.ts";
+import { applyPlan, bindResource, previewApply, recoverProject, unbindResource } from "../src/project/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 import { solverPath } from "./solver-path.mjs";
 
@@ -29,8 +29,13 @@ const USAGE = `Usage:
       shows the binding for project.yaml, and writes it with --apply; for a resource that is bound already, only what is given changes
       <range>: without it, ^ and the best release there is; --mount: the directory in the project for an asset, which needs one, or a template
   studio project unbind <project> <library>/<resource> --studio <root> [--apply]
+  studio project recover <project> --studio <root>
+      takes back a change of its files that was interrupted, or finishes it
   studio resolve <project> --preview --studio <root> [--mode <mode>] [--target <library>/<resource>]...
-      <mode>: install, which keeps what is locked, update, which needs --target, update-all, or frozen, which only checks the lock
+      shows which releases the project would use, and every file that would change
+      <mode>: install, which keeps what is locked, update, which needs --target, update-all, or frozen, which takes the lock as it is
+  studio apply <project> --digest <digest> --studio <root> [--mode <mode>] [--target <library>/<resource>]...
+      does what the preview with the same options showed, if that is still the same; the preview prints the whole command
   studio resource create <dir> --library <id> [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>]
       writes the directory's resource.yaml from what is there, and says which of the options it needs
   studio resource validate <dir>
@@ -238,6 +243,48 @@ const lockProblemLine = (nameOf) => ({ rule, resource, version, detail }) =>
 const PROVEN = ["UNSATISFIABLE", "PERMISSION_DENIED", "UNSUPPORTED_CAPABILITY", "PLAN_INVALID", "PLAN_STALE", "IDENTITY_CONFLICT"];
 const NO_SOLVER = "Build the solver with `cargo build --locked --release` in packages/studio-solver, or name it with STUDIO_SOLVER_PATH. --mode frozen works without it.";
 
+/** Why Studio leaves a file alone. */
+const CONFLICTS = {
+  "file.exists": "is there already with other content, and Studio did not put it there",
+  "file.changed": "was changed since Studio put it there",
+  "file.directory": "is a directory",
+  "file.notOrdinary": "is a link or no ordinary file, or lies behind one",
+  "file.unreadable": "cannot be read",
+  "file.changing": "changed while it was read",
+  "path.collision": "has the name of another file but for its case or spelling",
+  "path.fileDirectoryConflict": "needs a directory where there is a file",
+};
+const conflictLine = ({ path, rule }) => `  ${oneLine(path)}  ${CONFLICTS[rule] ?? rule}`;
+/** Each file by its name, or when there are many each directory with their number. */
+function fileGroups(items) {
+  const line = (kind, path) => `  ${kind ? kind.padEnd(9) : ""}${oneLine(path)}`;
+  if (items.length <= 20) return items.map(({ kind, path }) => line(kind, path));
+  const groups = new Map();
+  for (const { kind, path } of items) {
+    const group = line(kind, path.slice(0, path.lastIndexOf("/") + 1) || "./");
+    groups.set(group, (groups.get(group) ?? 0) + 1);
+  }
+  return [...groups].map(([group, number]) => `${group}  ${count(number, "file")}`);
+}
+const PLAN_NOTES = {
+  templateNotReapplied: (name, { version }) => `${name} is ${version} now. The files that an earlier release of it gave belong to the project, so none of them changes.`,
+  templateFileMissing: (_, { path }) => `${path} came from a template and is not here. It belongs to the project, so it is not made again.`,
+  emptyDirectoryLeftOut: (name, { path }) => `${path} is an empty directory in ${name}. It is not made.`,
+  noRecords: () => "Nothing here says which files Studio put into the project, as in a new clone. What the project no longer binds stays. To have it removed, put the binding back and apply with --mode frozen first.",
+};
+/** Everything that applying would do to the project's files. */
+function planLines({ isCurrent, operations, takenOver, conflicts, directories, notes }, nameOf) {
+  const toMake = directories.filter(({ state }) => state !== "sound");
+  const words = notes.map((note) => PLAN_NOTES[note.code](note.resource && nameOf(formatResourceKey(note.resource)), note));
+  return [
+    ...(operations.length > 0 ? ["Changes to files of the project:", ...fileGroups(operations)] : [isCurrent ? "The project is as its lock says." : "No file of the project changes."]),
+    ...(takenOver.length > 0 ? ["There already just as wanted, so only recorded:", ...fileGroups(takenOver.map((path) => ({ path })))] : []),
+    ...(toMake.length > 0 ? listed("Made for agents to read", toMake.map(({ directory, state }) => `${directory}${state === "damaged" ? "  again, because it was changed" : ""}`)) : []),
+    ...(conflicts.length > 0 ? ["Conflicts, so nothing can be applied:", ...conflicts.map(conflictLine)] : []),
+    ...(words.length > 0 ? listed("About these files", words) : []),
+  ];
+}
+
 function resolvedLines({ changes, lockDigest, inputs, diagnostics }, releases, nameOf) {
   const same = lockDigest === inputs.baseLock ? "The lock stays as it is." : "No release changes. The lock would only be brought up to date with project.yaml.";
   const words = diagnostics.map((diagnostic) => DIAGNOSTICS[diagnostic.code](diagnostic.resource && nameOf(formatResourceKey(diagnostic.resource)), diagnostic)).filter(Boolean);
@@ -259,16 +306,44 @@ function failedLines({ error, explanation, lockProblems = [], incompleteLibrarie
     ...(solverFailure === "missing" ? [NO_SOLVER] : []),
   ];
 }
-async function preview(projectId, { studio, mode = "install", target = [] }) {
+function resolveOptions(projectId, { studio, mode = "install", target = [] }) {
   const type = mode === "update-all" ? "updateAll" : mode;
-  const { result, slugs, releases, problems } = await previewResolution({
-    studioRoot: studio, store: openDiskStore(studio), projectId, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }),
-  });
-  const isResolved = result.status === "resolved";
+  return { studioRoot: studio, store: openDiskStore(studio), projectId, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }) };
+}
+const isResolveCommand = ([project], { mode = "install", target }) => isId("project", project) && MODES.includes(mode) && (mode === "update") === (target !== undefined) && (target ?? []).every(parseKey);
+
+async function preview(projectId, options) {
+  const { result, slugs, releases, problems, plan } = await previewApply(resolveOptions(projectId, options));
+  const nameOf = namer(slugs);
+  const last = "Preview only: nothing was written.";
+  if (!plan) return { code: PROVEN.includes(result.error.code) && !result.solverFailure ? 1 : 3, json: { result, slugs, problems }, lines: [...failedLines(result, problems, slugs), last] };
+  const { mode, target = [] } = options;
+  const hasConflicts = plan.conflicts.length > 0;
+  // The Studio's path is the caller's own, and no output holds one.
+  const command = ["studio apply", projectId, "--digest", plan.digest, ...(mode ? ["--mode", mode] : []), ...target.flatMap((key) => ["--target", key]), "--studio <root>"].join(" ");
   return {
-    code: isResolved ? 0 : PROVEN.includes(result.error.code) && !result.solverFailure ? 1 : 3,
-    json: { result, slugs, problems },
-    lines: [...(isResolved ? resolvedLines(result, releases, namer(slugs)) : failedLines(result, problems, slugs)), "Preview only: nothing was written."],
+    code: hasConflicts ? 1 : 0, json: { result, slugs, problems, plan },
+    lines: [...resolvedLines(result, releases, nameOf), ...planLines(plan, nameOf), ...(hasConflicts || plan.isCurrent ? [] : ["To do exactly this:", `  ${command}`]), last],
+  };
+}
+
+const RECOVERIES = {
+  nothing: "No change of this project was interrupted.",
+  undone: "An interrupted change was taken back. The project is as it was before that.",
+  finished: "An interrupted change was complete already. What it left behind is gone.",
+};
+async function apply(projectId, { digest, ...options }) {
+  const { status, preview: { result, slugs, problems }, plan, recovery, generationId } = await applyPlan({ ...resolveOptions(projectId, options), planDigest: digest });
+  const { changes } = result;
+  const nameOf = namer(slugs);
+  const isDone = status === "applied";
+  return {
+    code: 0, json: { status, recovery, generationId, result, slugs, problems, plan },
+    lines: [
+      ...(recovery === "nothing" ? [] : [RECOVERIES[recovery]]),
+      ...(isDone && changes.length > 0 ? ["Changes to the lock:", ...changes.map(changeLine(nameOf))] : []),
+      ...planLines(plan, nameOf), isDone ? "Applied." : "Nothing changed.",
+    ],
   };
 }
 
@@ -349,10 +424,23 @@ const COMMANDS = {
     // It may be one that the project can no longer read, so it has no name here.
     run: async ([projectId, resource], { studio, apply }) => bindingResult(resource, await unbindResource({ studioRoot: studio, projectId, target: parseKey(resource), apply })),
   },
+  "project recover": {
+    operands: 1, needs: ["studio"], may: [],
+    check: ([project]) => isId("project", project),
+    async run([projectId], { studio }) {
+      const { status } = await recoverProject({ studioRoot: studio, projectId });
+      return { code: 0, json: { status }, lines: [RECOVERIES[status]] };
+    },
+  },
   resolve: {
     operands: 1, needs: ["studio", "preview"], may: ["mode", "target"],
-    check: ([project], { mode = "install", target }) => isId("project", project) && MODES.includes(mode) && (mode === "update") === (target !== undefined) && (target ?? []).every(parseKey),
+    check: isResolveCommand,
     run: ([projectId], options) => preview(projectId, options),
+  },
+  apply: {
+    operands: 1, needs: ["studio", "digest"], may: ["mode", "target"],
+    check: (operands, options) => isResolveCommand(operands, options) && /^sha256:[0-9a-f]{64}$/.test(options.digest),
+    run: ([projectId], options) => apply(projectId, options),
   },
   "resource create": {
     operands: 1, needs: ["library"], may: ["kind", "entry", "name", "slug", "description"],
@@ -452,7 +540,7 @@ const COMMANDS = {
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target"].map((name) => [name, { type: "string", multiple: true }])),
 };
 

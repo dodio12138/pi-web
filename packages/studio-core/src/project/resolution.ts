@@ -1,11 +1,11 @@
 // What a project's bindings come to with the catalog as it is now
-// (M2-ADR-0029). Only a preview: section 10.3 of the specification writes the
-// lock after the files are in place.
+// (M2-ADR-0029). Only a lock: which files it needs, and writing any of it, is in
+// plan.ts and apply.ts.
 
 import { StudioError } from "#protocol/errors.ts";
 import { formatResourceKey, type ResourceKey, type StudioId } from "#protocol/ids.ts";
 import type { ProjectManifest } from "#protocol/project.ts";
-import { readProjectFiles } from "#project/files.ts";
+import { readProjectFiles, type ProjectFiles } from "#project/files.ts";
 import { policyOf } from "#project/policy.ts";
 import { readCatalogSnapshot, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
 import { resolveProject, type ResolveOptions } from "#resolver/resolve.ts";
@@ -50,8 +50,10 @@ function slugsIn(result: ResolveResult, chosen: readonly SnapshotRelease[], { re
 }
 
 /** Resolves what project.yaml and project.lock.yaml say now. Writes nothing. */
-export async function previewResolution({ studioRoot, store, projectId, mode, solver, signal }: PreviewResolutionOptions): Promise<ResolutionPreview> {
-  const { manifest, lock } = await readProjectFiles(studioRoot, projectId);
+export const previewResolution = async (options: PreviewResolutionOptions): Promise<ResolutionPreview> => resolveFiles(options, await readProjectFiles(options.studioRoot, options.projectId));
+
+/** The same for what these files held when the caller read them. */
+export async function resolveFiles({ studioRoot, store, projectId, mode, solver, signal }: PreviewResolutionOptions, { manifest, lock }: Pick<ProjectFiles, "manifest" | "lock">): Promise<ResolutionPreview> {
   const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId });
   const result = await resolveProject({ schemaVersion: 1, snapshot, manifest, lock, mode: modeOf(manifest, mode) }, { solver, signal });
   const instances = result.status === "resolved" ? result.lock.instances : [];

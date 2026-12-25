@@ -4,12 +4,13 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { StudioError, createId } from "../src/index.ts";
-import { grantRead, openRelease, readCatalogSnapshot, readGrants, readReleaseLog, readableLibraries, revokeGrant, searchRegistry, withdrawSource } from "../src/registry/index.ts";
+import { grantRead, openRelease, openReleases, readCatalogSnapshot, readGrants, readReleaseLog, readableLibraries, revokeGrant, searchRegistry, withdrawSource } from "../src/registry/index.ts";
 import { assertCodeAsync } from "./helpers.mjs";
 import { POLICY } from "./support/catalogs.mjs";
 import { startWorker } from "./support/databases.mjs";
 import { objectPath } from "./support/disk-stores.mjs";
 import { stateOf } from "./support/drafts.mjs";
+import { faults } from "./support/fs-faults.mjs";
 import { REGISTRY_WORKER, assertDamageIsFound, assertLinksAreRefused, fileName, rewritten } from "./support/logs.mjs";
 import { projectSetting, textOf } from "./support/projects.mjs";
 
@@ -223,6 +224,36 @@ test("R04: a release is opened by its name only, and permission and state are lo
   await set("b", mine, "revoked");
   for (const attempt of [() => open("b", mine), () => textOf(opened, "SKILL.md")]) assert.equal((await assertCodeAsync(attempt(), "PERMISSION_DENIED")).details.reason, "policy");
   assert.equal((await open(null, mine)).lifecycle, "revoked", "the owner can still look at it");
+});
+
+test("R04: several releases are opened together or not at all, and all their files are read after one question, until it is asked again", async (t) => {
+  const setting = await projectSetting(t, ["a", "b"]);
+  const { studioRoot, store, projects, add, set } = setting;
+  const { grant, revoke } = rights(setting);
+  const [lent, mine] = [await add("a", { files: { "SKILL.md": "a", "docs/more.md": "b" } }), await add("shared", { files: { "SKILL.md": "c" } })];
+  const openAll = (...releases) => openReleases({ studioRoot, store, projectId: projects.b, releases });
+  const textFrom = (readFile, index, path) => textOf({ read: () => readFile(index, path) }, path);
+  await assertCodeAsync(openAll(mine, lent), "NOT_FOUND_OR_DENIED");
+  const given = await grant("b", "a");
+  const names = [{ ...lent }, { ...mine }];
+  const opened = await openAll(...names);
+  assert.deepEqual(opened.releases.map(({ manifest }) => manifest.identity.resourceId), [lent.resourceId, mine.resourceId], "in the order of the request");
+  const readFile = await opened.permit();
+  // Which release is asked about is fixed, and so is what is read.
+  Object.assign(names[0], mine);
+
+  let asked = 0;
+  faults(t, { open: (real, path, ...rest) => { asked += /\.studio\/(local|catalog)\//.test(path) ? 1 : 0; return real(path, ...rest); } });
+  assert.deepEqual([await textFrom(readFile, 0, "SKILL.md"), await textFrom(readFile, 0, "docs/more.md"), await textFrom(readFile, 1, "SKILL.md"), asked], ["a", "b", "c", 0]);
+  await assertCodeAsync(textFrom(readFile, 1, "docs/more.md"), "NOT_FOUND_OR_DENIED");
+  assert.deepEqual([await textOf(opened.releases[1], "SKILL.md"), asked > 0], ["c", true], "one by one it is asked each time");
+  await revoke(given);
+  for (const attempt of [() => opened.permit(), () => textOf(opened.releases[0], "SKILL.md"), () => openAll(lent)]) await assertCodeAsync(attempt(), "NOT_FOUND_OR_DENIED");
+  await grant("b", "a");
+  await opened.permit();
+  await set("shared", mine, "revoked");
+  await assertCodeAsync(opened.permit(), "PERMISSION_DENIED");
+  assert.deepEqual((await openAll()).releases, []);
 });
 
 test("R02: what is opened is what was published, whatever the store says, and from a source that was approved", async (t) => {

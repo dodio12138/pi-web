@@ -125,6 +125,9 @@ export type Look =
   /** Neither nothing nor an ordinary file that can be read: a directory, a link, another spelling of the name. */
   | { type: "other"; rule: string };
 
+/** What counts of a file's mode, as in a tree. */
+export const isExecutable = ({ mode }: { mode: number }) => (mode & 0o100) !== 0;
+
 /** The rule by which a path was refused. A failing disk is no such rule, and is thrown. */
 function refusal(error: unknown): string {
   if (!(error instanceof StudioError)) throw fileError(error);
@@ -308,20 +311,27 @@ async function readOperation(root: string, name: string): Promise<Found> {
   return { state: journals[0] === DONE_FILE ? "done" : "interrupted", root, path, directory, journal };
 }
 
-export type RecoveryStatus = "nothing" | "undone" | "finished";
-
-/** Brings a project to where it was before an interrupted change, or after it if that was made already. */
-export async function recover(root: string): Promise<RecoveryStatus> {
+async function readOperations(root: string): Promise<Found[]> {
   const { type, absolutePath } = await resolveInsideRoot(root, STAGING_PATH);
-  if (type === "missing") return "nothing";
+  if (type === "missing") return [];
   if (type === "file") throw damaged(STAGING_PATH);
   // Anything else there is not this code's.
   const names = (await disk(readdir(absolutePath))).filter((name) => isId("operation", name)).sort();
   const operations: Found[] = [];
-  // All are read before one is touched.
   for (const name of names) operations.push(await disk(readOperation(root, name)));
+  return operations;
+}
+
+/** Whether a change began and is not tidied up yet: it was interrupted, or somebody is making it now. Only reads. */
+export const hasPendingChange = async (root: string): Promise<boolean> => (await readOperations(root)).some(({ state }) => state !== "leftover");
+
+export type RecoveryStatus = "nothing" | "undone" | "finished";
+
+/** Brings a project to where it was before an interrupted change, or after it if that was made already. */
+export async function recover(root: string): Promise<RecoveryStatus> {
   let status: RecoveryStatus = "nothing";
-  for (const operation of operations) {
+  // All are read before one is touched.
+  for (const operation of await readOperations(root)) {
     if (operation.state === "leftover") await disk(discard(operation.directory));
     else if (operation.state === "interrupted") {
       await undo(operation);

@@ -2669,9 +2669,6 @@
             },
             "details": {
               "type": "object",
-              "required": [
-                "changed"
-              ],
               "properties": {
                 "changed": {
                   "type": "array",

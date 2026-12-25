@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析预览和文件改动的事务。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，和把选定的资源放进项目：先预览，再照预览应用。不认识任何宿主，不访问网络。
 
 M2 进行中，还没有接入 Pi Web。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -124,6 +124,11 @@ await readCatalogSnapshot({ studioRoot, store, policy, projectId });      // 同
 const release = await openRelease({ studioRoot, store, projectId, release: { libraryId, resourceId, version } });
 release.manifest; release.tree;
 for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新检查授权 */ }
+
+const { releases, permit } = await openReleases({ studioRoot, store, projectId, releases: [{ libraryId, resourceId, version }] });
+const readFile = await permit();                          // 对全部发布一起检查一次；之后读文件不再检查
+for await (const chunk of readFile(0, "SKILL.md")) { /* 第 0 个发布的文件 */ }
+await permit();                                           // 使用读到的内容之前再检查一次
 ```
 
 - 谁可以做什么只看 `<studioRoot>/.studio/local/sources/`，调用方无法担保。`allow` 是全部许可，不是追加；`withdrawSource` 撤回。
@@ -133,7 +138,7 @@ for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新�
 - `store` 是 `ContentStore`。`openDiskStore` 把内容存在 `<studioRoot>/.studio/store`；测试用的内存实现不导出。
 - 检索从不用过时的索引回答：先与磁盘上的日志核对，不同就先重建。`libraries` 是要看的库，没有给项目时必须写，空的就没有结果。
 - 库或者共享，或者属于一个项目，第一次批准时就定下，不能改变。项目能读共享的库、自己的库，以及现在有授权的项目的库。
-- **替项目读取时只用 `searchRegistry`、`readCatalogSnapshot`、`openRelease`，并给出 `projectId`。** 后两个必须写明 `projectId`，`null` 才是 Studio 的主人，漏写会报错；`searchRegistry` 不给时，必须写明 `libraries`。看不到的和不存在的返回同一个错误。
+- **替项目读取时只用 `searchRegistry`、`readCatalogSnapshot`、`openRelease`、`openReleases`，并给出 `projectId`。** 后三个必须写明 `projectId`，`null` 才是 Studio 的主人，漏写会报错；`searchRegistry` 不给时，必须写明 `libraries`。看不到的和不存在的返回同一个错误。
 - 索引是 `<studioRoot>/.studio/db/registry-index.sqlite`，可以随时删除。它只用于检索，不会让发布、快照或解析变快。
 - 重新发布同一草稿会修复损坏或丢失的内容，坏文件移到 `.studio/store/quarantine/`。
 - **`store.read` 不检查授权**，拿到 `store` 就能读全部内容。以同一用户身份运行的程序也能直接读这些文件，这里不是沙箱。
@@ -154,7 +159,7 @@ for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新�
 | `sources.ts` | `.studio/local/sources/` 中的可信来源，库归谁 |
 | `projects.ts` | `.studio/local/projects/` 中登记的项目，新建 `project.yaml` |
 | `grants.ts` | `.studio/local/grants/` 中项目之间的授权；`readableLibraries` 决定项目能读哪些库 |
-| `release-reader.ts` | 按授权打开一个发布，读它的清单、树和文件 |
+| `release-reader.ts` | 按授权打开一个或许多发布，读它们的清单、树和文件 |
 | `publish.ts` | 预览与发布 |
 | `snapshot.ts` | 从磁盘得到解析器用的快照；日志现在的状态 |
 | `registry-index.ts` | 索引：重建、核对、检索；registry 中唯一使用数据库的文件 |
@@ -162,10 +167,12 @@ for await (const chunk of release.read("SKILL.md")) { /* 每个文件都重新�
 
 ## 项目（`src/project/`）
 
-单独的入口。项目想要什么写在 `project.yaml`，选定了什么写在 `project.lock.yaml`。
+单独的入口。项目想要什么写在 `project.yaml`，选定了什么写在 `project.lock.yaml`，放进了哪些文件记在 `.studio/`。
 
 ```ts
-import { applyChanges, bindResource, previewResolution, readProjectFiles, recoverChanges, unbindResource, withProjectLock } from "studio-core/project";
+import {
+  applyChanges, applyPlan, bindResource, previewApply, previewResolution, readProjectFiles, recoverChanges, recoverProject, unbindResource, withProjectLock,
+} from "studio-core/project";
 
 const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
 
@@ -173,8 +180,12 @@ const change = await bindResource({ studioRoot, store, projectId, target: { libr
 if (change.status === "refused") change.yaml;                     // 不能安全地改，由人放进 project.yaml
 await unbindResource({ studioRoot, projectId, target, apply: true }); // 资源已经读不到时也能用
 
-const { result, slugs, releases, problems } = await previewResolution({ studioRoot, store, projectId, mode: { type: "install" }, solver }); // 什么都不写
-if (result.status === "resolved") result.lock;                    // 草案；result.inputs 用来发现预览过时
+const options = { studioRoot, store, projectId, mode: { type: "install" }, solver };
+const { result, slugs, releases, problems, plan } = await previewApply(options); // 什么都不写；只要解析结果时用 previewResolution
+if (result.status === "resolved") result.lock;                    // 草案，此时 plan 不为 null
+plan.operations; plan.takenOver; plan.conflicts; plan.notes;      // 会改哪些文件；conflicts 不为空时不能应用
+await applyPlan({ ...options, planDigest: plan.digest });         // 重新计算，与预览不同就是 PLAN_STALE；status："applied" | "unchanged"
+await recoverProject({ studioRoot, projectId });                  // 处理被中断的改动；applyPlan 开始时也会做
 
 await withProjectLock(root, (writer) => applyChanges(writer, [      // 全部做完，或和原来一样
   { path: "assets/hero.png", expected: null, next: { digest, sizeBytes, executable: false, read } }, // expected：现在应有的内容；null 是没有文件
@@ -186,7 +197,11 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 - 改 `project.yaml` 时只替换 `bindings` 那一段，其余每个字节不变。那一段里有注释或别的写法时不改，返回 `refused`。
 - 已经绑定的资源再绑定一次，只改给出的内容，`bindingId` 不变。`features` 给出的就是全部。
 - 策略只有内置的 `default-project`：请求权限和未知许可都不会挡住解析，只会显示出来。
-- 还没有命令会写 `project.lock.yaml` 或装配文件（ST-203 的第二部分）。
+- 素材的文件归 Studio，以后更新和删除；人改过的不动，报告冲突。模板的文件只放一次，之后归项目。其余资源在 `.studio/resources/`，给 Agent 读，路径见 `active-generation.json`。
+- 有一个冲突就什么都不做。现在只能自己移走、删掉或还原那个文件，再预览一次；选择和合并是 ST-204。
+- 内容库缺少或损坏内容时，应用在改动项目之前停下。用 `registry rebuild --verify` 查出是哪些，再发布一次同样的草稿就能修复。
+- 读取 `.studio/resources/` 之前应当先预览一次：没有要做的，目录才与锁一致。
+- Godot 在素材旁边生成的 `.import` 文件不归 Studio，解除素材后会留下。
 - 一个项目同时只有一个写者，`bind` 和 `unbind` 写 `project.yaml` 时也是。别人占用超过 5 秒就返回 `SOURCE_UNAVAILABLE`（`busy`）。
 - `DIRTY_CONFLICT` 列出与 `expected` 不符的文件，什么都没改。`RECOVERY_REQUIRED` 列出被中断的改动撤不回的文件：把它们移到别处，再做一次。
 - 替换和删除之前会再看一次文件，但编辑器恰好在那一瞬间保存的内容会丢失。
@@ -201,7 +216,11 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 | `write-lock.ts` | 项目的写锁；建立 `.studio/`；唯一使用数据库的文件 |
 | `file-changes.ts` | 一次改动许多文件：检查、暂存、逐项改动 |
 | `change-journal.ts` | 改动的日志和暂存目录，撤回与收尾 |
-| `resolution.ts` | 从磁盘到解析结果的预览 |
+| `resolution.ts` | 从磁盘到解析结果 |
+| `plan.ts` | 由锁得出项目需要的文件，与现有的比较；纯函数 |
+| `records.ts` | `projection.json` 和 `active-generation.json` |
+| `resource-directories.ts` | `.studio/resources/` 中的目录：建立、核对、清理 |
+| `apply.ts` | 预览与应用 |
 
 ## 命令行
 
@@ -216,16 +235,19 @@ npm run --silent studio -- resource publish <Skill 目录> --studio <根目录> 
 
 `resource create` 用目录里写明的内容：主入口文件决定类型，名称、说明和许可取自 SKILL.md 开头。没有写明的不猜，会列出要加的选项。已有 `resource.yaml` 时不改。版本、许可、权限和依赖要自己再看一遍。
 
-从发布好的 Skill 到解析预览：
+从发布好的 Skill 到放进项目：
 
 ```bash
 npm run --silent studio -- project create --root <项目目录> --name <名称> --studio <根目录>        # 打印项目 ID
 npm run --silent studio -- registry search <文字> --project <项目 ID> --studio <根目录>           # 打印 <库 ID>/<资源 ID>
 npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> --apply     # 不加 --apply 只预览
-npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录>
+npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录>                           # 列出会改的文件，打印计划的摘要
+npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录>                  # 照预览做；其间有变化就停下
 ```
 
-`resolve` 要用求解程序：先在 `packages/studio-solver` 运行 `cargo build --locked --release`，或用 `STUDIO_SOLVER_PATH` 指定。没有它时只有 `--mode frozen` 可用。
+刚克隆的项目先用 `project register` 登记，再预览和应用一次，都加 `--mode frozen`：补齐锁中有而这里没有的，不改变任何版本。换分支或删掉 `.studio/` 之后也一样。
+
+`resolve` 和 `apply` 要用求解程序：先在 `packages/studio-solver` 运行 `cargo build --locked --release`，或用 `STUDIO_SOLVER_PATH` 指定。没有它时只有 `--mode frozen` 可用。
 
 全部命令：
 
@@ -238,7 +260,9 @@ npm run --silent studio -- project grant <读者的项目 ID> --reads <对方的
 npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
 npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--range <范围>] [--pin | --no-pin] [--feature <名称>]… [--mount <路径>] [--apply]
 npm run --silent studio -- project unbind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--apply]
+npm run --silent studio -- project recover <项目 ID> --studio <根目录>                          # 撤回或收尾被中断的改动
 npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]…   # --target 只用于 update，必须有
+npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录> [--mode …] [--target …]…   # 选项与预览时相同
 npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
 npm run --silent studio -- resource validate <目录>
 npm run --silent studio -- source approve <库 ID，新库写 new> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印来源和库的 ID
@@ -259,10 +283,10 @@ npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 
 | 退出码 | 含义 |
 |---|---|
-| 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功 |
-| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改 |
+| 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功，而且可以应用 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，或 `mount` 放不下 |
 | 2 | 命令写错 |
-| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3 |
+| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3 |
 
 ## 开发
 

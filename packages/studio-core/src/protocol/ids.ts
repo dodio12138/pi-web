@@ -54,6 +54,7 @@ export const SessionIdSchema = idSchema("session");
 export const BranchIdSchema = idSchema("branch");
 export const RunIdSchema = idSchema("run");
 export const EventIdSchema = idSchema("event");
+export const GenerationIdSchema = idSchema("generation");
 
 const KIND_BY_PREFIX = new Map<string, IdKind>(
   (Object.keys(ID_PREFIXES) as IdKind[]).map((kind) => [ID_PREFIXES[kind], kind]),

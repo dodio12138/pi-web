@@ -1,10 +1,11 @@
-// A process that makes drafts, changes sources, releases, lifecycles, project.yaml and the files of a project, searches, and opens releases; see
+// A process that makes drafts, changes sources, releases, lifecycles, project.yaml and the files of a project, searches, opens releases, and runs whole commands; see
 // startWorker() in databases.mjs. `stopAt` is the number of the disk step before
 // which it reports the step's name and stands still, to be killed there.
 // `stopAtCommit` does so before the first commit to a database.
 import { existsSync, writeSync } from "node:fs";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
+import { main } from "../../scripts/studio-cli.mjs";
 import { StudioError } from "../../src/index.ts";
 import { approveSource, changeLifecycle, createDraft, openDiskStore, openRelease, publishDraft, rebuildRegistryIndex, searchRegistry, withdrawSource } from "../../src/registry/index.ts";
 import { unbindResource, withProjectLock } from "../../src/project/index.ts";
@@ -47,6 +48,12 @@ const calls = {
   /** Holds a project's lock until it is killed. */
   hold: ({ studioRoot: root }) => withProjectLock(root, async () => stop("held")),
   search: (options) => searchRegistry({ ...options, store: openDiskStore(studioRoot) }),
+  /** One command of the command line. `studioRoot` is only where its disk steps are counted. */
+  command: async ({ args }) => {
+    let text = "";
+    const add = (more) => { text += more; };
+    return { code: await main(args, { out: add, err: add }), text };
+  },
   /** Opens a release again and again, until three times began with the file `marker` there. Each time: whether it was there, and the outcome. */
   async openUntil({ marker, ...options }) {
     const attempts = [];

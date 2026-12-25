@@ -69,11 +69,17 @@ export async function ensureDirectory(root: string, relativePath: string, flushe
 
 export const digestMismatch = () => new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
 
-/**
- * Writes `content` to a new file and flushes it, or throws: the content's own
- * error as it is. The umask counts for `mode`, but not for `exactMode`.
- */
-export async function writeVerified(path: string, { digest, sizeBytes }: { digest: string; sizeBytes: number }, content: AsyncIterable<Uint8Array>, mode: number, exactMode?: number): Promise<void> {
+export interface WriteOptions {
+  /** The umask does not count for it, as it does for `mode`. */
+  exactMode?: number;
+  /** False for what can be made again, and is checked before it is used. */
+  isFlushed?: boolean;
+}
+
+/** Writes `content` to a new file and flushes it, or throws: the content's own error as it is. */
+export async function writeVerified(
+  path: string, { digest, sizeBytes }: { digest: string; sizeBytes: number }, content: AsyncIterable<Uint8Array>, mode: number, { exactMode, isFlushed = true }: WriteOptions = {},
+): Promise<void> {
   const handle = await disk(open(path, "wx", mode));
   try {
     const hash = createHash("sha256");
@@ -87,7 +93,7 @@ export async function writeVerified(path: string, { digest, sizeBytes }: { diges
     }
     if (length !== sizeBytes || `sha256:${hash.digest("hex")}` !== digest) throw digestMismatch();
     if (exactMode !== undefined) await disk(handle.chmod(exactMode));
-    await disk(handle.sync());
+    if (isFlushed) await disk(handle.sync());
   } finally {
     await handle.close();
   }

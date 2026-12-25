@@ -293,8 +293,9 @@ function privateKeyScan() {
  * Lists and hashes a draft. Every file is stated before and after the whole
  * read, and nothing may differ, so all of it existed together at one moment.
  * Throws PLAN_STALE otherwise; problems of the draft itself are returned.
+ * `isPublished`: a directory made of a release's tree, which has no resource.yaml.
  */
-export async function readDraftFiles(directory: string, limits: DraftLimits): Promise<DraftFiles> {
+export async function readDraftFiles(directory: string, limits: DraftLimits, { isPublished = false } = {}): Promise<DraftFiles> {
   assertSupportedPlatform();
   let root: string;
   try {
@@ -328,7 +329,7 @@ export async function readDraftFiles(directory: string, limits: DraftLimits): Pr
     else problems.push({ path: DRAFT_MANIFEST, rule: "file.unreadable" });
     // What it says is published too, in the manifest.
     if (keys.found) problems.push({ path: DRAFT_MANIFEST, rule: "secret.privateKey" });
-  } else if (!problems.some((problem) => problem.path === DRAFT_MANIFEST)) problems.push({ path: DRAFT_MANIFEST, rule: "draft.manifestMissing" });
+  } else if (!isPublished && !problems.some((problem) => problem.path === DRAFT_MANIFEST)) problems.push({ path: DRAFT_MANIFEST, rule: "draft.manifestMissing" });
 
   const paths: PathEntry[] = [
     ...content.map(([path]) => ({ path, type: "file" as const })),

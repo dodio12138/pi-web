@@ -1,7 +1,10 @@
 // The two files that say what a project is (M2-ADR-0029): what it wants, in
 // project.yaml, and what was chosen for it, in project.lock.yaml.
 
+import { dump } from "js-yaml";
+import { compareCodeUnits } from "#protocol/canonical.ts";
 import { DEFAULT_DECODE_LIMITS, type DecodeLimits } from "#protocol/decode.ts";
+import { lockDigest, lockDigestInput } from "#protocol/digest.ts";
 import { parseYamlDocument } from "#protocol/document.ts";
 import { MAX_ISSUES, StudioError } from "#protocol/errors.ts";
 import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
@@ -11,7 +14,7 @@ import type { ProjectLock, ProjectManifest } from "#protocol/project.ts";
 import { PROJECT_FILE, assertOfStudio, readProject, type Project } from "#registry/projects.ts";
 import { readStudio } from "#registry/studio.ts";
 
-const LOCK_FILE = "project.lock.yaml";
+export const LOCK_FILE = "project.lock.yaml";
 /** A program writes the lock, with every release that is needed, so it may be longer than what a person writes. */
 const LOCK_LIMITS: DecodeLimits = { maxBytes: 16 * 1024 * 1024, maxDepth: DEFAULT_DECODE_LIMITS.maxDepth, maxNodes: 1_000_000 };
 
@@ -47,14 +50,30 @@ export async function readManifestFile(studioRoot: string, projectId: StudioId<"
   }, "This project is no longer where it is registered, or the file cannot be read. If it has moved, register it there.");
 }
 
+export interface LockFile {
+  lock: ProjectLock;
+  /** What project.lock.yaml held when it was read. */
+  bytes: Uint8Array;
+}
+
 /** Null only when there is nothing by that name at all. */
-const readLock = ({ root, projectId }: Project): Promise<ProjectLock | null> => aboutFile(LOCK_FILE, async () => {
+export const readLockFile = ({ root, projectId }: Project): Promise<LockFile | null> => aboutFile(LOCK_FILE, async () => {
   if ((await resolveInsideRoot(root, LOCK_FILE)).type === "missing") return null;
-  const lock = parseYamlDocument("ProjectLock", await readFileInsideRoot(root, LOCK_FILE, LOCK_LIMITS.maxBytes), {}, LOCK_LIMITS);
+  const bytes = await readFileInsideRoot(root, LOCK_FILE, LOCK_LIMITS.maxBytes);
+  const lock = parseYamlDocument("ProjectLock", bytes, {}, LOCK_LIMITS);
   const issues = lock.projectId === projectId ? lockIssues(lock) : [{ pointer: "/projectId", rule: "lock.otherProject" }];
   if (issues.length > 0) throw new StudioError("PLAN_INVALID", { issues: issues.slice(0, MAX_ISSUES) });
-  return lock;
+  return { lock, bytes };
 }, "There is one, but it cannot be read.");
+
+/** A lock as YAML that reads back: the same bytes for the same lock. */
+export function lockYaml(lock: ProjectLock): Uint8Array {
+  const canonical = lockDigestInput(lock);
+  const resolutionEnvironment = Object.fromEntries(Object.entries(canonical.resolutionEnvironment).sort(([a], [b]) => compareCodeUnits(a, b)));
+  const text = Buffer.from(dump({ ...canonical, resolutionEnvironment }, { noRefs: true, lineWidth: -1 }), "utf8");
+  if (lockDigest(parseYamlDocument("ProjectLock", text, {}, LOCK_LIMITS)) !== lockDigest(lock)) throw new StudioError("UNKNOWN", {}, { message: `${LOCK_FILE} would not hold what was resolved, so nothing was written.` });
+  return text;
+}
 
 export interface ProjectFiles {
   project: Project;
@@ -66,5 +85,5 @@ export interface ProjectFiles {
 /** What a registered project wants and what is locked for it. Whether the two fit together is for the resolver to say. */
 export async function readProjectFiles(studioRoot: string, projectId: StudioId<"project">): Promise<ProjectFiles> {
   const { project, manifest } = await readManifestFile(studioRoot, projectId);
-  return { project, manifest, lock: await readLock(project) };
+  return { project, manifest, lock: (await readLockFile(project))?.lock ?? null };
 }

@@ -58,7 +58,7 @@
 | `PLAN_INVALID` | 5.4 | `PLAN_INVALID` | — | 原样采用 |
 | `BUDGET_EXCEEDED` | 5.4 | `BUDGET_EXCEEDED` | — | 原样采用 |
 | `PERMISSION_DENIED` | 5.4 | `PERMISSION_DENIED` | — | 原样采用 |
-| `PLAN_STALE` | 5.4, 9.3 | `PLAN_STALE` | — | 原样采用 |
+| `PLAN_STALE` | 5.4, 9.3 | `PLAN_STALE` | — | 原样采用。只有计划的摘要时没有 `changed`，见 [M2-ADR-0031](../../m2/adr/0031-projection-and-apply.md) |
 | `DIRTY_CONFLICT` | 5.4 | `DIRTY_CONFLICT` | — | 原样采用 |
 | `INTEGRITY_FAILED` | 5.4 | `INTEGRITY_FAILED` | — | 原样采用 |
 | `RECOVERY_REQUIRED` | 5.4, 10.3 | `RECOVERY_REQUIRED` | — | 原样采用。`issues` 可以列出文件，见 [M2-ADR-0030](../../m2/adr/0030-file-transactions.md) |

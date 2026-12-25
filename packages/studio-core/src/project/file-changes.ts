@@ -12,7 +12,7 @@ import { MAX_ISSUES, StudioError, invalid, type Issue } from "#protocol/errors.t
 import { createId } from "#protocol/ids.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
 import {
-  STAGING_PATH, confirm, directoryProblem, discard, finish, flushNames, isStill, issueAt, look, markDone, pathIssues, placeOf, recover, undo, writeJournal,
+  STAGING_PATH, confirm, directoryProblem, discard, finish, flushNames, isExecutable, isStill, issueAt, look, markDone, pathIssues, placeOf, recover, undo, writeJournal,
   type Look, type Operation, type RecoveryStatus,
 } from "#project/change-journal.ts";
 import type { ProjectWriter } from "#project/write-lock.ts";
@@ -31,6 +31,8 @@ export interface FileChange {
   path: string;
   /** What has to be there now; null for nothing at all. */
   expected: BlobDigest | null;
+  /** Whether that file has to be executable. Without a word here both will do. */
+  isExecutableExpected?: boolean;
   /** What is to be there; null removes the file. */
   next: NewFile | null;
 }
@@ -38,6 +40,8 @@ export interface FileChange {
 export interface ApplyChangesOptions {
   /** Directories that go, too, when a removal leaves them empty. Without a word here an old directory stays. */
   removableDirectories?: readonly string[];
+  /** Runs once everything is staged, right before the first file changes, and not when none has to. Its error leaves the project as it was. */
+  beforeFirstChange?: () => Promise<void>;
 }
 
 type Planned = Pick<FileChange, "path" | "next"> & { old: (Look & { type: "file" }) | null };
@@ -68,25 +72,26 @@ function assertPaths(changes: readonly FileChange[], removable: readonly string[
 }
 
 /** The rule by which a path is not as expected, or null. */
-function difference(at: Look, expected: BlobDigest | null): string | null {
+function difference(at: Look, expected: BlobDigest | null, executable?: boolean): string | null {
   if (at.type === "other") return at.rule;
   if (at.type === "missing") return expected === null ? null : "file.missing";
-  return expected === null ? "file.exists" : at.digest === expected ? null : "file.changed";
+  if (expected === null) return "file.exists";
+  return at.digest === expected && (executable === undefined || isExecutable(at) === executable) ? null : "file.changed";
 }
 
 function isThere(at: Look, next: NewFile | null): boolean {
   if (at.type !== "file") return at.type === "missing" && next === null;
-  return next !== null && at.digest === next.digest && ((at.mode & 0o100) !== 0) === next.executable;
+  return next !== null && at.digest === next.digest && isExecutable(at) === next.executable;
 }
 
 /** What there is to do. All that is not as expected is named together. */
 async function check(root: string, changes: readonly FileChange[]): Promise<Planned[]> {
   const planned: Planned[] = [];
   const issues: Issue[] = [];
-  for (const { path, expected, next } of changes) {
+  for (const { path, expected, isExecutableExpected, next } of changes) {
     const at = await look(root, path);
     if (isThere(at, next)) continue;
-    const rule = difference(at, expected);
+    const rule = difference(at, expected, isExecutableExpected);
     if (rule) issues.push(issueAt(path, rule));
     else planned.push({ path, next, old: at.type === "file" ? at : null });
   }
@@ -189,7 +194,7 @@ async function commit({ root, directory, journal: { changes, directories } }: Op
  * is changed. RECOVERY_REQUIRED says that the project is neither as before nor
  * as wanted, because something else changed it meanwhile or the disk refused.
  */
-export async function applyChanges(writer: ProjectWriter, changes: readonly FileChange[], { removableDirectories = [] }: ApplyChangesOptions = {}): Promise<void> {
+export async function applyChanges(writer: ProjectWriter, changes: readonly FileChange[], { removableDirectories = [], beforeFirstChange }: ApplyChangesOptions = {}): Promise<void> {
   assertPaths(changes, removableDirectories);
   const { root } = writer;
   await writer.exclusively(async () => {
@@ -198,6 +203,7 @@ export async function applyChanges(writer: ProjectWriter, changes: readonly File
     if (planned.length === 0) return;
     const operation = await stage(root, planned, removableDirectories);
     try {
+      await beforeFirstChange?.();
       await commit(operation);
       await flushNames(root, [...operation.journal.changes.map(({ path }) => path), ...operation.journal.directories]);
       await markDone(operation);

@@ -253,6 +253,8 @@ test("ST-101: a wrong command line exits 2, and a question without an answer 3",
   const release = `${KEY.libraryId}/${KEY.resourceId}@1.0.0`;
   const [a, b] = [createId("project"), createId("project")];
   const [name, resolve] = [`${KEY.libraryId}/${KEY.resourceId}`, ["resolve", a, "--preview", "--studio", root]];
+  const digest = `sha256:${"0".repeat(64)}`;
+  const apply = ["apply", a, "--digest", digest, "--studio", root];
   for (const args of [[], ["resource", "create", draft], ["resource", "create", "--library", LIBRARY], ["resource", "create", draft, "--library", "lib_1"], ["resource", "create", draft, "--library", LIBRARY, "--kind", "game"], ["resource", "create", draft, "--library", LIBRARY, "--description", ""],
     ["resource", "create", draft, "--library", LIBRARY, "--studio", root], ["resource", "validate", draft, "--kind", "skill"], ["source", "approve", "new", "--studio", root], ["source", "approve", "new", "--allow", "publish", ...as], ["source", "withdraw", "new", "--studio", root],
     ["resource", "remove", draft], ["resource", "validate", draft, "--yes"], ["resource", "publish", draft, "--preview"], ["resource", "validate", draft, "--preview"],
@@ -272,6 +274,8 @@ test("ST-101: a wrong command line exits 2, and a question without an answer 3",
     ["project", "unbind", a, name, "--range", "1.x", "--studio", root], ["resolve", a, "--studio", root], ["resolve", "--preview", "--studio", root], ["resolve", "x", "--preview", "--studio", root], ["resolve", a, "--preview"], [...resolve, "--apply"],
     [...resolve, "--mode", "remove"], [...resolve, "--mode", "updateAll"], [...resolve, "--mode", "update"], [...resolve, "--target", name], [...resolve, "--mode", "frozen", "--target", name], [...resolve, "--mode", "update", "--target", release],
     [...resolve, "--mode", "update", "--target", name, "--target", "x"],
+    ["project", "recover", "--studio", root], ["project", "recover", "x", "--studio", root], ["project", "recover", a], ["project", "recover", a, name, "--studio", root], ["apply", a, "--studio", root], ["apply", a, "--digest", "x", "--studio", root], ["apply", a, "--digest", digest],
+    ["apply", "x", "--digest", digest, "--studio", root], [...apply, "--preview"], [...apply, "--mode", "update"], [...apply, "--mode", "remove"], [...apply, "--mode", "frozen", "--target", name], [...resolve, "--digest", digest],
     ["registry", "show", "--studio", root], ["registry", "show", release], ["registry", "show", release, "--project", "a", "--studio", root], ["registry", "show", `sha256:${"0".repeat(64)}`, "--studio", root], ["registry", "show", release.split("@")[0], "--studio", root],
     ["registry", "search", "--project", LIBRARY, "--studio", root], ["source", "approve", LIBRARY, "--allow", "publish", "--project", "a", "--studio", root], ["source", "list", "--project", a, "--studio", root],
     ["source", "list"], ["source", "list", "x", "--studio", root], ["source", "withdraw", "--studio", root], ["source", "withdraw", LIBRARY, "--studio", root], ["constructor", "name"]]) {
@@ -301,7 +305,8 @@ test("ST-104: init makes a Studio, and no other command takes a directory that i
     ["source", "approve", LIBRARY, "--allow", "publish", ...at], ["source", "list", ...at], ["source", "withdraw", SOURCE.sourceId, ...at], ["registry", "rebuild", ...at], ["registry", "search", ...at],
     ["registry", "show", `${LIBRARY}/${KEY.resourceId}@1.0.0`, ...at], ["project", "create", "--root", draft, "--name", "x", ...at], ["project", "register", "--root", draft, ...at], ["project", "list", ...at],
     ["project", "grant", createId("project"), "--reads", createId("project"), ...at], ["project", "revoke", createId("grant"), ...at],
-    ["project", "bind", createId("project"), `${LIBRARY}/${KEY.resourceId}`, ...at], ["project", "unbind", createId("project"), `${LIBRARY}/${KEY.resourceId}`, ...at], ["resolve", createId("project"), "--preview", ...at]];
+    ["project", "bind", createId("project"), `${LIBRARY}/${KEY.resourceId}`, ...at], ["project", "unbind", createId("project"), `${LIBRARY}/${KEY.resourceId}`, ...at], ["resolve", createId("project"), "--preview", ...at],
+    ["project", "recover", createId("project"), ...at], ["apply", createId("project"), "--digest", `sha256:${"0".repeat(64)}`, ...at]];
   for (const args of commands) {
     const refused = await studio(...args);
     assert.deepEqual([refused.status, refused.stderr], [3, "NOT_FOUND_OR_DENIED: This is not a Studio: there is no readable studio.yaml.\n"], args.slice(0, 2).join(" "));

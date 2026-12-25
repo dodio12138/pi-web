@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { Type, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
 import { canonicalBytes } from "#protocol/canonical.ts";
-import { decodeJson } from "#protocol/decode.ts";
+import { decodeJson, type DecodeLimits } from "#protocol/decode.ts";
 import { schemaIssues } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { readFileInsideRoot, resolveInsideRoot, type ResolvedPath } from "#protocol/fs-path.ts";
@@ -52,6 +52,32 @@ const TEMPORARY_NAME = /^\.(\d{8})\.json\.tmp-[0-9a-f-]{36}$/;
 export const entryName = (sequence: number) => `${String(sequence).padStart(8, "0")}.json`;
 
 type Damaged = (cause?: unknown) => StudioError;
+
+export interface SealedDocument {
+  /** Names it in errors about its version. */
+  documentType: string;
+  validator: { Check(value: unknown): boolean; Errors(value: unknown): Parameters<typeof schemaIssues>[0] };
+  /** The field with the digest of all others: it finds damage that still looks like the document. */
+  digestField: string;
+  damaged: Damaged;
+  limits?: DecodeLimits;
+}
+
+/** A document of Studio's own that has a digest over itself. Damage is an error, never another content. */
+export function parseSealed<T>(bytes: Uint8Array, { documentType, validator, digestField, damaged, limits }: SealedDocument): T {
+  let value: unknown;
+  try {
+    value = decodeJson(bytes, limits);
+  } catch (error) {
+    throw damaged(error);
+  }
+  const found = typeof value === "object" && value !== null ? (value as { schemaVersion?: unknown }).schemaVersion : undefined;
+  if (assessSchemaVersion(found) === "newer") throw new StudioError("UNSUPPORTED_VERSION", { documentType, found: found as number, supported: SCHEMA_VERSION, direction: "newer" });
+  if (!validator.Check(value)) throw damaged(invalid(schemaIssues(validator.Errors(value)), documentType));
+  const { [digestField]: digest, ...content } = value as Record<string, unknown>;
+  if (digestOf(canonicalBytes(content)) !== digest) throw damaged();
+  return value as T;
+}
 
 /** The names in one of Studio's own directories; none when it does not exist. Anything else that keeps us from reading it is an error. */
 export async function namesIn(studioRoot: string, path: string, damaged: Damaged): Promise<string[]> {
@@ -92,20 +118,7 @@ export function numberedLog<T extends LogEntry>({ subject, documentType, schema 
   const validator = Compile(schema);
   const damaged: Damaged = (cause) => new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: `A ${subject} is damaged.`, cause });
 
-  function parse(bytes: Uint8Array): T {
-    let value: unknown;
-    try {
-      value = decodeJson(bytes);
-    } catch (error) {
-      throw damaged(error);
-    }
-    const found = typeof value === "object" && value !== null ? (value as { schemaVersion?: unknown }).schemaVersion : undefined;
-    if (assessSchemaVersion(found) === "newer") throw new StudioError("UNSUPPORTED_VERSION", { documentType, found: found as number, supported: SCHEMA_VERSION, direction: "newer" });
-    if (!validator.Check(value)) throw damaged(invalid(schemaIssues(validator.Errors(value)), documentType));
-    const { entryDigest, ...content } = value as T;
-    if (digestOf(canonicalBytes(content)) !== entryDigest) throw damaged();
-    return value as T;
-  }
+  const parse = (bytes: Uint8Array) => parseSealed<T>(bytes, { documentType, validator, digestField: "entryDigest", damaged });
 
   /** An entry's file by its path, whatever its place says about it. */
   async function readFile(studioRoot: string, path: string): Promise<T> {

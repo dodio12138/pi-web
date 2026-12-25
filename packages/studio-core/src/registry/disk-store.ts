@@ -252,7 +252,7 @@ export function openDiskStore(studioRoot: string): ContentStore {
       const object = placeOf(ref);
       const temporary = join(await disk(ensure(INCOMING_PATH)), `${object.prefix}${randomUUID()}`);
       try {
-        await writeVerified(temporary, object, content, 0o400, OBJECT_MODE);
+        await writeVerified(temporary, object, content, 0o400, { exactMode: OBJECT_MODE });
         await disk(place(temporary, object));
       } finally {
         // Its own file only. Nothing proves that nobody is writing the others (M1-ADR-0023).

@@ -17,15 +17,19 @@ import { neverApproved, readManifest, standing, strangerOf, type CatalogOptions 
 import { readSources, type Source } from "#registry/sources.ts";
 import type { Lifecycle } from "#resolver/types.ts";
 
-const RequestSchema = strictObject({
-  projectId: Type.Union([ProjectIdSchema, Type.Null()]),
-  release: strictObject({ libraryId: LibraryIdSchema, resourceId: ResourceIdSchema, version: ReleaseVersionSchema }),
-});
-const requestValidator = Compile(RequestSchema);
+const ReleaseNameSchema = strictObject({ libraryId: LibraryIdSchema, resourceId: ResourceIdSchema, version: ReleaseVersionSchema });
+type ReleaseName = Static<typeof ReleaseNameSchema>;
+const requestValidator = Compile(strictObject({ projectId: Type.Union([ProjectIdSchema, Type.Null()]), releases: Type.Array(ReleaseNameSchema) }));
 
-export interface OpenOptions extends CatalogOptions, Static<typeof RequestSchema> {
+interface ReaderOptions extends CatalogOptions {
   /** The project that reads. Null is the person who owns the Studio and sees everything; it is never assumed. */
   projectId: StudioId<"project"> | null;
+}
+export interface OpenOptions extends ReaderOptions {
+  release: ReleaseName;
+}
+export interface OpenManyOptions extends ReaderOptions {
+  releases: readonly ReleaseName[];
 }
 export interface OpenedRelease {
   record: ReleaseRecord;
@@ -41,52 +45,101 @@ export interface OpenedRelease {
    */
   read(path: string): AsyncIterable<Uint8Array>;
 }
+/** Reads one file of the release at this place in the list. As with `ContentStore.read`: act on nothing before the end. */
+export type ReadFile = (release: number, path: string) => AsyncIterable<Uint8Array>;
+export interface OpenedReleases {
+  /** In the order in which they were asked for. */
+  releases: OpenedRelease[];
+  /**
+   * Asks permission for all of them once more. One that was taken back, or a
+   * release that was revoked, before this began is an error. What it gives reads
+   * any of their files without asking again: whoever reads so many calls this
+   * once more before making anything of them.
+   */
+  permit(): Promise<ReadFile>;
+}
 
+/** Releases looked at at the same time. */
+const WIDTH = 8;
 /** The same for what is hidden and what does not exist, so that nobody learns which it was. */
 const notFound = () => new StudioError("NOT_FOUND_OR_DENIED", {});
 
+async function mapped<T, R>(items: readonly T[], work: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  const queue = items.entries();
+  await Promise.all(Array.from({ length: WIDTH }, async () => {
+    for (const [index, item] of queue) results[index] = await work(item, index);
+  }));
+  return results;
+}
+
 /**
- * Opens one exact release. What the project may not see is NOT_FOUND_OR_DENIED,
- * like what is not there; a revoked release is PERMISSION_DENIED for every
- * project. An opening that begins after a grant was withdrawn fails.
+ * Opens exact releases, all or none. What the project may not see is
+ * NOT_FOUND_OR_DENIED, like what is not there; a revoked release is
+ * PERMISSION_DENIED for every project. An opening that begins after a grant was
+ * withdrawn fails.
  */
-export async function openRelease({ studioRoot, store, projectId, release }: OpenOptions): Promise<OpenedRelease> {
-  const request = { projectId, release };
+export async function openReleases({ studioRoot, store, projectId, releases }: OpenManyOptions): Promise<OpenedReleases> {
+  const request = { projectId, releases };
   if (!requestValidator.Check(request)) throw invalid(schemaIssues(requestValidator.Errors(request)), "OpenRelease");
-  const { libraryId, resourceId, version } = release;
+  // Copied: what is read later must be what permission is asked for.
+  const all = releases.map((release) => ({ ...release }));
 
-  const assertMayRead = async () => {
-    if (projectId !== null && !(await readableLibraries(studioRoot, projectId)).has(libraryId)) throw notFound();
+  const assertMayRead = async (names: readonly ReleaseName[]) => {
+    if (projectId === null) return;
+    const readable = await readableLibraries(studioRoot, projectId);
+    if (names.some(({ libraryId }) => !readable.has(libraryId))) throw notFound();
   };
-  /** The release as it stands now, if it may be read. Not even damage is reported to a project that may not see the library. */
-  const current = async (): Promise<{ found: ReleaseState; source: Source; lifecycle: Lifecycle }> => {
-    await assertMayRead();
-    const { releases } = await readResource(studioRoot, { libraryId, resourceId });
-    const found = releases.find(({ entry }) => entry.record.version === version);
-    if (!found) throw notFound();
-    // After the release: its source was approved before it.
+  /** The releases as they stand now, if they may be read. Not even damage is reported to a project that may not see the library. */
+  const current = async (names: readonly ReleaseName[]): Promise<{ found: ReleaseState; source: Source; lifecycle: Lifecycle }[]> => {
+    await assertMayRead(names);
+    const states = await mapped(names, async ({ libraryId, resourceId, version }) => {
+      const found = (await readResource(studioRoot, { libraryId, resourceId })).releases.find(({ entry }) => entry.record.version === version);
+      if (!found) throw notFound();
+      return found;
+    });
+    // After the releases: their sources were approved before them.
     const sources = await readSources(studioRoot);
-    if (strangerOf(sources, found)) throw neverApproved();
-    const source = sources.find(({ sourceId }) => sourceId === found.entry.record.sourceId)!;
-    const lifecycle = standing(found.lifecycle, source);
-    if (projectId !== null && lifecycle === "revoked") throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This release is revoked." });
-    return { found, source, lifecycle };
+    return states.map((found) => {
+      if (strangerOf(sources, found)) throw neverApproved();
+      const source = sources.find(({ sourceId }) => sourceId === found.entry.record.sourceId)!;
+      const lifecycle = standing(found.lifecycle, source);
+      if (projectId !== null && lifecycle === "revoked") throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This release is revoked." });
+      return { found, source, lifecycle };
+    });
   };
 
-  const { found: { entry }, source, lifecycle } = await current();
-  const manifest = await readManifest(store, entry);
-  const tree = await readTree(store, manifest.treeDigest);
-  // Kept apart from the tree that is handed out: nobody may put another digest in.
-  const files = new Map(tree.entries.flatMap((known) => (known.type === "file" ? [[known.path, { digest: known.blobDigest, sizeBytes: known.sizeBytes }] as const] : [])));
-  // It may have been published after a withdrawal that came since the first look.
-  await assertMayRead();
+  const opened = await mapped(await current(all), async ({ found: { entry }, source, lifecycle }) => {
+    const manifest = await readManifest(store, entry);
+    const tree = await readTree(store, manifest.treeDigest);
+    // Kept apart from the tree that is handed out: nobody may put another digest in.
+    const files = new Map(tree.entries.flatMap((known) => (known.type === "file" ? [[known.path, { digest: known.blobDigest, sizeBytes: known.sizeBytes }] as const] : [])));
+    return { release: { record: entry.record, lifecycle, source, manifest, tree }, files };
+  });
+  // They may have been published after a withdrawal that came since the first look.
+  await assertMayRead(all);
+  const readFile: ReadFile = async function* (index, path) {
+    const file = opened[index].files.get(path);
+    if (!file) throw notFound();
+    yield* readBlob(store, file.digest, file.sizeBytes);
+  };
   return {
-    record: entry.record, lifecycle, source, manifest, tree,
-    async *read(path) {
-      await current();
-      const file = files.get(path);
-      if (!file) throw notFound();
-      yield* readBlob(store, file.digest, file.sizeBytes);
+    releases: opened.map(({ release }, index) => ({
+      ...release,
+      async *read(path) {
+        await current([all[index]]);
+        yield* readFile(index, path);
+      },
+    })),
+    async permit() {
+      await current(all);
+      return readFile;
     },
   };
+}
+
+/** Opens one exact release, as `openReleases` does. */
+export async function openRelease({ release, ...from }: OpenOptions): Promise<OpenedRelease> {
+  const { releases: [opened] } = await openReleases({ ...from, releases: [release] });
+  return opened;
 }
