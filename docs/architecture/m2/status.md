@@ -1,6 +1,6 @@
 # Studio M2 状态
 
-更新：2026-12-24。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`，ST-203 基于 `7b02fb1b`，它的第二部分基于 `aa92ef78`。M1 的记录见 [m1/status.md](../m1/status.md)。
+更新：2026-12-25。分支 `feat/studio-m0`。ST-200 基于 `6249a12b`，ST-202 基于 `c563a3ec`，ST-203 基于 `7b02fb1b`，它的第二部分基于 `aa92ef78`，ST-204 基于 `10ad76e8`。M1 的记录见 [m1/status.md](../m1/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
 ## 任务
@@ -12,7 +12,7 @@
 | ST-202 锁与模式 | PASS | [ADR-0029](adr/0029-project-resolution.md)；`packages/studio-core/src/project/`、`scripts/studio-cli.mjs` | `test/project-files.test.mjs`、`project-manifest-edit`、`project-bindings`、`project-resolve`；结果见下 | 核对与改名之间，编辑器恰好这时保存的改动会丢 | ST-203 |
 | ST-203（一）写锁、文件改动的事务与恢复 | PASS | [ADR-0030](adr/0030-file-transactions.md)；`packages/studio-core/src/project/` 的 `write-lock.ts`、`file-changes.ts`、`change-journal.ts` | `test/project-changes.test.mjs`、`project-lock`；结果见下 | 替换和删除之前仍有极短的空隙；每个文件要多次检查路径，几千个文件时较慢 | ST-203（二） |
 | ST-203（二）由锁得出要改的文件，预览与应用 | PASS | [ADR-0031](adr/0031-projection-and-apply.md)；`packages/studio-core/src/project/` 的 `plan.ts`、`apply.ts`、`records.ts`、`resource-directories.ts`，`src/registry/release-reader.ts`，`scripts/studio-cli.mjs` | `test/project-plan.test.mjs`、`project-apply`；结果见下 | 发布之间把文件变成目录或只改大小写，更新时会报告冲突；大素材第一次应用较慢 | 审计，然后 ST-204 |
-| ST-204 冲突时的选择与合并 | 未开始 | — | NOT RUN | 日志与恢复已移到 ST-203（C-52） | ST-203 |
+| ST-204 冲突时的选择 | PASS | [ADR-0032](adr/0032-conflict-choices.md)；`packages/studio-core/src/project/` 的 `choices.ts`、`plan.ts`、`apply.ts`、`file-changes.ts`、`change-journal.ts`，`scripts/studio-cli.mjs` | `test/project-choices.test.mjs`、`project-plan`、`project-apply`；结果见下 | 克隆后保留过的文件要再选一次；`.studio/replaced/` 不会自动清理 | 审计，然后 ST-205 |
 | ST-205 工作树、快照与导出 | 未开始 | — | NOT RUN | — | ST-204 |
 
 ST-200 不在规范中，由用户于 2026-12-24 同意增加；其余五项来自规范第 28 节。
@@ -181,7 +181,7 @@ S03 和 S06 见 ST-202 和 [ST-203 第二部分](#st-203-第二部分的运行�
 | S06 | `project-apply`：预览之后改素材、改 `project.yaml`、改锁、撤回授权、有新发布、撤销发布，每种都拒绝，什么都没变；`frozen` 同样 | — |
 | R03 | `project-apply`：A 更新共享的素材，B 和共享的内容不变 | A 派生自己的一份在 M1 的 `two-projects` |
 | M01 | `project-plan`、`project-apply`：没人改过的素材更新；没有收据的同名文件是冲突 | — |
-| M02 | 冲突全部列出，文件不变 | 选择与合并是 ST-204 |
+| M02 | 冲突全部列出，文件不变 | 选择见 ST-204；不做合并（C-63） |
 | M03 | `project-apply`：真实进程在建立资源目录、改到一半、写锁之前和之后被强制结束，再运行同一条命令，结果与没有中断相同；其间别人的改动都在。每一步的中断在第一部分 | 断电：NOT RUN |
 | M04 | 换到旧提交再换回、克隆、删掉 `.studio/` 之后用 `frozen` 恢复；内容库缺少或损坏内容时，改动之前就停下 | 运行中固定某一代，等 M3 |
 | O02 | 内容库和两份记录的损坏 | 真实写满磁盘：NOT RUN |
@@ -219,6 +219,45 @@ S03 和 S06 见 ST-202 和 [ST-203 第二部分](#st-203-第二部分的运行�
 
 失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 无警告。
 
+### ST-204 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME`，取消 `NODE_USE_SYSTEM_CA`，机器负载约 5 至 20。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `node --experimental-strip-types --test --test-concurrency=4 "packages/studio-core/test/*.test.mjs"` | 25.8.2、22.22.3 | 0 | 各 459 项全部通过，0 跳过；122 秒、118 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误，源码没有错误 |
+| `npm run lint` | 25.8.2 | 0 | 1 个已知的警告（`react-hook-shim.mjs`），无错误 |
+
+- 新增 12 项测试，都在 `project-choices`，约 16 秒。随机的模型加上了选择，另用 7 个种子跑过。
+- 逐一破坏实现 20 处：16 处立即被发现。其余 4 处：两处补了断言后也能发现（旧文件的第二个名字取自项目而不是暂存目录；日志中允许删除 `.studio/replaced/` 的目录）；一处是多余的检查，已删去；一处不影响行为（日志里旧文件的权限位，撤回时按 inode 认）。
+- 自测中发现并修正：对不再需要的文件用 `--beside`，会对同一个选择报两个错误；`.studio/replaced/…/.studio/projection.json` 这样的去处要到写日志时才被拒绝。
+- 改动的原有测试：`project-apply` 的 M02 多了一行怎样选择的提示，随机测试加上选择并从 8 步增加到 14 步；`project-plan` 的随机测试加上选择和一个名字，从 60 轮增加到 100 轮；`project-changes` 的损坏日志增加 2 种；`registry-cli` 的错误命令列表增加 6 种写法。没有放宽或删除。
+- 协议 schema 没有改动。改动的日志多了一个可选的字段 `isOldFile`，旧日志照样能读。
+- 根目录全量测试、`studio-adapter-pi` 见下面的审计。真实 Skill、Linux、Windows、断电、真实写满磁盘、网络盘：NOT RUN。
+
+### ST-204 的审计
+
+主管通读全部改动，另写脚本攻击，不用执行者的测试，在 Node 25.8.2 上运行：
+
+| 攻击 | 次数 | 结果 |
+|---|---|---|
+| 随机手改、随机选择、换版本、交还、解除；命令取自预览打印的原文，交给真正的 zsh 和 bash 执行，路径含空格、引号、`$`、反引号和中文 | 770 项核对 | 人写过的内容没有一份丢失；留下的文件以后不再被动；同一命令重复执行没有变化 |
+| 重跑 ST-203 的死机模拟，其中一半带有要留下的旧文件 | 2,206 | 全旧或全新；旧文件与替换同时出现，或都没有 |
+| 重跑别人干扰的模拟 | 1,794 | 别人的内容都在；2 次新文件落到被换成链接的上级目录里，是 ADR-0030 写明的空隙，没有覆盖任何东西 |
+| 重跑不带选择的随机项目 | 678 项核对 | 全部一致 |
+
+另选 6 处破坏实现，全部被测试发现。产品代码没有要修正的。
+
+根目录全量测试（已含上游 0.25.0，机器负载约 5 至 15）：
+
+| Node | 总数 | 通过 | 失败 | 跳过 |
+|---|---|---|---|---|
+| 25.8.2 | 5284 | 5280 | 1 | 3 |
+| 22.22.3 | 5284 | 5281 | 0 | 3 |
+
+失败的是 `lib/plantuml.test.mjs`（已知，与本机 zlib 版本有关）。`tsc` 只有 4 个已知的旧错误，lint 只有 1 条来自上游测试工具的警告。
+
 ### Linux CI
 
 ST-200 至 ST-203 推送后（`8bb13c1e`，Node 22.22.3，运行 51697648410）全部成功：根目录测试 5175 项中 5129 通过、0 失败、46 跳过，端到端测试也通过。跳过的 46 项中，41 项要用求解程序，由求解任务运行；另外 5 项只适用于 Windows、PowerShell 或不区分大小写的磁盘。求解任务 70 项全部通过、0 跳过，与六个文件的总数一致。M2 新增的测试文件逐项核对过，没有漏跑。上面各节“NOT RUN”中的 Linux 以这里为准；主管的攻击脚本没有在 Linux 上运行。
@@ -253,6 +292,7 @@ ST-200 至 ST-203 推送后（`8bb13c1e`，Node 22.22.3，运行 51697648410）�
 | C-60 | 第 10.2 节规定 `seed` 首次装配时目标存在就是冲突。但收据不随 Git 走，克隆之后每个改过的模板文件都会成为冲突 | ADR-0031：锁里已有这个绑定，就算应用过，文件一律不动；内容相同的只补收据 |
 | C-61 | 第 9.3 节第 6 步由校验器检查路径与挂载冲突，但解析器看不到文件 | ADR-0031：由计划检查，`PLAN_INVALID` 加 `mount.collision` |
 | C-62 | M0-ADR-0005 的 `PLAN_STALE` 必须说明哪一样变了，只有摘要时说不出来 | ADR-0031：`changed` 改为可选 |
+| C-63 | 第 10.2 节允许对文本做三方合并，二进制可以保留、替换、另存或重新建资源 | 用户于 2026-12-25 决定不做合并。ADR-0032：文本和二进制一样，只有保留、替换、另存 |
 
 ## 恢复入口
 

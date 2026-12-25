@@ -41,9 +41,9 @@ export function lockOf(manifest, resources) {
 /**
  * Everything that a plan is made from. `resources`: name → a release and how it
  * is bound: `at` is its mount. `before`: the same for the lock that is there, or null.
- * `receipts`: path → `[content, name of the binding, "managed" or "owned", mount path]`.
+ * `choices` are handed on. `receipts`: path → `[content, name of the binding, "managed" or "owned", mount path]`.
  */
-export function planInput({ resources, before = null, receipts = null, generation = null, yaml = "project.yaml" }) {
+export function planInput({ resources, before = null, receipts = null, generation = null, choices, yaml = "project.yaml" }) {
   const manifest = project(Object.fromEntries(Object.entries(resources).flatMap(([name, spec]) => (spec.isDependency ? [] : (spec.bindings ?? [name]).map((binding) => [binding, { target: name, range: "*" }])))));
   for (const [name, spec] of Object.entries(resources)) {
     for (const [index, binding] of (spec.bindings ?? [name]).entries()) {
@@ -57,7 +57,7 @@ export function planInput({ resources, before = null, receipts = null, generatio
     return [lock.instances.find(({ resourceId }) => resourceId === key(name).resourceId).instanceId, { manifest: content, tree }];
   }));
   return {
-    manifest, manifestDigest: digest(yaml), policy: { allowedPermissions: [], unknownLicense: "allow", supportedExtensions: [] }, before: before && lockOf(manifest, before), lock, releases, generation,
+    manifest, manifestDigest: digest(yaml), policy: { allowedPermissions: [], unknownLicense: "allow", supportedExtensions: [] }, before: before && lockOf(manifest, before), lock, releases, generation, choices,
     projection: receipts && {
       lockDigest: digest("lock"),
       receipts: Object.entries(receipts).map(([path, [content, binding, ownership = "managed", mountPath = path.includes("/") ? path.split("/")[0] : null]]) => ({ path, bindingId: bindingId(binding), instanceId: digest("instance"), ...stateOf(content), ownership, mountPath })),

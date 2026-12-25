@@ -12,7 +12,7 @@ import { MAX_ISSUES, StudioError, invalid, type Issue } from "#protocol/errors.t
 import { createId } from "#protocol/ids.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
 import {
-  STAGING_PATH, confirm, directoryProblem, discard, finish, flushNames, isExecutable, isStill, issueAt, look, markDone, pathIssues, placeOf, recover, undo, writeJournal,
+  STAGING_PATH, changeIssues, confirm, directoryProblem, discard, finish, flushNames, isExecutable, isStill, issueAt, look, markDone, placeOf, recover, undo, writeJournal,
   type Look, type Operation, type RecoveryStatus,
 } from "#project/change-journal.ts";
 import type { ProjectWriter } from "#project/write-lock.ts";
@@ -35,6 +35,8 @@ export interface FileChange {
   isExecutableExpected?: boolean;
   /** What is to be there; null removes the file. */
   next: NewFile | null;
+  /** Where the file that has to give way is found from then on, below `REPLACED_PATH`. Without a word here it is gone. */
+  oldFileTo?: string;
 }
 
 export interface ApplyChangesOptions {
@@ -44,7 +46,11 @@ export interface ApplyChangesOptions {
   beforeFirstChange?: () => Promise<void>;
 }
 
-type Planned = Pick<FileChange, "path" | "next"> & { old: (Look & { type: "file" }) | null };
+type Planned = Pick<FileChange, "path" | "next"> & {
+  old: (Look & { type: "file" }) | null;
+  /** This one only gives the old file of the change after it another name. */
+  isOldFile?: true;
+};
 
 function conflict(issues: readonly Issue[]): StudioError {
   const count = issues.length === 1 ? "A file of the project is" : `${issues.length} files of the project are`;
@@ -62,7 +68,8 @@ function linkError(error: unknown): unknown {
 
 function assertPaths(changes: readonly FileChange[], removable: readonly string[]): void {
   const issues = [
-    ...pathIssues(changes.map(({ path }) => path)),
+    // The other names come last, so that a pointer is the number of a change as far as it can be.
+    ...changeIssues([...changes.map(({ path }) => ({ path })), ...changes.flatMap(({ oldFileTo }) => (oldFileTo === undefined ? [] : [{ path: oldFileTo, isOldFile: true as const }]))]),
     ...removable.flatMap((path, index) => {
       const rule = directoryProblem(path);
       return rule ? [{ pointer: `/removableDirectories/${index}`, rule }] : [];
@@ -88,12 +95,18 @@ function isThere(at: Look, next: NewFile | null): boolean {
 async function check(root: string, changes: readonly FileChange[]): Promise<Planned[]> {
   const planned: Planned[] = [];
   const issues: Issue[] = [];
-  for (const { path, expected, isExecutableExpected, next } of changes) {
+  for (const { path, expected, isExecutableExpected, next, oldFileTo } of changes) {
     const at = await look(root, path);
     if (isThere(at, next)) continue;
     const rule = difference(at, expected, isExecutableExpected);
-    if (rule) issues.push(issueAt(path, rule));
-    else planned.push({ path, next, old: at.type === "file" ? at : null });
+    if (rule) {
+      issues.push(issueAt(path, rule));
+      continue;
+    }
+    const old = at.type === "file" ? at : null;
+    // Like any new file, it never takes another one's place.
+    if (old && oldFileTo !== undefined) planned.push({ path: oldFileTo, next: null, old: null, isOldFile: true });
+    planned.push({ path, next, old });
   }
   if (issues.length > 0) throw conflict(issues);
   return planned;
@@ -120,7 +133,12 @@ async function stage(root: string, planned: readonly Planned[], removable: reado
   const own = (index: number, suffix: string) => join(directory, `${index}.${suffix}`);
   try {
     const changes: Operation["journal"]["changes"] = [];
-    for (const [index, { path: target, old, next }] of planned.entries()) {
+    for (const [index, { path: target, old, next, isOldFile }] of planned.entries()) {
+      if (isOldFile) {
+        const { digest, mode } = planned[index + 1].old!;
+        changes.push({ path: target, old: null, next: { digest, mode }, isOldFile });
+        continue;
+      }
       if (next) await writeVerified(own(index, "new"), next, next.read(), next.executable ? 0o777 : 0o666);
       const mode = next && (await disk(lstat(own(index, "new")))).mode & 0o7777;
       changes.push({ path: target, old: old && { digest: old.digest, mode: old.mode }, next: next && { digest: next.digest, mode: mode! } });
@@ -132,6 +150,8 @@ async function stage(root: string, planned: readonly Planned[], removable: reado
       await link(join(root, target), own(index, "old")).catch((error: unknown) => {
         throw ["ENOENT", "ENOTDIR"].includes(codeOf(error)) ? conflict([issueAt(target, "file.changed")]) : fileError(linkError(error));
       });
+      // Of the name just made, so that both are of one file whatever happens in the project.
+      if (planned[index - 1]?.isOldFile) await link(own(index, "old"), own(index - 1, "new")).catch((error: unknown) => { throw fileError(linkError(error)); });
     }
     // Only what a removal can leave empty, and the deepest first.
     const emptied = removable.filter((parent) => planned.some((change) => !change.next && change.path.startsWith(`${parent}/`)));

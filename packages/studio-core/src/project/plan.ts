@@ -7,11 +7,12 @@ import { lockDigest } from "#protocol/digest.ts";
 import { MAX_ISSUES, StudioError, type Issue } from "#protocol/errors.ts";
 import type { ResourceKey, StudioId } from "#protocol/ids.ts";
 import type { ResourceManifest, TreeManifest } from "#protocol/manifest.ts";
-import { pathSetIssues } from "#protocol/path.ts";
+import { pathSetIssues, relativePathProblem } from "#protocol/path.ts";
 import type { ProjectLock, ProjectManifest } from "#protocol/project.ts";
 import type { BlobDigest, InstanceId } from "#protocol/schema/common.ts";
 import { digestOf } from "#protocol/sha256.ts";
-import { issueAt, pathIssues } from "#project/change-journal.ts";
+import { issueAt, pathIssues, replacedDirectory } from "#project/change-journal.ts";
+import { besidePath, choiceError, choiceFor, readChoices, unusedChoices, type ConflictChoice, type ConflictChoices } from "#project/choices.ts";
 import { reservedPlace, type Generation, type Projection, type Receipt } from "#project/records.ts";
 import { resourceDirectory, type DirectoryState } from "#project/resource-directories.ts";
 import type { ResolverPolicy } from "#resolver/types.ts";
@@ -36,6 +37,8 @@ export interface PlanInput {
   releases: ReadonlyMap<InstanceId, { manifest: ResourceManifest; tree: TreeManifest }>;
   projection: Projection | null;
   generation: Generation | null;
+  /** What a person says about the conflicts. */
+  choices?: ConflictChoices;
 }
 
 /** A file that a binding has in the project. */
@@ -43,6 +46,8 @@ interface Claim {
   receipt: Receipt;
   /** Which file of its release it is. Null for one that is only remembered: it is the project's, whatever became of it. */
   source: { path: string; sizeBytes: number } | null;
+  /** Of an asset's file that a person kept as their own: the receipt from then, which holds instead of `receipt` until they give the file back. */
+  kept?: Receipt;
 }
 export interface Wanted {
   claims: ReadonlyMap<string, Claim>;
@@ -65,6 +70,20 @@ export interface FileConflict {
   bindingId: StudioId<"binding">;
   /** Why Studio leaves this file alone, as in DIRTY_CONFLICT. */
   rule: string;
+  /** What was chosen for it, if it is one that no choice settles: only an ordinary file can be kept or replaced. */
+  choice?: ConflictChoice;
+}
+/** A conflict that a choice settles. The operations it leads to are among the plan's. */
+export interface ConflictDecision {
+  path: string;
+  bindingId: StudioId<"binding">;
+  /** Why it was a conflict; `file.kept` for a file that a person kept and now gives back. */
+  rule: string;
+  choice: ConflictChoice;
+  /** Whether the lock wants a file there. */
+  isWanted: boolean;
+  /** Where the new file goes that does not take this one's place. */
+  beside?: string;
 }
 export interface PlanNote {
   code:
@@ -72,6 +91,10 @@ export interface PlanNote {
     | "templateNotReapplied"
     /** A file of a template that was applied elsewhere is not here. It is the project's, so it is not made again. */
     | "templateFileMissing"
+    /** An asset's file that a person kept is another one in its release now than it was then. */
+    | "keptFileOutdated"
+    /** An asset's file that a person kept is not here. It is theirs, so it is not made again. */
+    | "keptFileMissing"
     /** An empty directory of a release, which Git would not keep either, is not made in the project. */
     | "emptyDirectoryLeftOut"
     /** There is a lock, but no record of which files are Studio's. What is no longer wanted cannot be told from the project's own. */
@@ -91,6 +114,7 @@ export interface ProjectPlan {
   takenOver: string[];
   /** While there is one, nothing is applied. */
   conflicts: FileConflict[];
+  decisions: ConflictDecision[];
   directories: (Generation["resources"][number] & { state: DirectoryState })[];
   notes: PlanNote[];
 }
@@ -119,7 +143,8 @@ function assertPlaces(claims: readonly Claim[]): void {
 }
 
 /** What the project's bindings want of the releases in its lock. */
-export function wantedOf({ manifest, before, lock, releases, projection }: PlanInput): Wanted {
+export function wantedOf({ manifest, before, lock, releases, projection, choices }: PlanInput): Wanted {
+  const chosen = readChoices(choices);
   const claims: Claim[] = [];
   const notes: PlanNote[] = [];
   const [mounted, unmounted] = [new Set<string>(), new Set<string>()];
@@ -136,7 +161,9 @@ export function wantedOf({ manifest, before, lock, releases, projection }: PlanI
     if (isSeed && kind !== "template") {
       throw new StudioError("PLAN_INVALID", { issues: [{ pointer: `/bindings/${index}/mount/mode`, rule: "mount.notTemplate" }] }, { message: "Only a template can be used as a seed." });
     }
-    const known = isSeed ? (projection?.receipts ?? []).filter((receipt) => receipt.ownership === "owned" && receipt.bindingId === bindingId) : [];
+    const owned = (projection?.receipts ?? []).filter((receipt) => receipt.ownership === "owned" && receipt.bindingId === bindingId);
+    const known = isSeed ? owned : [];
+    const kept = new Map(isSeed ? [] : owned.map((receipt) => [receipt.path, receipt]));
     // The lock is written last, so a template in it was applied, if perhaps in another copy of the project.
     const locked = before?.roots.find((root) => root.bindingId === bindingId);
     const appliedId = known[0]?.instanceId ?? locked?.instanceId;
@@ -156,7 +183,7 @@ export function wantedOf({ manifest, before, lock, releases, projection }: PlanI
         continue;
       }
       const { blobDigest: digest, executable, sizeBytes } = entry;
-      claims.push({ receipt: { path, bindingId, instanceId, digest, executable, ownership: isSeed ? "owned" : "managed", mountPath }, source: isApplied ? null : { path: entry.path, sizeBytes } });
+      claims.push({ receipt: { path, bindingId, instanceId, digest, executable, ownership: isSeed ? "owned" : "managed", mountPath }, source: isApplied ? null : { path: entry.path, sizeBytes }, kept: kept.get(path) });
     }
   }
   assertPlaces(claims);
@@ -170,7 +197,10 @@ export function wantedOf({ manifest, before, lock, releases, projection }: PlanI
   if (before && before.roots.length > 0 && !projection && lockDigest(before) !== lockDigest(lock)) notes.push({ code: "noRecords" });
   return {
     claims: new Map(claims.map((claim) => [claim.receipt.path, claim])),
-    paths: [...new Set([...claims.map(({ receipt }) => receipt.path), ...managedIn(projection).map(({ path }) => path)])],
+    paths: [...new Set([
+      ...claims.flatMap(({ receipt: { path } }) => (choiceFor(chosen, path) === "beside" ? [path, besidePath(path)] : [path])),
+      ...managedIn(projection).map(({ path }) => path),
+    ])],
     directories, notes,
   };
 }
@@ -192,31 +222,98 @@ function compare(base: FileState | null, current: CurrentFile, wanted: FileState
   return { rule: base ? "file.changed" : "file.exists" };
 }
 
-/** What Studio's own records will say once a plan is applied. */
-export const projectionOf = ({ lock }: PlanInput, { claims }: Wanted): Projection => ({ lockDigest: lockDigest(lock), receipts: inOrder([...claims.values()].map(({ receipt }) => receipt)) });
+/** What Studio's own records will say once a plan with these decisions is applied. */
+export function projectionOf({ lock }: PlanInput, { claims }: Wanted, decisions: readonly ConflictDecision[] = []): Projection {
+  const chosen = new Map(decisions.map(({ path, choice }) => [path, choice]));
+  return {
+    lockDigest: lockDigest(lock),
+    receipts: inOrder([...claims.values()].map(({ receipt, kept }): Receipt => {
+      const choice = chosen.get(receipt.path);
+      if (choice === "replace") return receipt;
+      return kept ?? (choice ? { ...receipt, ownership: "owned" } : receipt);
+    })),
+  };
+}
+
+/** What stands in the way of new files beside the old ones: a name that another file has or will have, or one that is too long. */
+function besideProblems(decisions: readonly ConflictDecision[], others: readonly string[]): Map<string, string> {
+  const besides = decisions.flatMap(({ beside }) => beside ?? []);
+  const issues = pathSetIssues([...others, ...besides].map((path) => ({ path, type: "file" })));
+  return new Map(issues.map(({ pointer, rule }): [string, string] => [besides[Number(pointer.split("/")[1]) - others.length], rule]).filter(([path]) => path !== undefined));
+}
+
+/** The longest name that a file which is given up can get. */
+const oldFilePath = (path: string) => `${replacedDirectory(`sha256:${"0".repeat(64)}`, new Date(0))}/${path}`;
 
 /** `current` has every path of `wanted.paths`, and `states` every directory. */
 export function planOf(input: PlanInput, wanted: Wanted, current: ReadonlyMap<string, CurrentFile>, states: ReadonlyMap<string, DirectoryState>): ProjectPlan {
-  const { manifestDigest, policy, before, lock, projection, generation } = input;
+  const { manifestDigest, policy, before, lock, releases, projection, generation } = input;
+  const choices = readChoices(input.choices);
   const bases = new Map(managedIn(projection).map((receipt) => [receipt.path, receipt]));
   const operations: FileOperation[] = [];
   const conflicts: FileConflict[] = [];
+  const decisions: ConflictDecision[] = [];
+  const nothingNew: string[] = [];
+  const keptNotes: PlanNote[] = [];
   const takenOver: string[] = [];
   const known = new Set(projection?.receipts.map(({ path }) => path));
   const missing: string[] = [];
-  const add = ({ path, bindingId }: Receipt, base: FileState | null, next: FileState | null) => {
+  const operate = (kind: FileOperation["kind"], { path, bindingId }: Pick<Receipt, "path" | "bindingId">, next: FileState | null) => {
     const at = current.get(path)!;
-    const outcome = compare(base, at, next);
-    if (outcome === "takeOver") takenOver.push(path);
-    else if (typeof outcome === "string") operations.push({ kind: outcome, path, bindingId, old: at.type === "file" ? stateOf(at) : null, next });
-    else if (outcome) conflicts.push({ path, bindingId, rule: outcome.rule });
+    operations.push({ kind, path, bindingId, old: at.type === "file" ? stateOf(at) : null, next });
   };
-  for (const [path, { receipt, source }] of wanted.claims) {
+  /** Does what was chosen for a file that is not Studio's to change, or names the conflict. */
+  const settle = ({ path, bindingId }: Receipt, rule: string, next: FileState | null) => {
+    const at = current.get(path)!;
+    const choice = choiceFor(choices, path);
+    const unsettled = at.type === "other" ? at.rule : !choice ? rule : choice === "replace" && at.type === "file" ? relativePathProblem(oldFilePath(path)) : null;
+    if (unsettled || !choice) {
+      conflicts.push({ path, bindingId, rule: unsettled ?? rule });
+      return;
+    }
+    if (choice === "beside" && !next) {
+      nothingNew.push(path);
+      return;
+    }
+    if (choice === "replace") {
+      if (next && at.type === "file" && isSame(at, next)) takenOver.push(path);
+      else operate(!next ? "remove" : at.type === "file" ? "replace" : "create", { path, bindingId }, next);
+    }
+    decisions.push({ path, bindingId, rule, choice, isWanted: next !== null, ...(choice === "beside" ? { beside: besidePath(path) } : {}) });
+  };
+  const add = (receipt: Receipt, base: FileState | null, next: FileState | null) => {
+    const outcome = compare(base, current.get(receipt.path)!, next);
+    if (outcome === "takeOver") takenOver.push(receipt.path);
+    else if (typeof outcome === "string") operate(outcome, receipt, next);
+    else if (outcome) settle(receipt, outcome.rule, next);
+  };
+  for (const [path, { receipt, source, kept }] of wanted.claims) {
+    if (kept) {
+      // A directory's choice is about conflicts, and this is none: it takes its own path to give the file back.
+      if (choices.get(path) === "replace") settle(receipt, "file.kept", stateOf(receipt));
+      else {
+        const { manifest: { identity, version } } = releases.get(receipt.instanceId)!;
+        const code = current.get(path)!.type === "missing" ? "keptFileMissing" : isSame(kept, receipt) ? null : "keptFileOutdated";
+        if (code) keptNotes.push({ code, resource: keyOf(identity), version, path });
+      }
+      continue;
+    }
     // A template takes nothing over from another binding's work.
     if (source) add(receipt, receipt.ownership === "managed" ? bases.get(path) ?? null : null, stateOf(receipt));
     else if (!known.has(path) && current.get(path)!.type === "missing") missing.push(path);
   }
   for (const [path, receipt] of bases) if (!wanted.claims.has(path)) add(receipt, receipt, null);
+
+  // Every place that is a file's now or then, but for the person's own, which are looked at one by one.
+  const taken = besideProblems(decisions, [...new Set([...wanted.claims.keys(), ...bases.keys()])]);
+  for (const { path: old, bindingId, beside: path } of decisions) {
+    if (path === undefined) continue;
+    const next = stateOf(wanted.claims.get(old)!.receipt);
+    const at = current.get(path)!;
+    const rule = taken.get(path) ?? (at.type === "other" ? at.rule : at.type === "file" && !isSame(at, next) ? "file.exists" : null);
+    if (rule) conflicts.push({ path, bindingId, rule });
+    else if (at.type === "missing") operate("create", { path, bindingId }, next);
+  }
 
   inOrder(operations);
   // A new name that differs from an old one only in case, say. The old one has to go first, and that is another change.
@@ -224,18 +321,26 @@ export function planOf(input: PlanInput, wanted: Wanted, current: ReadonlyMap<st
     const { path, bindingId } = operations[Number(pointer.split("/")[1])];
     conflicts.push({ path, bindingId, rule });
   }
+  for (const conflict of conflicts) {
+    const choice = choiceFor(choices, conflict.path);
+    if (choice) conflict.choice = choice;
+  }
+  const wrong = [...nothingNew.map((path) => issueAt(path, "choice.nothingNew")), ...unusedChoices(choices, [...[...conflicts, ...decisions].map(({ path }) => path), ...nothingNew])];
+  if (wrong.length > 0) throw choiceError(wrong);
   inOrder(conflicts);
+  inOrder(decisions);
   for (const paths of [takenOver, missing]) paths.sort(compareCodeUnits);
 
   const digests = { before: before && lockDigest(before), lock: lockDigest(lock) };
   const directories = wanted.directories.map((directory) => ({ ...directory, state: states.get(directory.directory)! }));
   const isCurrent = operations.length === 0 && conflicts.length === 0 && digests.before === digests.lock
-    && canonicalize(projection) === canonicalize(projectionOf(input, wanted))
+    && canonicalize(projection) === canonicalize(projectionOf(input, wanted, decisions))
     && canonicalize(generation && [generation.lockDigest, generation.resources]) === canonicalize([digests.lock, wanted.directories])
     && directories.every(({ state }) => state === "sound");
   return {
-    digest: digestOf(canonicalBytes({ manifest: manifestDigest, policy: digestOf(canonicalBytes(policy)), ...digests, operations, takenOver, conflicts, directories: wanted.directories })),
-    isCurrent, operations, takenOver, conflicts, directories, notes: [...wanted.notes, ...missing.map((path): PlanNote => ({ code: "templateFileMissing", path }))],
+    digest: digestOf(canonicalBytes({ manifest: manifestDigest, policy: digestOf(canonicalBytes(policy)), ...digests, operations, takenOver, conflicts, decisions, directories: wanted.directories })),
+    isCurrent, operations, takenOver, conflicts, decisions, directories,
+    notes: [...wanted.notes, ...keptNotes, ...missing.map((path): PlanNote => ({ code: "templateFileMissing", path }))],
   };
 }
 

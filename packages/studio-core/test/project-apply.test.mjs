@@ -15,6 +15,7 @@ import { stateOf, writeFiles } from "./support/drafts.mjs";
 import { REGISTRY_WORKER } from "./support/logs.mjs";
 import { modelOf } from "./support/plan-model.mjs";
 import { dieAt, stepsOf, without } from "./support/project-changes.mjs";
+import { byChoice, randomChoices } from "./support/random-choices.mjs";
 import { SEED, seededRandom } from "./support/random.mjs";
 import { solver, solverTest } from "./support/solver.mjs";
 
@@ -196,7 +197,8 @@ solverTest("M02: a conflict is shown with its reason and stops everything, on th
   await run(["project", "recover", projects.a]);
   const { plan } = await preview("a", [], 1);
   const text = await run(["resolve", projects.a, "--preview"], 1);
-  const conflicts = ["Conflicts, so nothing can be applied:", "  assets/pack/tool  is a directory", "  src/main.gd  is there already with other content, and Studio did not put it there", "Preview only: nothing was written.", ""].join("\n");
+  const conflicts = ["Conflicts, so nothing can be applied:", "  assets/pack/tool  is a directory", "  src/main.gd  is there already with other content, and Studio did not put it there",
+    "For a file you can say --keep <path>, --replace <path> or --beside <path>, or move it away, and preview again.", "Preview only: nothing was written.", ""].join("\n");
   assert.ok(text.endsWith(conflicts) && !text.includes("studio apply"), text);
   const before = stateOf(root);
   const { error } = await apply("a", plan.digest, [], 1);
@@ -461,7 +463,7 @@ solverTest("ST-203: random bindings, mounts, versions, edits and deletions on a 
     const stat = lstatSync(join(root, path));
     return stat.isDirectory() ? (readdirSync(join(root, path)).length === 0 ? [[path, "/"]] : []) : [[path, `${readFileSync(join(root, path), "utf8")}${stat.mode & 0o100 ? "+x" : ""}`]];
   }));
-  for (let step = 0; step < 8; step += 1) {
+  for (let step = 0; step < 14; step += 1) {
     for (const resource of resources) {
       if (!chance(step === 0 ? 80 : 40)) continue;
       const bound = Object.entries(state.bindings).find(([, binding]) => binding.slug === resource.slug);
@@ -485,9 +487,16 @@ solverTest("ST-203: random bindings, mounts, versions, edits and deletions on a 
     writeFileSync(join(root, "project.yaml"), JSON.stringify(manifest));
 
     state.files = read();
-    const model = modelOf(state);
-    const options = { studioRoot, store, projectId: projects.a, mode: { type: "install" }, solver };
-    const message = `seed ${SEED}, step ${step}: ${JSON.stringify({ files: state.files, receipts: state.receipts, bindings: Object.values(state.bindings).map(({ slug, version, mount, tree }) => ({ slug, version, mount, tree })) })}`;
+    const choices = randomChoices(random, modelOf(state), state.receipts);
+    const model = modelOf({ ...state, choices });
+    const options = { choices: byChoice(choices), studioRoot, store, projectId: projects.a, mode: { type: "install" }, solver };
+    const message = `seed ${SEED}, step ${step}: ${JSON.stringify({ choices, files: state.files, receipts: state.receipts, bindings: Object.values(state.bindings).map(({ slug, version, mount, tree }) => ({ slug, version, mount, tree })) })}`;
+    if (model.isWrong) {
+      await assertCodeAsync(previewApply(options), "PLAN_INVALID");
+      await assertCodeAsync(applyPlan({ ...options, planDigest: blobDigest(Buffer.from("x")) }), "PLAN_INVALID");
+      assert.deepEqual(read(), state.files, message);
+      continue;
+    }
     const { plan } = await previewApply(options);
     const isConflict = Object.values(model.outcome).includes("conflict");
     const outcome = Object.fromEntries([...plan.operations.map(({ path, kind }) => [path, kind]), ...plan.takenOver.map((path) => [path, "takeOver"]), ...plan.conflicts.map(({ path }) => [path, "conflict"])]);
@@ -500,12 +509,15 @@ solverTest("ST-203: random bindings, mounts, versions, edits and deletions on a 
       for (const { path } of plan.conflicts) if (chance(70) && existsSync(join(root, path))) rmSync(join(root, path), { recursive: true });
       continue;
     }
-    await applyPlan({ ...options, planDigest: plan.digest });
+    const { replaced } = await applyPlan({ ...options, planDigest: plan.digest });
     count("applied");
+    for (const choice of Object.values(model.decided)) count(choice);
+    const givenUp = replaced === null ? [] : Object.entries(contentOf(join(root, replaced))).filter(([, content]) => content !== "/");
+    assert.deepEqual(givenUp, Object.entries(model.givenUp).sort(([a], [b]) => (a < b ? -1 : 1)).map(([path, text]) => [path, [written(text)].flat()[1] ? `755 ${text.slice(0, -2)}` : `644 ${text}`]), message);
     assert.deepEqual(read(), model.files, message);
     state = { ...state, ...model };
     assert.deepEqual(Object.fromEntries(receiptsOf(root).map(({ path, bindingId, ownership }) => [path, [bindingId, ownership]])), Object.fromEntries(Object.entries(state.receipts).map(([path, { binding, isOwned }]) => [path, [binding, isOwned ? "owned" : "managed"]])), message);
-    if (step % 3 === 0) assert.equal((await previewApply(options)).plan.isCurrent, true, message);
+    if (step % 3 === 0) assert.equal((await previewApply({ ...options, choices: {} })).plan.isCurrent, true, message);
   }
   // Many more of them, without a disk, are in project-plan.test.mjs.
   assert.ok(seen.create > 0 && seen.applied > 0, JSON.stringify(seen));

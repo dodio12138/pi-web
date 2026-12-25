@@ -41,10 +41,10 @@ export const ReceiptSchema = strictObject({
   path: RelativePathSchema,
   bindingId: BindingIdSchema,
   instanceId: InstanceIdSchema,
-  /** What Studio put there, or found there and took for its own. */
+  /** What Studio put there, or found there and took for its own. Of a file that a person kept: what the release had for it then. */
   digest: BlobDigestSchema,
   executable: Type.Boolean(),
-  /** `managed`: Studio's, to update and to remove. `owned`: from a template, and the project's since. */
+  /** `managed`: Studio's, to update and to remove. `owned`: the project's, since it came from a template or a person kept their own. */
   ownership: Type.Union([Type.Literal("managed"), Type.Literal("owned")]),
   /** The directory that project.yaml named for it then; null for the project's root. */
   mountPath: Type.Union([RelativePathSchema, Type.Null()]),

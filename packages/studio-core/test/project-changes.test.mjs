@@ -532,6 +532,7 @@ test("ST-203: a journal that is damaged, cut short, foreign or not alone is an e
   const texts = {
     empty: "", "not JSON": "x", null: "null", "an extra field": signed((body) => { body.extra = 1; }), "a newer version": signed((body) => { body.schemaVersion = 2; }), "of another operation": signed((body) => { body.operationId = createId("operation"); }),
     "a path out of the project": signed((body) => { body.changes[0].path = "../x"; }), "a path into Git": signed((body) => { body.changes[1].path = ".git/config"; }), "one path twice": signed((body) => { body.changes.push(body.changes[0]); }),
+    "a replaced file that would go": signed((body) => { body.removable = [`.studio/replaced/20261225T101112131Z-${"0".repeat(8)}`]; }), "a new file among the replaced ones": signed((body) => { body.changes[0].path = `.studio/replaced/20261225T101112131Z-${"0".repeat(8)}/x`; }),
     "a directory out of the project": signed((body) => { body.directories.push("../x"); }), "a directory of Studio": signed((body) => { body.removable.push(".studio"); }),
   };
   for (const [message, damage] of Object.entries(texts)) {

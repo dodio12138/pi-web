@@ -7,6 +7,7 @@ import { directoriesAbove, projectionOf, wantedOf } from "../src/project/plan.ts
 import { assertCode, reverseKeys } from "./helpers.mjs";
 import { bindingId, reorder } from "./support/catalogs.mjs";
 import { modelOf } from "./support/plan-model.mjs";
+import { byChoice, randomChoices } from "./support/random-choices.mjs";
 import { digest, lockOf, outcomes, planFor, planInput, stateOf } from "./support/plans.mjs";
 import { SEED, seededRandom } from "./support/random.mjs";
 
@@ -210,7 +211,7 @@ test("ST-203: random projects, one plan after the other, against a model of name
   const chance = (percent) => random.below(100) < percent;
   const content = () => `${random.pick(["", "1", "22"])}${chance(25) ? "+x" : ""}`;
   const written = (text) => (text.endsWith("+x") ? [text.slice(0, -2), true] : text);
-  const NAMES = ["a", "b", "d/a", "d/b", "d/e/c"];
+  const NAMES = ["a", "b", "a.studio-new", "d/a", "d/b.gd", "d/e/c"];
   const treeOf = () => Object.fromEntries(NAMES.filter(() => chance(65)).map((name) => [name, content()]));
   const kinds = { pack: "asset", sound: "asset", starter: "template", addon: "template" };
   /** The model's bindings as the resources that a plan is made from. A binding is named after its resource and its turn. */
@@ -220,7 +221,7 @@ test("ST-203: random projects, one plan after the other, against a model of name
     return [name, make(Object.fromEntries(Object.entries(tree).map(([path, text]) => [path, written(text)])), { version, bindings: [binding], at: mount ?? undefined })];
   }));
   const seen = {};
-  for (let round = 0; round < 60; round += 1) {
+  for (let round = 0; round < 100; round += 1) {
     let state = { files: {}, receipts: {}, locked: new Set(), bindings: {} };
     let before = null;
     for (let step = 0; step < 10; step += 1) {
@@ -239,9 +240,11 @@ test("ST-203: random projects, one plan after the other, against a model of name
       }
       const receipts = chance(10) ? {} : state.receipts;
       state = { ...state, bindings, files, receipts };
-      const model = modelOf(state);
-      const input = planInput({ resources: resourcesOf(bindings), before, receipts: Object.fromEntries(Object.entries(receipts).map(([path, { content: text, binding, isOwned, mount }]) => [path, [written(text), binding, isOwned ? "owned" : "managed", mount]])) });
-      const message = `seed ${SEED}, round ${round}, step ${step}: ${JSON.stringify(state)}`;
+      const plain = modelOf(state);
+      const choices = plain.isInvalid ? {} : randomChoices(random, plain, receipts);
+      const model = plain.isInvalid ? plain : modelOf({ ...state, choices });
+      const input = planInput({ choices: byChoice(choices), resources: resourcesOf(bindings), before, receipts: Object.fromEntries(Object.entries(receipts).map(([path, { content: text, binding, isOwned, mount }]) => [path, [written(text), binding, isOwned ? "owned" : "managed", mount]])) });
+      const message = `seed ${SEED}, round ${round}, step ${step}: ${JSON.stringify({ ...state, choices })}`;
       if (model.isInvalid) {
         assertCode(() => wantedOf(input), "PLAN_INVALID", "mount.collision");
         seen.invalid = (seen.invalid ?? 0) + 1;
@@ -254,19 +257,27 @@ test("ST-203: random projects, one plan after the other, against a model of name
         if (path.split("/").slice(0, -1).some((_, index, parts) => files[parts.slice(0, index + 1).join("/")] !== undefined)) return { rule: "path.fileDirectoryConflict" };
         return Object.keys(files).some((other) => other.startsWith(`${path}/`)) ? { rule: "file.directory" } : null;
       };
-      const plan = planFor(input, Object.fromEntries(wantedOf(input).paths.map((path) => [path, at(path)])));
+      const current = Object.fromEntries(wantedOf(input).paths.map((path) => [path, at(path)]));
+      if (model.isWrong) {
+        assertCode(() => planFor(input, current), "PLAN_INVALID");
+        seen.wrong = (seen.wrong ?? 0) + 1;
+        continue;
+      }
+      const plan = planFor(input, current);
       const found = Object.fromEntries(Object.entries(outcomes(plan)).map(([path, outcome]) => [path, ["create", "replace", "remove", "takeOver"].includes(outcome) ? outcome : "conflict"]));
       assert.deepEqual(found, model.outcome, message);
+      assert.deepEqual(Object.fromEntries(plan.decisions.map(({ path, choice }) => [path, choice])), model.decided, message);
+      for (const choice of Object.values(model.decided)) seen[choice === "replace" ? "givenUp" : choice] = (seen[choice === "replace" ? "givenUp" : choice] ?? 0) + 1;
       for (const outcome of Object.values(found)) seen[outcome] = (seen[outcome] ?? 0) + 1;
       if (plan.conflicts.length > 0) {
         for (const { path } of plan.conflicts) for (const other of Object.keys(files)) if (chance(70) && (other === path || other.startsWith(`${path}/`) || path.startsWith(`${other}/`))) delete files[other];
         continue;
       }
-      assert.deepEqual(projectionOf(input, wantedOf(input)).receipts.map(({ path, ownership, digest: put, executable }) => [path, ownership, put, executable]), Object.entries(model.receipts).sort(([a], [b]) => (a < b ? -1 : 1))
+      assert.deepEqual(projectionOf(input, wantedOf(input), plan.decisions).receipts.map(({ path, ownership, digest: put, executable }) => [path, ownership, put, executable]), Object.entries(model.receipts).sort(([a], [b]) => (a < b ? -1 : 1))
         .map(([path, { isOwned, content: text }]) => [path, isOwned ? "owned" : "managed", ...Object.values(stateOf(written(text)))]), message);
       state = { ...model, bindings };
       before = resourcesOf(bindings);
     }
   }
-  assert.ok(["create", "replace", "remove", "takeOver", "conflict", "invalid"].every((outcome) => seen[outcome] > 20), JSON.stringify(seen));
+  assert.ok(["create", "replace", "remove", "takeOver", "conflict", "invalid", "wrong", "keep", "beside", "givenUp"].every((outcome) => seen[outcome] > 20), JSON.stringify(seen));
 });

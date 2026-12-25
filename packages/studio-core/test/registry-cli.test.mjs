@@ -276,6 +276,7 @@ test("ST-101: a wrong command line exits 2, and a question without an answer 3",
     [...resolve, "--mode", "update", "--target", name, "--target", "x"],
     ["project", "recover", "--studio", root], ["project", "recover", "x", "--studio", root], ["project", "recover", a], ["project", "recover", a, name, "--studio", root], ["apply", a, "--studio", root], ["apply", a, "--digest", "x", "--studio", root], ["apply", a, "--digest", digest],
     ["apply", "x", "--digest", digest, "--studio", root], [...apply, "--preview"], [...apply, "--mode", "update"], [...apply, "--mode", "remove"], [...apply, "--mode", "frozen", "--target", name], [...resolve, "--digest", digest],
+    [...resolve, "--keep"], [...resolve, "--keep", ""], [...resolve, "--replace", "-x"], [...resolve, "--merge", "x"], [...apply, "--beside", ""], ["project", "recover", a, "--keep", "x", "--studio", root],
     ["registry", "show", "--studio", root], ["registry", "show", release], ["registry", "show", release, "--project", "a", "--studio", root], ["registry", "show", `sha256:${"0".repeat(64)}`, "--studio", root], ["registry", "show", release.split("@")[0], "--studio", root],
     ["registry", "search", "--project", LIBRARY, "--studio", root], ["source", "approve", LIBRARY, "--allow", "publish", "--project", "a", "--studio", root], ["source", "list", "--project", a, "--studio", root],
     ["source", "list"], ["source", "list", "x", "--studio", root], ["source", "withdraw", "--studio", root], ["source", "withdraw", LIBRARY, "--studio", root], ["constructor", "name"]]) {

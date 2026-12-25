@@ -9,6 +9,10 @@
 //     <n>.put, <n>.out the .new of a creation and the .old of a removal, from the moment they begin
 //     <n>.dir          the journal's directory n, which the project does not have yet
 //
+// A file that a person gave up (M2-ADR-0032) gets another name in
+// .studio/replaced/ by a change of its own, right before the one that takes its
+// place. It is a second name of the same file, so nothing is copied.
+//
 // So the names say how far each change got, and a path the change never came to
 // is not looked at. All of this happens under the project's lock.
 
@@ -41,29 +45,57 @@ const JOURNAL_LIMITS: DecodeLimits = { maxBytes: 64 * 1024 * 1024, maxDepth: 8, 
 /** Studio's own files that change together with the project's. */
 const STUDIO_FILES: ReadonlySet<string> = new Set([`${STUDIO_DIRECTORY}/projection.json`, `${STUDIO_DIRECTORY}/active-generation.json`]);
 
+/** Where files go that a person gave up: `<UTC time>-<8 hex>/<path in the project>`. Nothing here ever removes one. */
+export const REPLACED_PATH = `${STUDIO_DIRECTORY}/replaced`;
+const REPLACED_NAME = /^\d{8}T\d{9}Z-[0-9a-f]{8}$/;
+/** The directory in there for one plan: the digits say which, so that it is found again. */
+export const replacedDirectory = (planDigest: string, time: Date): string => `${REPLACED_PATH}/${time.toISOString().replace(/[-:.]/g, "")}${replacedSuffix(planDigest)}`;
+export const replacedSuffix = (planDigest: string): string => `-${planDigest.slice("sha256:".length).slice(0, 8)}`;
+/** The part of a path that follows the directory of one change in there, "" for that directory or the one above, or null for any other path. */
+function insideReplaced(path: string): string | null {
+  if (path !== REPLACED_PATH && !path.startsWith(`${REPLACED_PATH}/`)) return null;
+  const [name, ...rest] = path.slice(REPLACED_PATH.length + 1).split("/");
+  return name === "" || REPLACED_NAME.test(name) ? rest.join("/") : null;
+}
+
 function placeProblem(path: string): string | null {
   if (relativePathProblem(path) !== null) return null; // Reported as what it is.
   const components = path.split("/").map(foldPath);
   if (components.includes(".git")) return "path.versionControl";
   return components[0] === STUDIO_DIRECTORY && !STUDIO_FILES.has(path) ? "path.studioState" : null;
 }
+/** Only the old file of a change may go there, and only by the path of a file that a change may have. */
+function replacedProblem(path: string): string | null {
+  const inside = insideReplaced(path);
+  return inside && !STUDIO_FILES.has(inside) ? placeProblem(inside) : "path.studioState";
+}
 
-/** What is wrong with these files as one change, whatever is on the disk. Pointers index into `paths`. */
-export function pathIssues(paths: readonly string[]): Issue[] {
-  const places = paths.flatMap((path, index) => {
-    const rule = placeProblem(path);
+/** What is wrong with these files as one change, whatever is on the disk. Pointers index into `changes`. */
+export function changeIssues(changes: readonly { path: string; isOldFile?: true }[]): Issue[] {
+  const places = changes.flatMap(({ path, isOldFile }, index) => {
+    const rule = isOldFile ? replacedProblem(path) : placeProblem(path);
     return rule ? [{ pointer: `/${index}/path`, rule }] : [];
   });
-  return [...pathSetIssues(paths.map((path) => ({ path, type: "file" }))), ...places];
+  return [...pathSetIssues(changes.map(({ path }) => ({ path, type: "file" }))), ...places];
 }
+export const pathIssues = (paths: readonly string[]): Issue[] => changeIssues(paths.map((path) => ({ path })));
 /** The same for a directory that may be removed. */
 export const directoryProblem = (path: string): string | null => relativePathProblem(path) ?? placeProblem(path);
+/** The same for one that a change makes. */
+function newDirectoryProblem(path: string): string | null {
+  const inside = insideReplaced(path);
+  return inside === null ? directoryProblem(path) : relativePathProblem(path) ?? (inside ? placeProblem(inside) : null);
+}
 
 const StateSchema = strictObject({ digest: BlobDigestSchema, mode: Type.Integer({ minimum: 0, maximum: 0o7777 }) });
 const JournalSchema = strictObject({
   schemaVersion: SchemaVersionSchema,
   operationId: Type.String(),
-  changes: Type.Array(strictObject({ path: Type.String(), old: Type.Union([StateSchema, Type.Null()]), next: Type.Union([StateSchema, Type.Null()]) })),
+  changes: Type.Array(strictObject({
+    path: Type.String(), old: Type.Union([StateSchema, Type.Null()]), next: Type.Union([StateSchema, Type.Null()]),
+    /** This one only gives the old file of the change after it another name. */
+    isOldFile: Type.Optional(Type.Literal(true)),
+  })),
   /** Those that the change makes, each after the one it is in. */
   directories: Type.Array(Type.String()),
   /** Those that go when the change leaves them empty, each before the one it is in. */
@@ -103,7 +135,7 @@ function parseJournal(input: Uint8Array | string, operationId: string): Journal 
   const { journalDigest, ...body } = value;
   if (digestOf(canonicalBytes(body)) !== journalDigest || body.operationId !== operationId) return null;
   const { changes, directories, removable } = body;
-  if (pathIssues(changes.map(({ path }) => path)).length > 0 || [...directories, ...removable].some(directoryProblem)) return null;
+  if (changeIssues(changes).length > 0 || directories.some(newDirectoryProblem) || removable.some(directoryProblem)) return null;
   return { operationId, changes, directories, removable };
 }
 
@@ -208,7 +240,7 @@ export async function discard(directory: string): Promise<void> {
  * so it is somebody else's.
  */
 async function undoChange({ root, directory, journal }: Operation, index: number, names: ReadonlySet<string>): Promise<string | null> {
-  const { path, old, next } = journal.changes[index];
+  const { path, old, next, isOldFile } = journal.changes[index];
   if (names.has(`${index}.${next ? "new" : "old"}`)) return null;
   const own = (suffix: string) => join(directory, `${index}.${suffix}`);
   const target = join(root, path);
@@ -216,7 +248,10 @@ async function undoChange({ root, directory, journal }: Operation, index: number
   const isNew = at.type === "file" && next !== null && at.digest === next.digest && at.mode === next.mode && await isStill(target, at.stat);
   const theirs = at.type === "other" ? at.rule : "file.changed";
   if (!old) {
-    if (isNew) await unlink(target);
+    // Whoever writes into the old file writes into all of its names. This one may go all the same: the file has others.
+    const put = isOldFile && at.type === "file" ? await statOrNull(own("put")) : null;
+    const isSecondName = put !== null && at.type === "file" && put.dev === at.stat.dev && put.ino === at.stat.ino;
+    if (isNew || isSecondName) await unlink(target);
     else if (at.type !== "missing") return theirs;
     if (names.has(`${index}.put`)) await rename(own("put"), own("new"));
     return null;

@@ -31,10 +31,13 @@ const USAGE = `Usage:
   studio project unbind <project> <library>/<resource> --studio <root> [--apply]
   studio project recover <project> --studio <root>
       takes back a change of its files that was interrupted, or finishes it
-  studio resolve <project> --preview --studio <root> [--mode <mode>] [--target <library>/<resource>]...
+  studio resolve <project> --preview --studio <root> [--mode <mode>] [--target <library>/<resource>]... [--keep <path>]... [--replace <path>]... [--beside <path>]...
       shows which releases the project would use, and every file that would change
       <mode>: install, which keeps what is locked, update, which needs --target, update-all, or frozen, which takes the lock as it is
-  studio apply <project> --digest <digest> --studio <root> [--mode <mode>] [--target <library>/<resource>]...
+      for a file in conflict, or with a / at the end of <path> for all below that directory:
+      --keep: it stays, and is yours from now on; --beside: the same, and the new one is written next to it as <name>.studio-new<.ext>
+      --replace: the new one takes its place, and yours goes to .studio/replaced/; also gives a file back to Studio that was kept before
+  studio apply <project> --digest <digest> --studio <root> [the other options of the preview]
       does what the preview with the same options showed, if that is still the same; the preview prints the whole command
   studio resource create <dir> --library <id> [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>]
       writes the directory's resource.yaml from what is there, and says which of the options it needs
@@ -56,8 +59,18 @@ const USAGE = `Usage:
       --project: what this project sees, instead of everything
 Every command takes --json.`;
 
+const HIDDEN = /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\u0000-\u0009\u000b-\u001f]/g;
 /** Draft paths may hold characters that move the cursor or reorder text; in JSON the same escape means the same character. */
-const visible = (text) => text.replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\u0000-\u0009\u000b-\u001f]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const visible = (text) => text.replace(HIDDEN, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** One word for a shell, such that `visible` leaves it alone. Paths have no backslash and no line break. */
+function shellWord(text) {
+  if (/^[\w./@%+:,-]+$/.test(text)) return text;
+  const quoted = `'${text.replaceAll("'", "'\\''")}'`;
+  if (quoted.search(HIDDEN) < 0) return quoted;
+  // Emoji may hold a character that has no width. bash, also an old one, and zsh read its bytes like this.
+  return `$'${text.replaceAll("'", "\\'").replace(HIDDEN, (character) => [...Buffer.from(character)].map((byte) => `\\x${byte.toString(16).padStart(2, "0")}`).join(""))}'`;
+}
 
 /** Names a path on one line, whatever it contains. */
 const oneLine = (path) => path.replaceAll("\n", "\\n");
@@ -253,8 +266,26 @@ const CONFLICTS = {
   "file.changing": "changed while it was read",
   "path.collision": "has the name of another file but for its case or spelling",
   "path.fileDirectoryConflict": "needs a directory where there is a file",
+  "path.duplicate": "is the place of another file of the project's resources",
+  "path.tooLong": "would be too long a path",
+  "file.kept": "was kept as yours",
 };
-const conflictLine = ({ path, rule }) => `  ${oneLine(path)}  ${CONFLICTS[rule] ?? rule}`;
+/** Those that a choice settles. */
+const CHOOSABLE = ["file.exists", "file.changed"];
+const conflictLine = ({ path, rule, choice }) => `  ${oneLine(path)}  ${CONFLICTS[rule] ?? rule}${choice ? `; --${choice} does not help here, so move it away or choose otherwise` : ""}`;
+const CHOICES = ["keep", "replace", "beside"];
+const HOW_TO_CHOOSE = "For a file you can say --keep <path>, --replace <path> or --beside <path>, or move it away, and preview again.";
+/** What a choice leads to. */
+const LEADS_TO = {
+  keep: ({ isWanted }) => (isWanted ? "it stays, and is yours from now on" : "it stays, and Studio forgets it"),
+  beside: ({ beside }) => `it stays, and is yours from now on; the new one is ${beside}`,
+  replace: ({ path, isWanted }, { operations, takenOver }) => {
+    const isLost = operations.some((operation) => operation.path === path && operation.old);
+    const now = takenOver.includes(path) ? "it is as wanted already, and is Studio's from now on" : isWanted ? "Studio's takes its place" : "it goes";
+    return `${now}${isLost ? ", and yours is kept in .studio/replaced/" : ""}`;
+  },
+};
+const decisionLine = (plan) => (decision) => `  ${oneLine(decision.path)}  ${CONFLICTS[decision.rule] ?? decision.rule}. --${decision.choice}: ${oneLine(LEADS_TO[decision.choice](decision, plan))}`;
 /** Each file by its name, or when there are many each directory with their number. */
 function fileGroups(items) {
   const line = (kind, path) => `  ${kind ? kind.padEnd(9) : ""}${oneLine(path)}`;
@@ -269,18 +300,23 @@ function fileGroups(items) {
 const PLAN_NOTES = {
   templateNotReapplied: (name, { version }) => `${name} is ${version} now. The files that an earlier release of it gave belong to the project, so none of them changes.`,
   templateFileMissing: (_, { path }) => `${path} came from a template and is not here. It belongs to the project, so it is not made again.`,
+  keptFileOutdated: (name, { version, path }) => `${path} is yours since you kept it. In ${name} ${version} it is another one than it was then. To take that one, choose --replace for this path.`,
+  keptFileMissing: (_, { path }) => `${path} is not here. It is yours since you kept it, so it is not made again. To have it from Studio, choose --replace for this path.`,
   emptyDirectoryLeftOut: (name, { path }) => `${path} is an empty directory in ${name}. It is not made.`,
   noRecords: () => "Nothing here says which files Studio put into the project, as in a new clone. What the project no longer binds stays. To have it removed, put the binding back and apply with --mode frozen first.",
 };
 /** Everything that applying would do to the project's files. */
-function planLines({ isCurrent, operations, takenOver, conflicts, directories, notes }, nameOf) {
+function planLines(plan, nameOf) {
+  const { isCurrent, operations, takenOver, conflicts, decisions, directories, notes } = plan;
   const toMake = directories.filter(({ state }) => state !== "sound");
   const words = notes.map((note) => PLAN_NOTES[note.code](note.resource && nameOf(formatResourceKey(note.resource)), note));
   return [
     ...(operations.length > 0 ? ["Changes to files of the project:", ...fileGroups(operations)] : [isCurrent ? "The project is as its lock says." : "No file of the project changes."]),
     ...(takenOver.length > 0 ? ["There already just as wanted, so only recorded:", ...fileGroups(takenOver.map((path) => ({ path })))] : []),
     ...(toMake.length > 0 ? listed("Made for agents to read", toMake.map(({ directory, state }) => `${directory}${state === "damaged" ? "  again, because it was changed" : ""}`)) : []),
+    ...(decisions.length > 0 ? ["Conflicts with a choice:", ...decisions.map(decisionLine(plan))] : []),
     ...(conflicts.length > 0 ? ["Conflicts, so nothing can be applied:", ...conflicts.map(conflictLine)] : []),
+    ...(conflicts.some(({ rule, choice }) => !choice && CHOOSABLE.includes(rule)) ? [HOW_TO_CHOOSE] : []),
     ...(words.length > 0 ? listed("About these files", words) : []),
   ];
 }
@@ -306,9 +342,9 @@ function failedLines({ error, explanation, lockProblems = [], incompleteLibrarie
     ...(solverFailure === "missing" ? [NO_SOLVER] : []),
   ];
 }
-function resolveOptions(projectId, { studio, mode = "install", target = [] }) {
+function resolveOptions(projectId, { studio, mode = "install", target = [], keep, replace, beside }) {
   const type = mode === "update-all" ? "updateAll" : mode;
-  return { studioRoot: studio, store: openDiskStore(studio), projectId, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }) };
+  return { studioRoot: studio, store: openDiskStore(studio), projectId, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }), choices: { keep, replace, beside } };
 }
 const isResolveCommand = ([project], { mode = "install", target }) => isId("project", project) && MODES.includes(mode) && (mode === "update") === (target !== undefined) && (target ?? []).every(parseKey);
 
@@ -320,7 +356,9 @@ async function preview(projectId, options) {
   const { mode, target = [] } = options;
   const hasConflicts = plan.conflicts.length > 0;
   // The Studio's path is the caller's own, and no output holds one.
-  const command = ["studio apply", projectId, "--digest", plan.digest, ...(mode ? ["--mode", mode] : []), ...target.flatMap((key) => ["--target", key]), "--studio <root>"].join(" ");
+  const command = ["studio apply", projectId, "--digest", plan.digest, ...(mode ? ["--mode", mode] : []), ...target.flatMap((key) => ["--target", key]),
+    // With "=", also a path that begins with "-" is one.
+    ...CHOICES.flatMap((choice) => (options[choice] ?? []).map((path) => `--${choice}=${shellWord(path)}`)), "--studio <root>"].join(" ");
   return {
     code: hasConflicts ? 1 : 0, json: { result, slugs, problems, plan },
     lines: [...resolvedLines(result, releases, nameOf), ...planLines(plan, nameOf), ...(hasConflicts || plan.isCurrent ? [] : ["To do exactly this:", `  ${command}`]), last],
@@ -333,16 +371,16 @@ const RECOVERIES = {
   finished: "An interrupted change was complete already. What it left behind is gone.",
 };
 async function apply(projectId, { digest, ...options }) {
-  const { status, preview: { result, slugs, problems }, plan, recovery, generationId } = await applyPlan({ ...resolveOptions(projectId, options), planDigest: digest });
+  const { status, preview: { result, slugs, problems }, plan, recovery, replaced, generationId } = await applyPlan({ ...resolveOptions(projectId, options), planDigest: digest });
   const { changes } = result;
   const nameOf = namer(slugs);
   const isDone = status === "applied";
   return {
-    code: 0, json: { status, recovery, generationId, result, slugs, problems, plan },
+    code: 0, json: { status, recovery, replaced, generationId, result, slugs, problems, plan },
     lines: [
       ...(recovery === "nothing" ? [] : [RECOVERIES[recovery]]),
       ...(isDone && changes.length > 0 ? ["Changes to the lock:", ...changes.map(changeLine(nameOf))] : []),
-      ...planLines(plan, nameOf), isDone ? "Applied." : "Nothing changed.",
+      ...planLines(plan, nameOf), ...(replaced ? [`The files that were replaced or removed by choice are in ${replaced}/.`] : []), isDone ? "Applied." : "Nothing changed.",
     ],
   };
 }
@@ -433,12 +471,12 @@ const COMMANDS = {
     },
   },
   resolve: {
-    operands: 1, needs: ["studio", "preview"], may: ["mode", "target"],
+    operands: 1, needs: ["studio", "preview"], may: ["mode", "target", ...CHOICES],
     check: isResolveCommand,
     run: ([projectId], options) => preview(projectId, options),
   },
   apply: {
-    operands: 1, needs: ["studio", "digest"], may: ["mode", "target"],
+    operands: 1, needs: ["studio", "digest"], may: ["mode", "target", ...CHOICES],
     check: (operands, options) => isResolveCommand(operands, options) && /^sha256:[0-9a-f]{64}$/.test(options.digest),
     run: ([projectId], options) => apply(projectId, options),
   },
@@ -541,7 +579,7 @@ const ID_OPTIONS = { source: "source", library: "library", project: "project", r
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply"].map((name) => [name, { type: "boolean" }])),
   ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target"].map((name) => [name, { type: "string", multiple: true }])),
+  ...Object.fromEntries(["feature", "target", ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {

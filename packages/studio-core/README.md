@@ -185,11 +185,12 @@ const { result, slugs, releases, problems, plan } = await previewApply(options);
 if (result.status === "resolved") result.lock;                    // 草案，此时 plan 不为 null
 plan.operations; plan.takenOver; plan.conflicts; plan.notes;      // 会改哪些文件；conflicts 不为空时不能应用
 await applyPlan({ ...options, planDigest: plan.digest });         // 重新计算，与预览不同就是 PLAN_STALE；status："applied" | "unchanged"
+const choices = { keep: ["assets/hero.png"], replace: ["assets/ui/"], beside: [] }; // 对冲突的选择，预览和应用都要给；结果在 plan.decisions，应用后 replaced 是旧文件所在的目录
 await recoverProject({ studioRoot, projectId });                  // 处理被中断的改动；applyPlan 开始时也会做
 
 await withProjectLock(root, (writer) => applyChanges(writer, [      // 全部做完，或和原来一样
   { path: "assets/hero.png", expected: null, next: { digest, sizeBytes, executable: false, read } }, // expected：现在应有的内容；null 是没有文件
-  { path: "assets/old.png", expected: oldDigest, next: null },     // 删除
+  { path: "assets/old.png", expected: oldDigest, next: null },     // 删除；加上 oldFileTo 就移到 .studio/replaced/ 之下
 ], { removableDirectories: ["assets/pack"] }));                    // 被这次删空时可以一起删掉的目录
 await withProjectLock(root, recoverChanges);                       // { status: "nothing" | "undone" | "finished" }；applyChanges 开始时也会做
 ```
@@ -198,7 +199,8 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 - 已经绑定的资源再绑定一次，只改给出的内容，`bindingId` 不变。`features` 给出的就是全部。
 - 策略只有内置的 `default-project`：请求权限和未知许可都不会挡住解析，只会显示出来。
 - 素材的文件归 Studio，以后更新和删除；人改过的不动，报告冲突。模板的文件只放一次，之后归项目。其余资源在 `.studio/resources/`，给 Agent 读，路径见 `active-generation.json`。
-- 有一个冲突就什么都不做。现在只能自己移走、删掉或还原那个文件，再预览一次；选择和合并是 ST-204。
+- 有一个冲突没有处理，就什么都不做。可以自己移走那个文件，也可以逐个选择：`keep` 留下，以后归人；`replace` 换成 Studio 的；`beside` 留下，新的写在旁边，名为 `<名称>.studio-new<.扩展名>`。以 `/` 结尾的路径指目录之下的每个冲突。选择指的不是冲突就报错。不做文本合并。
+- 被 `replace` 换掉的文件在项目的 `.studio/replaced/<时间>-<编号>/` 之下，Studio 从不删除。要交还保留过的文件，对它自己的路径用 `replace`。
 - 内容库缺少或损坏内容时，应用在改动项目之前停下。用 `registry rebuild --verify` 查出是哪些，再发布一次同样的草稿就能修复。
 - 读取 `.studio/resources/` 之前应当先预览一次：没有要做的，目录才与锁一致。
 - Godot 在素材旁边生成的 `.import` 文件不归 Studio，解除素材后会留下。
@@ -219,6 +221,7 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 | `resolution.ts` | 从磁盘到解析结果 |
 | `plan.ts` | 由锁得出项目需要的文件，与现有的比较；纯函数 |
 | `records.ts` | `projection.json` 和 `active-generation.json` |
+| `choices.ts` | 对冲突的选择：读取、查找、旁边的名字 |
 | `resource-directories.ts` | `.studio/resources/` 中的目录：建立、核对、清理 |
 | `apply.ts` | 预览与应用 |
 
@@ -245,6 +248,12 @@ npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录>   
 npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录>                  # 照预览做；其间有变化就停下
 ```
 
+有冲突时，预览和应用都加上选择，预览会打印完整的命令：
+
+```bash
+npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> --keep src/main.gd --replace assets/ui/ --beside assets/hero.png
+```
+
 刚克隆的项目先用 `project register` 登记，再预览和应用一次，都加 `--mode frozen`：补齐锁中有而这里没有的，不改变任何版本。换分支或删掉 `.studio/` 之后也一样。
 
 `resolve` 和 `apply` 要用求解程序：先在 `packages/studio-solver` 运行 `cargo build --locked --release`，或用 `STUDIO_SOLVER_PATH` 指定。没有它时只有 `--mode frozen` 可用。
@@ -261,8 +270,8 @@ npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
 npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--range <范围>] [--pin | --no-pin] [--feature <名称>]… [--mount <路径>] [--apply]
 npm run --silent studio -- project unbind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--apply]
 npm run --silent studio -- project recover <项目 ID> --studio <根目录>                          # 撤回或收尾被中断的改动
-npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]…   # --target 只用于 update，必须有
-npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录> [--mode …] [--target …]…   # 选项与预览时相同
+npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]… [--keep <路径>]… [--replace <路径>]… [--beside <路径>]…   # --target 只用于 update，必须有
+npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录> [--mode …] [--target …]… [--keep …]… [--replace …]… [--beside …]…   # 选项与预览时相同
 npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
 npm run --silent studio -- resource validate <目录>
 npm run --silent studio -- source approve <库 ID，新库写 new> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印来源和库的 ID
@@ -284,7 +293,7 @@ npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功，而且可以应用 |
-| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，或 `mount` 放不下 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下 |
 | 2 | 命令写错 |
 | 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3 |
 
