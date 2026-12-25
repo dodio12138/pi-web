@@ -121,7 +121,7 @@ export class SessionSnapshot {
   /** The history that ends at `leafId`, whole, or an error. Never a shortened one. */
   cut(leafId: string): BranchCut {
     const path: SessionEntry[] = [];
-    for (let entry = this.#entry(leafId); ; entry = this.#entry(entry.parentId)) {
+    for (let entry = this.entry(leafId); ; entry = this.entry(entry.parentId)) {
       path.push(entry);
       if (entry.parentId === null) break;
     }
@@ -142,7 +142,7 @@ export class SessionSnapshot {
   changeSince(earlier: SessionRevision): RevisionChange {
     return compareRevision(earlier, this.#bytes, (length) => {
       // Many references share a revision, and hashing a large file each time is slow.
-      const digest = this.#prefixDigests.get(length) ?? blobDigest(this.#bytes.subarray(0, length));
+      const digest = length === this.revision.byteLength ? this.revision.digest : this.#prefixDigests.get(length) ?? blobDigest(this.#bytes.subarray(0, length));
       this.#prefixDigests.set(length, digest);
       return digest;
     });
@@ -153,7 +153,8 @@ export class SessionSnapshot {
     return this.#bytes.slice(range.startByte, range.endByte);
   }
 
-  #entry(id: string): SessionEntry {
+  /** One entry whose history is whole, or an error. */
+  entry(id: string): SessionEntry {
     const entry = this.#byId.get(id);
     if (entry) return entry;
     if (this.#blocked.has(id) || this.damaged) {

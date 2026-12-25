@@ -12,7 +12,7 @@ import type { EntryText, HostSession, SessionHost, SessionLedger } from "#protoc
 import { readSourceSpan, textBlockBytes, type SourceSpan } from "#protocol/spans.ts";
 
 /** The file of a record, or null when it no longer begins with what was recorded, whatever it is instead. */
-async function openRecorded(host: SessionHost, row: SessionRow): Promise<HostSession | null> {
+export async function openRecorded(host: SessionHost, row: SessionRow): Promise<HostSession | null> {
   const path = placeOf(row, host);
   const revision = revisionOf(row);
   try {
@@ -130,7 +130,7 @@ function eventOf({ session_id: sessionId, project_id: projectId }: SessionRow, r
 }
 
 /** The history a branch ends: itself, and of each branch before it what stands up to where it was left. */
-const HISTORY = `
+export const HISTORY = `
   WITH RECURSIVE history (branch_id, last_seq) AS (
     SELECT branch_id, (SELECT max(seq) FROM source_events WHERE session_id = branches.session_id) FROM branches WHERE session_id = ? AND branch_id = ?
     UNION ALL
@@ -160,6 +160,15 @@ export interface TextOptions extends SessionRequest {
   host: SessionHost;
 }
 
+/** The file of a record that still proves what was said: all that was recorded is there, byte for byte. */
+export async function openProving(host: SessionHost, row: SessionRow): Promise<HostSession> {
+  const file = await openRecorded(host, row);
+  if (!file) {
+    throw new StudioError("INTEGRITY_FAILED", { reason: "sourceRevisionMismatch" }, { message: "The recorded part of the session file has changed, so it no longer proves what was said." });
+  }
+  return file;
+}
+
 /**
  * The text of one recorded entry, from the session file. Any change of the
  * recorded part of the file is an error, also one that left this entry alone.
@@ -170,11 +179,7 @@ export async function readEntryText({ host, entryId, ...request }: TextOptions &
     if (!event) throw hidden();
     return { row: found, payloadRef: event.payload_ref };
   });
-  const file = await openRecorded(host, row);
-  if (!file) {
-    throw new StudioError("INTEGRITY_FAILED", { reason: "sourceRevisionMismatch" }, { message: "The recorded part of the session file has changed, so it no longer proves what was said." });
-  }
-  const text = file.textOf(entryId);
+  const text = (await openProving(host, row)).textOf(entryId);
   if (text.digest !== payloadRef) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
   // Asked again now that it is read: the session may have been taken out meanwhile.
   await readFor(request, () => null);

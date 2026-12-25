@@ -25,6 +25,7 @@ export const ID_PREFIXES = {
   branch: "branch",
   run: "run",
   event: "evt",
+  note: "note",
   artifact: "art",
   snapshot: "snap",
   generation: "gen",
@@ -54,6 +55,7 @@ export const SessionIdSchema = idSchema("session");
 export const BranchIdSchema = idSchema("branch");
 export const RunIdSchema = idSchema("run");
 export const EventIdSchema = idSchema("event");
+export const NoteIdSchema = idSchema("note");
 export const GenerationIdSchema = idSchema("generation");
 
 const KIND_BY_PREFIX = new Map<string, IdKind>(

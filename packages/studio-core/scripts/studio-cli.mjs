@@ -8,14 +8,15 @@
 // permission, and the output says why.
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
-import { RESOURCE_KINDS, createId, formatResourceKey, isId, isUtcTimestamp, parseResourceKey, toStudioError } from "../src/index.ts";
+import { RESOURCE_KINDS, StudioError, createId, createSourceSpan, formatResourceKey, isId, isUtcTimestamp, parseResourceKey, textBlockBytes, toStudioError, utf16RangeToBytes } from "../src/index.ts";
 import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, openDiskStore, openRelease, previewPublish, publishDraft, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
 import { adoptProject, applyPlan, bindResource, exportProject, importProject, previewApply, previewExport, previewImport, recoverProject, unbindResource } from "../src/project/index.ts";
 import {
-  assignSession, backupContext, beginNewLog, deleteSession, listSessions, readEntryText, readRecorded, recordSession, removeSession, restoreContext, upgradeContext,
+  MAX_HITS, NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, assignSession, backupContext, beginNewLog, deleteNote, deleteSession, listSessions, readEntryText, readGraph, readNotes, readRecorded, recordSession, removeSession, restoreContext,
+  reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
@@ -84,6 +85,22 @@ const USAGE = `Usage:
       its branches and events; --branch: only what this branch sees
   studio session text <session> <entry> --studio <root> [--project <id>]
       the text of a recorded entry, from the session file; <entry>: the ID that show prints
+  studio session graph <session> --branch <id> --studio <root> [--project <id>]
+      what this branch sees, as nodes: messages, headings, list items, paragraphs and tool calls, and what belongs to what; nothing is guessed and nothing stored
+  studio session note <session> --node <node> --studio <root> [what it says] [--project <id>] [--apply]
+  studio session note <session> --entry <entry> --quote <text> --studio <root> [what it says] [--project <id>] [--apply]
+      shows a note of yours on a node that graph prints, or on words that occur once in the entry, and writes it with --apply
+  studio session note <note> --studio <root> [what it says] [--project <id>] [--apply]
+      changes only what is given; what the note said before stays readable
+      what it says: [--text <text>] [--kind <kind>] [--state <state>] [--follow-up | --no-follow-up] [--supersedes <note>]... [--derived-from <note>]... [--contradicts <note>]...
+      <kind>: ${NOTE_KINDS.join(", ")}, or none; <state>: ${NOTE_STATES.join(", ")}
+      --supersedes counts once the note is confirmed; <note> may be none, to take back what was given before
+  studio session notes <session> --studio <root> [--project <id>] [--branch <id>]
+  studio session delete-note <note> --studio <root> [--apply]
+      deletes the note for good, with all it ever said
+  studio session search <text> --studio <root> [--project <id>] [--session <session>] [--branch <id>] [--limit <number>] [--cursor <cursor>]
+      finds what was said, and your notes; all words must occur in one text, and symbols count as typed
+      --limit: at most this many hits, up to ${MAX_HITS}; --cursor: goes on where the search before stopped
   studio session backup --to <new file> --studio <root>
       writes the records of all sessions to a file outside .studio/; the session files are not in it
   studio session restore <backup> --replaced <new file> --studio <root> [--apply]
@@ -505,7 +522,7 @@ function assignmentResult(assignment) {
 const FILE_STAYS = "Pi's session file is not touched: it is still there, and can be assigned again as a new record. Backups you made before still hold the record, but restoring one does not bring it back.";
 function deletionResult(deletion) {
   const { status, isWritten, record } = deletion;
-  const what = record && `${count(record.events, "event")} and ${record.branches} ${record.branches === 1 ? "branch" : "branches"} of Pi session ${record.hostSessionId}, recorded for ${record.projectId}${record.isInProject ? ", which reads them now" : ""}`;
+  const what = record && `${count(record.events, "event")}${record.notes > 0 ? `, ${count(record.notes, "note")} of yours` : ""} and ${record.branches} ${record.branches === 1 ? "branch" : "branches"} of Pi session ${record.hostSessionId}, recorded for ${record.projectId}${record.isInProject ? ", which reads them now" : ""}`;
   return {
     code: 0, json: { deletion },
     lines: status === "unchanged" ? ["It was deleted before. Nothing changed."] : [`${isWritten ? "Deleted for good" : "This would delete for good"}: ${what}.`, FILE_STAYS, ...(isWritten ? [] : [PREVIEWED])],
@@ -515,7 +532,7 @@ const REPLACED = {
   backup: "The records that were there are in the file you named, as a backup.", damagedFiles: "The database that was there is damaged. Its files are where you named, as they were.", nothing: "There was no database, so nothing was replaced.",
 };
 function restoringResult(restoring) {
-  const { isWritten, records, deleted, ended, missing, replaced } = restoring;
+  const { isWritten, records, deleted, ended, missing, missingNotes, replaced } = restoring;
   const list = (title, ids) => (ids.length > 0 ? [title, ...some(ids, (id) => id)] : []);
   return {
     code: 0, json: { restoring },
@@ -523,6 +540,7 @@ function restoringResult(restoring) {
       `The backup is sound. There ${isWritten ? "are" : "would be"} ${count(records, "record")}.`,
       ...list("Deleted since the backup, so not restored:", deleted), ...list("Taken out since the backup, so in no project until you assign it again:", ended),
       ...list(`Not in the backup, so ${isWritten ? "no longer here" : "they would go"}:`, missing ?? []), ...(missing === null ? ["What is there now cannot be read, so this cannot say what the backup lacks."] : []),
+      ...(missingNotes > 0 ? [`${count(missingNotes, "note")} of yours, or what ${missingNotes === 1 ? "it says" : "they say"} now, ${missingNotes === 1 ? "is" : "are"} not in the backup. Only the file for what is replaced keeps that.`] : []),
       "What was recorded since the backup can be recorded again from the session files.", isWritten ? REPLACED[replaced] : PREVIEWED,
     ],
   };
@@ -562,6 +580,59 @@ function branchLine({ branchId, firstEntryId, parent, events }) {
   return `  ${branchId}  from ${firstEntryId}, ${count(events, "event")}${parent ? `  left ${parent.branchId} after ${parent.cutoffEventId}` : ""}`;
 }
 const eventLine = ({ seq, eventId, hostEventId, type, payload }) => `  ${seq}  ${hostEventId}  ${type}${typeof payload.role === "string" ? ` ${oneLine(payload.role)}` : ""}  ${eventId}`;
+
+const nodeLine = (depth, { nodeId, shape, kind, author, title, outcome }) =>
+  `${"  ".repeat(depth)}${shape}${kind && kind !== shape ? ` (${kind})` : ""}${depth === 0 && author ? ` by ${author}` : ""}${outcome ? ` ${outcome}` : ""}${title ? `  ${oneLine(title)}` : ""}\n${"  ".repeat(depth + 1)}${nodeId}`;
+function graphLines({ nodes, edges }) {
+  const depths = new Map();
+  for (const { type, from, to } of edges) if (type === "contains") depths.set(to, (depths.get(from) ?? 0) + 1);
+  return nodes.map((node) => nodeLine(depths.get(node.nodeId) ?? 0, node));
+}
+
+const LINK_OPTIONS = { supersedes: "supersedes", derivedFrom: "derived-from", contradicts: "contradicts" };
+const LINK_TEXT = { supersedes: "Takes the place of", derivedFrom: "Comes from", contradicts: "Contradicts" };
+/** What the options say about a note. */
+function noteChange({ text, kind, state, "follow-up": later, "no-follow-up": done, ...options }) {
+  return {
+    text, kind: kind === "none" ? null : kind, state, followUp: later ? true : done ? false : undefined,
+    ...Object.fromEntries(NOTE_LINKS.map((type) => [type, options[LINK_OPTIONS[type]]?.filter((id) => id !== "none")])),
+  };
+}
+const contentLines = ({ text, kind, state, followUp, ...links }) => [
+  `  ${[kind, state, ...(followUp ? ["follow up"] : [])].filter(Boolean).join(", ")}`, ...(text === "" ? [] : text.split("\n").map((line) => `  ${line}`)),
+  ...NOTE_LINKS.flatMap((type) => (links[type].length > 0 ? [`  ${LINK_TEXT[type]} ${links[type].join(", ")}`] : [])),
+];
+/** Where the quote stands: the only place in the entry. */
+async function spanOfQuote({ sessionId, entryId, quote, ...request }) {
+  const { blocks } = await readEntryText({ ...request, host: piSessions, sessionId, entryId });
+  const places = blocks.flatMap(({ blockIndex, text }) => {
+    const [first, last] = [text.indexOf(quote), text.lastIndexOf(quote)];
+    return [...new Set([first, last])].filter((start) => start >= 0).map((start) => ({ blockIndex, text, start }));
+  });
+  if (places.length !== 1) throw new StudioError("INVALID_SCHEMA", { documentType: "Note", issues: [{ pointer: "/quote", rule: places.length === 0 ? "note.quoteNotFound" : "note.quoteNotUnique" }] });
+  const [{ blockIndex, text, start }] = places;
+  return createSourceSpan(textBlockBytes(text), { target: { kind: "sessionText", sessionId, entryId, blockIndex }, ...utf16RangeToBytes(text, start, start + quote.length) });
+}
+async function writeNote(id, { studio, project = null, node, entry, quote, apply, ...options }) {
+  const request = { studioRoot: studio, projectId: project };
+  const writing = { ...request, by: "human", change: noteChange(options), apply };
+  const written = isId("note", id) ? await reviseNote({ ...writing, noteId: id })
+    : await addNote({ ...writing, host: piSessions, sessionId: id, on: node === undefined ? { span: await spanOfQuote({ ...request, sessionId: id, entryId: entry, quote }) } : { nodeId: node } });
+  const { status, isWritten, noteId, content } = written;
+  return { code: 0, json: { written }, lines: [noteId ?? "A new note:", ...contentLines(content), status === "unchanged" ? "Nothing changed." : isWritten ? "Written." : PREVIEWED] };
+}
+const SOURCES = { changed: "The session file has changed, so nothing proves any more what this stands on.", unavailable: "The session file is not there, so what this stands on cannot be shown." };
+const noteLines = ({ noteId, entryId, now, revisions, state, supersededBy, conflictsWith, source, quote }) => [
+  `${noteId}  on ${entryId}${revisions.length > 1 ? `, changed ${count(revisions.length - 1, "time")}` : ""}`, `  > ${source === "current" ? summary(quote) : SOURCES[source]}`, ...contentLines({ ...now, state }),
+  ...(supersededBy.length > 0 ? [`  Its place was taken by ${supersededBy.join(", ")}`] : []), ...(conflictsWith.length > 0 ? [`  CONFLICT: also confirmed, and contradicts it: ${conflictsWith.join(", ")}`] : []),
+];
+const UNSEARCHED = {
+  removed: "was taken out, so its file is not known any more", unavailable: "its file cannot be read", changed: "the recorded part of its file has changed", damaged: "some entries cannot be read any more", unquotable: "a text holds characters that cannot be quoted",
+  notRecorded: "its file has more than was recorded",
+};
+const hitLines = ({ sessionId, branchId, entryId, nodeId, excerpt, note }) => [
+  `${note ? `${note.noteId} (${note.state})  ` : ""}${excerpt}`, `  ${sessionId}  ${branchId}  ${entryId}`, ...(nodeId ? [`  ${nodeId}`] : []),
+];
 
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
 const ACTIONS = ["publish", "lifecycle"];
@@ -833,13 +904,68 @@ const COMMANDS = {
       return { code: 0, json: { entryId, digest, blocks }, lines: blocks.length > 0 ? blocks.map(({ text }) => text) : ["This entry holds no text."] };
     },
   },
+  "session graph": {
+    operands: 1, needs: ["studio", "branch"], may: ["project"],
+    check: ([session]) => isId("session", session),
+    async run([sessionId], { studio, project = null, branch }) {
+      const graph = await readGraph({ studioRoot: studio, host: piSessions, projectId: project, sessionId, branchId: branch });
+      return { code: 0, json: { graph }, lines: graphLines(graph) };
+    },
+  },
+  "session note": {
+    operands: 1, needs: ["studio"], may: ["project", "node", "entry", "quote", "text", "kind", "state", "follow-up", "no-follow-up", ...Object.values(LINK_OPTIONS), "apply"],
+    check([id], { node, entry, quote, kind = "none", state = "proposed", "follow-up": later, "no-follow-up": done, ...options }) {
+      const isNew = isId("session", id);
+      const isPlaced = node !== undefined ? entry === undefined && quote === undefined : entry !== undefined && quote !== undefined;
+      const links = Object.values(LINK_OPTIONS).map((name) => options[name] ?? []);
+      return (isNew ? isPlaced : isId("note", id) && [node, entry, quote].every((one) => one === undefined)) && [...NOTE_KINDS, "none"].includes(kind) && NOTE_STATES.includes(state) && !(later && done)
+        && links.every((ids) => (ids.length === 1 && ids[0] === "none") || ids.every((one) => isId("note", one)));
+    },
+    run: ([id], options) => writeNote(id, options),
+  },
+  "session notes": {
+    operands: 1, needs: ["studio"], may: ["project", "branch"],
+    check: ([session]) => isId("session", session),
+    async run([sessionId], { studio, project = null, branch }) {
+      const notes = await readNotes({ studioRoot: studio, host: piSessions, projectId: project, sessionId, branchId: branch });
+      return { code: 0, json: { notes }, lines: notes.length > 0 ? notes.flatMap(noteLines) : ["There is no note."] };
+    },
+  },
+  "session delete-note": {
+    operands: 1, needs: ["studio"], may: ["apply"],
+    check: ([note]) => isId("note", note),
+    async run([noteId], { studio, apply }) {
+      const deletion = await deleteNote({ studioRoot: studio, noteId, by: "human", apply });
+      const { status, isWritten, note } = deletion;
+      const lines = status === "unchanged" ? ["It was deleted before. Nothing changed."] : [
+        `${isWritten ? "Deleted for good" : "This would delete for good"}: the note with ${count(note.revisions, "revision")}${note.referredBy > 0 ? `. ${count(note.referredBy, "other note")} will no longer name it` : ""}.`,
+        "Backups you made before still hold it, but restoring one does not bring it back.", ...(isWritten ? [] : [PREVIEWED]),
+      ];
+      return { code: 0, json: { deletion }, lines };
+    },
+  },
+  "session search": {
+    operands: 1, needs: ["studio"], may: ["project", "session", "branch", "limit", "cursor"],
+    check: (_, { session, branch, limit = "1" }) => (branch === undefined || session !== undefined) && /^[1-9]\d{0,8}$/.test(limit) && Number(limit) <= MAX_HITS,
+    async run([query], { studio, project = null, session, branch, limit, cursor }) {
+      const result = await searchSessions({ studioRoot: studio, host: piSessions, projectId: project, query, sessionId: session, branchId: branch, limit: limit && Number(limit), cursor });
+      const { hits, next, unsearched } = result;
+      return {
+        code: 0, json: { result },
+        lines: [
+          ...(hits.length > 0 ? hits.flatMap(hitLines) : ["Nothing was found."]), ...(unsearched.length > 0 ? ["Not searched, or not all of it:", ...unsearched.map(({ sessionId, reason }) => `  ${sessionId}  ${UNSEARCHED[reason]}`)] : []),
+          ...(next ? [`There may be more. Add: --cursor ${next}`] : []),
+        ],
+      };
+    },
+  },
 };
 /** The options that are IDs, and of what. */
-const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch" };
+const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target", "include", ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["feature", "target", "include", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {

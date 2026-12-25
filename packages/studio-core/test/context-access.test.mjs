@@ -16,15 +16,32 @@ const READERS = {
   readEntryText: ({ of, at, projectId }) => context.readEntryText({ ...at, projectId, sessionId: of.sessionId, entryId: "u1" }),
   "readEntryText, an entry that is not there": ({ of, at, projectId }) => context.readEntryText({ ...at, projectId, sessionId: of.sessionId, entryId: "none" }),
   readSpanText: ({ of, at, projectId }) => context.readSpanText({ ...at, projectId, span: of.span }),
+  readGraph: ({ of, at, projectId }) => context.readGraph({ ...at, projectId, sessionId: of.sessionId, branchId: of.branchId }),
+  "readGraph, a branch that is not there": ({ of, at, projectId }) => context.readGraph({ ...at, projectId, sessionId: of.sessionId, branchId: createId("branch") }),
+  readNotes: ({ of, at, projectId }) => context.readNotes({ ...at, projectId, sessionId: of.sessionId }),
+  "readNotes, one branch": ({ of, at, projectId }) => context.readNotes({ ...at, projectId, sessionId: of.sessionId, branchId: of.branchId }),
+  "addNote, on a node": ({ of, at, projectId }) => context.addNote({ ...at, projectId, sessionId: of.sessionId, by: "human", on: { nodeId: of.nodeId }, change: {} }),
+  "addNote, on a quote": ({ of, at, projectId }) => context.addNote({ ...at, projectId, sessionId: of.sessionId, by: "human", on: { span: of.span }, change: {} }),
+  // Written, not only shown: after a refusal nothing may be there.
+  "addNote, applied": ({ of, at, projectId }) => context.addNote({ ...at, projectId, sessionId: of.sessionId, by: "human", on: { span: of.span }, change: {}, apply: true }),
+  reviseNote: ({ of, at, projectId }) => context.reviseNote({ ...at, projectId, noteId: of.noteId, by: "human", change: { state: "confirmed" }, apply: true }),
+  "searchSessions, one session": ({ of, at, projectId }) => context.searchSessions({ ...at, projectId, sessionId: of.sessionId, query: "问一" }),
+  "searchSessions, one branch": ({ of, at, projectId }) => context.searchSessions({ ...at, projectId, sessionId: of.sessionId, branchId: of.branchId, query: "问一" }),
 };
 const COMMANDS = {
   show: ({ of }) => ["show", of.sessionId],
   "show, one branch": ({ of }) => ["show", of.sessionId, "--branch", of.branchId],
   text: ({ of }) => ["text", of.sessionId, "u1"],
+  graph: ({ of }) => ["graph", of.sessionId, "--branch", of.branchId],
+  "note, on a node": ({ of }) => ["note", of.sessionId, "--node", of.nodeId],
+  "note, on a quote": ({ of }) => ["note", of.sessionId, "--entry", "u1", "--quote", "问一", "--apply"],
+  "note, a revision": ({ of }) => ["note", of.noteId, "--text", "x", "--apply"],
+  notes: ({ of }) => ["notes", of.sessionId],
+  search: ({ of }) => ["search", "问一", "--session", of.sessionId],
 };
 /** Take no reader: the person at the machine runs them. */
-const OWNERS = ["assignSession", "backupContext", "beginNewLog", "deleteSession", "recordSession", "removeSession", "restoreContext", "upgradeContext"];
-const OWNER_COMMANDS = ["assign", "backup", "delete", "new-log", "record", "remove", "restore", "upgrade"];
+const OWNERS = ["assignSession", "backupContext", "beginNewLog", "deleteNote", "deleteSession", "recordSession", "removeSession", "restoreContext", "upgradeContext"];
+const OWNER_COMMANDS = ["assign", "backup", "delete", "delete-note", "new-log", "record", "remove", "restore", "upgrade"];
 
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
 
@@ -42,7 +59,10 @@ test("ST-302, RT04, C08: whoever may not see a session gets one answer, whatever
     const { sessionId } = await assign(path, project);
     await record(sessionId);
     const block = textBlockBytes(`${BODY} 问一`);
-    return { sessionId, branchId: (await read(sessionId)).branches[0].branchId, span: createSourceSpan(block, { target: { kind: "sessionText", sessionId, entryId: "u1", blockIndex: 0 }, startByte: 0, endByte: 10 }) };
+    const branchId = (await read(sessionId)).branches[0].branchId;
+    const { nodes } = await context.readGraph({ ...at, projectId: null, sessionId, branchId });
+    const { noteId } = await context.addNote({ ...at, projectId: null, sessionId, by: "human", on: { nodeId: nodes[0].nodeId }, change: { text: "MARKEDNOTE" }, apply: true });
+    return { sessionId, branchId, nodeId: nodes[0].nodeId, noteId, span: createSourceSpan(block, { target: { kind: "sessionText", sessionId, entryId: "u1", blockIndex: 0 }, startByte: 0, endByte: 10 }) };
   };
   const path = file();
   const former = await prepare(path, "former");
@@ -54,7 +74,8 @@ test("ST-302, RT04, C08: whoever may not see a session gets one answer, whatever
   const fileless = await prepare(lost, "a");
   rmSync(lost);
   await grantRead({ studioRoot, readerId: projects.granted, ownerId: projects.a });
-  const unknown = { ...mine, sessionId: createId("session"), span: { ...mine.span, target: { ...mine.span.target, sessionId: createId("session") } } };
+  const strange = createId("session");
+  const unknown = { ...mine, sessionId: strange, noteId: createId("note"), nodeId: mine.nodeId.replace(mine.sessionId, strange), span: { ...mine.span, target: { ...mine.span.target, sessionId: strange } } };
   const refusedTo = {
     "another project": [projects.other, { mine, former, fileless, gone, unknown }],
     "a project it was taken out of": [projects.former, { mine, former, fileless, gone, unknown }],
@@ -81,6 +102,11 @@ test("ST-302, RT04, C08: whoever may not see a session gets one answer, whatever
   }
   assert.deepEqual([...answers], [JSON.stringify({ code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed.", details: {} })]);
 
+  // Nothing that was refused has left a trace.
+  for (const { sessionId } of [mine, former]) assert.deepEqual((await context.readNotes({ ...at, projectId: null, sessionId })).map(({ revisions }) => revisions.length), [1]);
+  // A project with nothing to see learns nothing from searching everything.
+  for (const projectId of [projects.other, projects.former, projects.granted]) assert.deepEqual(await context.searchSessions({ ...at, projectId, query: "问一" }), { hits: [], next: null, unsearched: [] });
+
   for (const [name, ask] of Object.entries(READERS).filter(([name]) => !name.includes("not there"))) for (const projectId of [projects.a, null]) assert.ok(await ask({ of: mine, at, projectId }), name);
   const listed = async (projectId) => (await context.listSessions({ ...at, projectId })).map(({ sessionId }) => sessionId);
   for (const project of ["other", "former", "granted"]) assert.deepEqual(await listed(projects[project]), [], project);
@@ -89,6 +115,35 @@ test("ST-302, RT04, C08: whoever may not see a session gets one answer, whatever
   await assert.rejects(listed(createId("project")), { code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed." });
   // Left out, wrong or empty, it is an error and not the owner.
   for (const projectId of [undefined, "", 0, false, "null", projects.a.toUpperCase()]) {
-    for (const ask of [...Object.values(READERS), () => context.listSessions({ ...at, projectId })]) await assert.rejects(ask({ of: mine, at, projectId }), { code: "INVALID_SCHEMA" });
+    for (const ask of [...Object.values(READERS), () => context.listSessions({ ...at, projectId }), () => context.searchSessions({ ...at, projectId, query: "x" })]) await assert.rejects(ask({ of: mine, at, projectId }), { code: "INVALID_SCHEMA" });
   }
+});
+
+test("ST-303, RT04: a session that is taken out while its file is read is not handed over", async (t) => {
+  const { studioRoot, at, projects, file, assign, record, read } = await contextSetting(t, ["a"]);
+  const path = file();
+  const { sessionId } = await assign(path, "a");
+  await record(sessionId);
+  const { branchId } = (await read(sessionId)).branches[0];
+  const of = { ...at, projectId: projects.a, sessionId };
+  await context.addNote({ ...of, by: "human", on: { nodeId: `node1:${sessionId}:u1:-:-:message` }, change: {}, apply: true });
+  const leaving = { ...at.host, open: async (place) => {
+    const opened = await at.host.open(place);
+    await context.removeSession({ studioRoot, sessionId, apply: true });
+    return opened;
+  } };
+  const span = createSourceSpan(textBlockBytes(`${BODY} 问一`), { target: { kind: "sessionText", sessionId, entryId: "u1", blockIndex: 0 }, startByte: 0, endByte: 10 });
+  const attempts = {
+    readGraph: (host) => context.readGraph({ ...of, host, branchId }),
+    readNotes: (host) => context.readNotes({ ...of, host }),
+    readEntryText: (host) => context.readEntryText({ ...of, host, entryId: "u1" }),
+    searchSessions: (host) => context.searchSessions({ ...of, host, query: "问一" }),
+    addNote: (host) => context.addNote({ ...of, host, by: "human", on: { span }, change: {}, apply: true }),
+  };
+  for (const [name, ask] of Object.entries(attempts)) {
+    await assert.rejects(ask(leaving), { code: "NOT_FOUND_OR_DENIED" }, name);
+    await assign(path, "a");
+    assert.ok(await ask(at.host), name);
+  }
+  assert.equal((await context.readNotes(of)).length, 2, "only what was written while it was there");
 });

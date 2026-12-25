@@ -4,7 +4,7 @@
 
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { beginClosings, hasClosings, noteEnds, readClosings } from "#context/closings.ts";
-import { contextDatabase, contextPath, differences, openIfThere, readContext, settle } from "#context/database.ts";
+import { type ReadHandle, contextDatabase, contextPath, differences, openIfThere, readContext, settle } from "#context/database.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot, type ResolvedPath } from "#protocol/fs-path.ts";
 import type { StudioId } from "#protocol/ids.ts";
@@ -64,17 +64,25 @@ export interface Restoring {
   ended: StudioId<"session">[];
   /** Here now, but not in the backup. Null when what is here cannot be read. */
   missing: StudioId<"session">[] | null;
+  /** How many notes are here now, but not in the backup, or not as they are now. Nothing else holds what they say. */
+  missingNotes: number | null;
   /** What `replaced` holds: a backup, the files of a damaged database as they were, or nothing, as there was none. Null in a preview. */
   replaced: "backup" | "damagedFiles" | "nothing" | null;
 }
 
-/** The records there are now, or null when they cannot be read. */
-async function recordsNow(studioRoot: string, definition: DatabaseDefinition): Promise<string[] | null> {
+/** The IDs of the records, and every revision of the notes. */
+const contentOf = (handle: ReadHandle) => ({
+  records: handle.all<{ session_id: string }>("SELECT session_id FROM sessions").map((row) => row.session_id),
+  revisions: handle.all<{ session_id: string; note_id: string; revision: number; recorded_at: string }>("SELECT session_id, note_id, revision, recorded_at FROM note_revisions"),
+});
+
+/** What there is now, or null when it cannot be read. */
+async function contentNow(studioRoot: string, definition: DatabaseDefinition): Promise<ReturnType<typeof contentOf> | null> {
   try {
     const db = openIfThere(await contextPath(studioRoot), definition);
-    if (!db) return [];
+    if (!db) return { records: [], revisions: [] };
     try {
-      return db.read((handle) => handle.all<{ session_id: string }>("SELECT session_id FROM sessions")).map((row) => row.session_id);
+      return db.read(contentOf);
     } finally {
       db.close();
     }
@@ -93,7 +101,7 @@ export async function restoreContext({ studioRoot, backup, replaced, apply = fal
   const { absolutePath: source } = await named(backup);
   const aside = await newFile(studioRoot, replaced);
   const path = await contextPath(studioRoot);
-  const now = await recordsNow(studioRoot, definition);
+  const now = await contentNow(studioRoot, definition);
   // Beside the file that the person named, as it may hold what was deleted.
   const copy = temporaryPath(aside);
   try {
@@ -106,9 +114,17 @@ export async function restoreContext({ studioRoot, backup, replaced, apply = fal
       const { deleted, ended } = db.read((handle) => differences(handle, closings));
       settle(db, closings);
       db.compact();
-      const records = db.read((handle) => handle.all<{ session_id: string }>("SELECT session_id FROM sessions")).map((row) => row.session_id);
+      const { records, revisions } = db.read(contentOf);
+      const revisionKey = ({ note_id: id, revision, recorded_at: at }: (typeof revisions)[number]) => `${id} ${revision} ${at}`;
+      const kept = new Set(revisions.map(revisionKey));
+      const isGone = (...known: string[]) => known.some((id) => closings.deleted.has(id));
       const ids = (list: readonly string[]) => list as StudioId<"session">[];
-      result = { isWritten: false, records: records.length, deleted: ids(deleted), ended: ids(ended.map((row) => row.session_id)), missing: now && ids(now.filter((id) => !records.includes(id) && !closings.deleted.has(id))), replaced: null };
+      result = {
+        isWritten: false, records: records.length, deleted: ids(deleted), ended: ids(ended.map((row) => row.session_id)),
+        missing: now && ids(now.records.filter((id) => !records.includes(id) && !isGone(id))),
+        missingNotes: now && new Set(now.revisions.filter((row) => !isGone(row.session_id, row.note_id) && !kept.has(revisionKey(row))).map((row) => row.note_id)).size,
+        replaced: null,
+      };
     } finally {
       db.close();
     }

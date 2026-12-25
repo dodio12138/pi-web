@@ -3,7 +3,7 @@
 // text JSON-escaped, so `locateQuote` also gives the raw bytes it came from.
 
 import {
-  StudioError, createSourceSpan, invalid, readSourceSpan, textBlockBytes, utf16RangeToBytes, type SourceSpan, type StudioId,
+  StudioError, createSourceSpan, invalid, readSourceSpan, textBlockBytes, utf16RangeToBytes, type EntryContent, type EntryPart, type SourceSpan, type StudioId,
 } from "#core";
 import { scanJson } from "#adapter/session/json-scan.ts";
 import { lineText } from "#adapter/session/lines.ts";
@@ -36,6 +36,38 @@ export function textBlocksOf(entry: SessionEntry): TextBlock[] {
   if (!Array.isArray(content)) return [];
   return content.flatMap((block: Fields | null, blockIndex) =>
     block?.type === "text" && typeof block.text === "string" ? [{ blockIndex, text: block.text }] : []);
+}
+
+const AUTHORS: Record<string, EntryContent["author"]> = { user: "human", assistant: "agent", toolResult: "tool" };
+
+/** What an entry says, by the kinds of its parts. */
+export function contentOf(entry: SessionEntry): EntryContent {
+  if (!entry.recognized) return { role: "other", author: null, parts: [] };
+  const value = entry.read();
+  if (entry.type === "compaction" || entry.type === "branch_summary") {
+    // An extension may write one, and need not ask a model. A span cannot name its text (M0-ADR-0008).
+    return {
+      role: "summary", author: value.fromHook === true ? null : "agent", parts: [{ kind: "other", blockIndex: 0 }],
+      ...(entry.type === "compaction" ? { firstKeptEntryId: value.firstKeptEntryId as string } : {}),
+    };
+  }
+  if (!Object.hasOwn(CONTENT_PATHS, entry.type)) return { role: null, author: null, parts: [] };
+  const message = (entry.type === "message" ? value.message : value) as Fields;
+  const { role, content, toolCallId, toolName, isError } = message;
+  const isText = (item: unknown): item is string => typeof item === "string";
+  const author = entry.type === "message" && Object.hasOwn(AUTHORS, role as string) ? AUTHORS[role as string] : null;
+  const partOf = (block: Fields | null, blockIndex: number): EntryPart => {
+    const kind = block?.type;
+    if (kind === "text" && isText(block?.text)) return { kind, blockIndex, text: block.text };
+    if (kind === "toolCall" && author === "agent" && isText(block?.id) && isText(block.name)) return { kind, blockIndex, callId: block.id, name: block.name };
+    return { kind: kind === "thinking" || kind === "image" ? kind : "other", blockIndex };
+  };
+  return {
+    role: author === "tool" ? "toolResult" : "message", author,
+    // A command that the person ran has its text elsewhere.
+    parts: isText(content) ? [{ kind: "text", blockIndex: 0, text: content }] : Array.isArray(content) ? content.map(partOf) : author === null ? [{ kind: "other", blockIndex: 0 }] : [],
+    ...(author === "tool" && isText(toolCallId) ? { result: { callId: toolCallId, name: isText(toolName) ? toolName : "", isError: isError === true } } : {}),
+  };
 }
 
 function entryOf(cut: BranchCut, entryId: string): SessionEntry {

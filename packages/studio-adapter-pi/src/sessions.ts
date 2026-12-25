@@ -4,8 +4,8 @@ import { blobDigest, type SessionHost } from "#core";
 import { recordEvents } from "#adapter/events.ts";
 import { readSessionBytes } from "#adapter/session/read.ts";
 import { compareRevision } from "#adapter/session/revision.ts";
-import { importSession, type SessionEntry } from "#adapter/session/snapshot.ts";
-import { textBlocksOf } from "#adapter/session/source.ts";
+import { importSession } from "#adapter/session/snapshot.ts";
+import { contentOf, textBlocksOf } from "#adapter/session/source.ts";
 
 function bytesAt(path: string): Promise<Uint8Array> {
   const end = path.lastIndexOf("/");
@@ -26,9 +26,10 @@ export const piSessions: SessionHost = Object.freeze<SessionHost>({
       changeSince: (earlier) => snapshot.changeSince(earlier),
       record: (ledger, options) => recordEvents(snapshot, ledger, options),
       textOf(entryId) {
-        const entry = snapshot.cut(entryId).entries.at(-1) as SessionEntry;
+        const entry = snapshot.entry(entryId);
         return { digest: blobDigest(snapshot.rawBytes(entry)), blocks: textBlocksOf(entry) };
       },
+      contentOf: (entryId) => contentOf(snapshot.entry(entryId)),
     };
   },
   compare: async (path, earlier) => compareRevision(earlier, await bytesAt(path)),

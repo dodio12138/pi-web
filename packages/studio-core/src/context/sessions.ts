@@ -48,7 +48,7 @@ export function sessionFor(handle: ReadHandle, sessionId: string, projectId: Stu
 }
 
 /** Left out by mistake, a project must not mean the owner. One that is not registered gets the answer that everybody gets for what they may not see. */
-async function assertReader(studioRoot: string, projectId: StudioId<"project"> | null): Promise<void> {
+export async function assertReader(studioRoot: string, projectId: StudioId<"project"> | null): Promise<void> {
   if (projectId !== null) await readProject(studioRoot, projectId).catch((error: unknown) => { throw error instanceof StudioError && error.code === "NOT_FOUND_OR_DENIED" ? hidden() : error; });
 }
 
@@ -189,7 +189,7 @@ export interface Deletion {
   status: "changed" | "unchanged";
   isWritten: boolean;
   /** What goes, or null when it is gone. */
-  record: { projectId: StudioId<"project">; hostSessionId: string; events: number; branches: number; isInProject: boolean } | null;
+  record: { projectId: StudioId<"project">; hostSessionId: string; events: number; branches: number; notes: number; isInProject: boolean } | null;
 }
 
 /**
@@ -201,8 +201,8 @@ export async function deleteSession({ studioRoot, sessionId, apply = false }: { 
   const found = await readContext(studioRoot, (handle, { deleted }) => {
     if (deleted.has(sessionId)) return { record: null };
     const row = sessionFor(handle, sessionId, null);
-    const { events, branches } = handle.get<{ events: number; branches: number }>(`SELECT ${COUNTS} FROM sessions WHERE session_id = ?`, sessionId)!;
-    return { record: { projectId: row.project_id, hostSessionId: row.host_session_id, events, branches, isInProject: row.ended_at === null } };
+    const { events, branches, notes } = handle.get<{ events: number; branches: number; notes: number }>(`SELECT ${COUNTS}, (SELECT count(*) FROM notes WHERE session_id = sessions.session_id) AS notes FROM sessions WHERE session_id = ?`, sessionId)!;
+    return { record: { projectId: row.project_id, hostSessionId: row.host_session_id, events, branches, notes, isInProject: row.ended_at === null } };
   });
   if (!found) throw hidden();
   // The log comes first. From then on every other command does the rest, too, if this one is stopped.

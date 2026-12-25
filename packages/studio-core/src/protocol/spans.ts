@@ -51,7 +51,7 @@ export function textBlockBytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
 
-function selectQuote(source: Uint8Array, startByte: number, endByte: number): { bytes: Uint8Array; text: string } {
+function quotedBytes(source: Uint8Array, startByte: number, endByte: number): Uint8Array {
   const issue = (rule: string, pointer: string) => invalid([{ pointer, rule }], "SourceSpan");
   if (!Number.isSafeInteger(startByte) || startByte < 0) throw issue("span.outOfRange", "/startByte");
   if (!Number.isSafeInteger(endByte) || endByte > source.byteLength) throw issue("span.outOfRange", "/endByte");
@@ -60,7 +60,11 @@ function selectQuote(source: Uint8Array, startByte: number, endByte: number): { 
   const splits = (offset: number) => offset < source.byteLength && (source[offset] & 0xc0) === 0x80;
   if (splits(startByte)) throw issue("span.splitsCharacter", "/startByte");
   if (splits(endByte)) throw issue("span.splitsCharacter", "/endByte");
-  const bytes = source.slice(startByte, endByte);
+  return source.subarray(startByte, endByte);
+}
+
+function selectQuote(source: Uint8Array, startByte: number, endByte: number): { bytes: Uint8Array; text: string } {
+  const bytes = quotedBytes(source, startByte, endByte);
   try {
     return { bytes, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
   } catch (error) {
@@ -68,19 +72,22 @@ function selectQuote(source: Uint8Array, startByte: number, endByte: number): { 
   }
 }
 
+/** Makes many spans of one text, which is digested once. `source` must be UTF-8 throughout, as from `textBlockBytes`. */
+export function spansOf(source: Uint8Array, target: SpanTarget): (startByte: number, endByte: number) => SourceSpan {
+  const sourceRevision = digestOf<SourceRevision>(source);
+  return (startByte, endByte) => {
+    const quote = quotedBytes(source, startByte, endByte);
+    // All of it has the digest that is known already.
+    return { target, sourceRevision, startByte, endByte, quoteHash: quote.length === source.length ? sourceRevision as string as QuoteHash : digestOf<QuoteHash>(quote) };
+  };
+}
+
 export function createSourceSpan(
   source: Uint8Array,
   span: { target: SpanTarget; startByte: number; endByte: number; locator?: string },
 ): SourceSpan {
-  const quote = selectQuote(source, span.startByte, span.endByte);
-  return {
-    target: span.target,
-    sourceRevision: digestOf<SourceRevision>(source),
-    startByte: span.startByte,
-    endByte: span.endByte,
-    quoteHash: digestOf<QuoteHash>(quote.bytes),
-    ...(span.locator === undefined ? {} : { locator: span.locator }),
-  };
+  selectQuote(source, span.startByte, span.endByte);
+  return { ...spansOf(source, span.target)(span.startByte, span.endByte), ...(span.locator === undefined ? {} : { locator: span.locator }) };
 }
 
 /** The quoted text, only if `source` is the revision the span was made from. */

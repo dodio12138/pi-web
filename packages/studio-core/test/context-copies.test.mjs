@@ -16,7 +16,7 @@ import { SEED, seededRandom } from "./support/random.mjs";
 import { REGISTRY_WORKER } from "./support/logs.mjs";
 
 /** The database as a later build has it. */
-const LATER = defineDatabase({ ...contextDatabase, migrations: [...contextDatabase.migrations, { version: 2, name: "notes", sql: "ALTER TABLE sessions ADD COLUMN note TEXT NOT NULL DEFAULT 'new'; CREATE TRIGGER ended AFTER INSERT ON sessions BEGIN UPDATE sessions SET note = 'trigger'; END; UPDATE sessions SET note = 'migrated';" }] });
+const LATER = defineDatabase({ ...contextDatabase, migrations: [...contextDatabase.migrations, { version: 3, name: "later", sql: "ALTER TABLE sessions ADD COLUMN note TEXT NOT NULL DEFAULT 'new'; CREATE TRIGGER ended AFTER INSERT ON sessions BEGIN UPDATE sessions SET note = 'trigger'; END; UPDATE sessions SET note = 'migrated';" }] });
 
 const refused = async (work, code, pattern) => assert.match((await assertCodeAsync(work, code)).message, pattern);
 
@@ -38,7 +38,7 @@ test("ST-302, O01: a backup comes back without what was deleted or taken out sin
 
   const now = readFileSync(database);
   const replaced = fresh();
-  const expected = { isWritten: false, records: 3, deleted: [ids.deleted], ended: [ids.removed, ids.moved], missing: [moved, late], replaced: null };
+  const expected = { isWritten: false, records: 3, deleted: [ids.deleted], ended: [ids.removed, ids.moved], missing: [moved, late], missingNotes: 0, replaced: null };
   const sorted = (result) => ({ ...result, ended: [...result.ended].sort(), missing: [...result.missing].sort() });
   assert.deepEqual(sorted(await restore(old, { apply: false, replaced })), sorted(expected));
   assert.ok(!existsSync(replaced) && readFileSync(database).equals(now));
@@ -88,7 +88,7 @@ test("ST-302: a damaged or missing database is replaced, too, and a damaged one 
     assert.deepEqual([await listed(), await read(kept, "a")], [[kept], before], name);
   }
   rmSync(database);
-  assert.deepEqual(await restore(old), { isWritten: true, records: 1, deleted: [gone], ended: [], missing: [], replaced: "nothing" });
+  assert.deepEqual(await restore(old), { isWritten: true, records: 1, deleted: [gone], ended: [], missing: [], missingNotes: 0, replaced: "nothing" });
   assert.deepEqual(await listed("a"), [kept]);
 });
 
@@ -259,15 +259,15 @@ test("ST-302, O01: an older database is upgraded only when asked, with a backup,
   const old = await backup();
   await erase(gone);
   const upgrade = (options) => upgradeContext({ studioRoot, to: place, definition: LATER, ...options });
-  assert.deepEqual(await upgradeContext({ studioRoot, to: place, apply: true }), { status: "unchanged", isWritten: false, from: 1, to: 1, backup: null });
+  assert.deepEqual(await upgradeContext({ studioRoot, to: place, apply: true }), { status: "unchanged", isWritten: false, from: 2, to: 2, backup: null });
   const bytes = readFileSync(database);
-  assert.deepEqual(await upgrade(), { status: "changed", isWritten: false, from: 1, to: 2, backup: null });
+  assert.deepEqual(await upgrade(), { status: "changed", isWritten: false, from: 2, to: 3, backup: null });
   await assertCodeAsync(upgrade({ to: join(place, "none"), apply: true }), "SOURCE_UNAVAILABLE");
   await assertCodeAsync(upgrade({ to: join(studioRoot, ".studio/db"), apply: true }), "INVALID_SCHEMA");
   assert.ok(readFileSync(database).equals(bytes));
 
   const done = await upgrade({ apply: true });
-  assert.deepEqual([done.status, done.isWritten, done.from, done.to], ["changed", true, 1, 2]);
+  assert.deepEqual([done.status, done.isWritten, done.from, done.to], ["changed", true, 2, 3]);
   assert.equal((await upgrade({ apply: true })).status, "unchanged");
   const rows = () => {
     const db = openDatabase({ path: database, definition: LATER });

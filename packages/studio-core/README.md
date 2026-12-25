@@ -56,7 +56,7 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `definition.ts`、`sql-script.ts` | 数据库定义、迁移历史、迁移与句柄的 SQL 限制 |
 | `migrate.ts` | 新建、升级、重建索引，换成另一份内容 |
 | `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、边写边核对摘要、逐级建目录并刷盘 |
-| `search-text.ts` | 中文切分、安全的查询、含符号的词的核对 |
+| `search-text.ts` | 中文切分、安全的查询、含符号的词的核对，不用索引时在原文里找位置 |
 | `errors.ts` | SQLite 结果码到 `StudioError` |
 | `proof/` | **M0 验证用 schema**，不导出，不是正式数据库 |
 
@@ -243,11 +243,11 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 
 ## 会话（`src/context/`）
 
-单独的入口。哪个会话属于哪个项目，记录了它的哪些事件。存在 `.studio/db/context.sqlite`，不能重建，要备份。正文不在里面，每次从会话文件读。
+单独的入口。哪个会话属于哪个项目，记录了它的哪些事件，用户在上面写了什么标注。存在 `.studio/db/context.sqlite`，不能重建，要备份。会话的正文不在里面，每次从会话文件读。
 
 ```ts
 import {
-  assignSession, backupContext, deleteSession, listSessions, readEntryText, readRecorded, readSpanText, recordSession, removeSession, restoreContext, upgradeContext,
+  addNote, assignSession, backupContext, deleteNote, deleteSession, listSessions, readEntryText, readGraph, readNotes, readRecorded, readSpanText, recordSession, removeSession, restoreContext, reviseNote, searchSessions, upgradeContext,
 } from "studio-core/context";
 import { piSessions } from "studio-adapter-pi";
 
@@ -257,6 +257,12 @@ await recordSession({ ...options, sessionId, apply: true });      // 只写新�
 await listSessions({ ...options, projectId });                    // 每个会话现在的 state
 await readRecorded({ studioRoot, projectId, sessionId, branchId }); // 分支和事件；有 branchId 时只有这个分支看得到的
 await readEntryText({ ...options, projectId, sessionId, entryId }); // 与记录的摘要核对；readSpanText 读一个 SourceSpan
+await readGraph({ ...options, projectId, sessionId, branchId });  // 这个分支的节点和关系，现算，不保存
+const { noteId } = await addNote({ ...options, projectId, sessionId, by: "human", on: { nodeId }, change: { text, state: "confirmed" }, apply: true }); // on 也可以是 { span }
+await reviseNote({ studioRoot, projectId, noteId, by: "human", change: { followUp: true }, apply: true }); // 新的一版，旧的还在
+await readNotes({ ...options, projectId, sessionId, branchId });  // 每条标注和它的原文；source："current" | "changed" | "unavailable"
+await deleteNote({ studioRoot, noteId, by: "human", apply: true }); // 永久删除，与 deleteSession 一样
+await searchSessions({ ...options, projectId, query, limit, cursor, signal }); // 会话的正文和标注；还有 sessionId、branchId
 await removeSession({ studioRoot, sessionId, apply: true });      // 项目从此读不到，记录还在
 await deleteSession({ studioRoot, sessionId, apply: true });      // 永久删除这份记录，恢复旧备份也不会回来；会话文件不动
 await backupContext({ studioRoot, to });                          // to：.studio/ 以外的新文件
@@ -268,15 +274,20 @@ await upgradeContext({ studioRoot, to, apply: true });            // 旧版本�
 - 会话文件移动过，从新位置再 `assignSession` 一次。
 - `stale` 是已记录的部分变了：什么都不写。用 `restart: true` 归入一次，就按现在的文件开始新的记录，旧的原样关闭。
 - 拿出和删除另外记在 `.studio/local/sessions/`。每次读写之前都先与它对齐，所以换回旧的数据库也读不到已经收回的内容。它损坏或不见时，会话全部报错；确实找不回来，用 `beginNewLog`。
+- 节点只说确定的：助手写的最多是 `proposal`、`proposed`。已经决定的，只由人用标注说（[ADR-0040](../../docs/architecture/m3/adr/0040-graph-of-a-session.md)、[0041](../../docs/architecture/m3/adr/0041-notes-and-search.md)）。
 - `listSessions` 的 `path` 和 `assignSession` 的 `folder` 是本机路径，不要交给别人。
 
 | 文件 | 内容 |
 |---|---|
 | `database.ts` | 数据库的定义、建立和打开；读写之前与 `closings.ts` 的日志对齐 |
-| `closings.ts` | `.studio/local/sessions/`：哪些会话被拿出、被删除 |
+| `closings.ts` | `.studio/local/sessions/`：哪些会话被拿出、被删除，哪些标注被删除 |
 | `copies.ts` | 备份、恢复、升级 |
 | `sessions.ts` | 归入、拿出、删除、列出；`sessionFor` 决定谁能读 |
 | `events.ts` | 记录，读回分支、事件和正文 |
+| `markdown.ts` | 把一段 Markdown 切成块，给出位置，不丢字 |
+| `graph.ts` | 一条分支的节点和关系 |
+| `notes.ts` | 用户的标注：写、改、删、取代与冲突 |
+| `search.ts` | 在看得到的会话和标注里检索 |
 
 ## 命令行
 
@@ -366,6 +377,10 @@ npm run --silent studio -- session show <会话 ID> --studio <根目录> [--proj
 npm run --silent studio -- session text <会话 ID> <条目 ID> --studio <根目录> [--project <项目 ID>]
 npm run --silent studio -- session remove <会话 ID> --studio <根目录> [--apply]
 npm run --silent studio -- session delete <会话 ID> --studio <根目录> [--apply]                     # 永久删除记录
+npm run --silent studio -- session graph <会话> --branch <分支> --studio <根目录>             # 节点和它们的 ID
+npm run --silent studio -- session note <会话> --node <节点> --text <文字> --follow-up --studio <根目录> --apply
+npm run --silent studio -- session notes <会话> --studio <根目录>
+npm run --silent studio -- session search <文字> --project <项目 ID> --studio <根目录>
 npm run --silent studio -- session backup --to <新文件> --studio <根目录>
 npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库
 npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [--apply]
@@ -397,7 +412,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts` 或 `#context/<文件>.ts`，后五种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts` 或 `#context/<文件>.ts`，后五种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#storage/search-text.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

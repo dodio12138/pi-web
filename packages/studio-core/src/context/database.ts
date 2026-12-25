@@ -79,6 +79,49 @@ export const contextDatabase = defineDatabase({
       -- An entry may have the same ID as the session.
       CREATE UNIQUE INDEX event_of_entry ON source_events (session_id, host_event_id) WHERE seq > 0;
     `,
+  }, {
+    version: 2,
+    name: "notes of the person",
+    sql: `
+      -- Belongs to one record of a session, and to one exact quote in it. Neither changes.
+      CREATE TABLE notes (
+        note_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(session_id),
+        entry_id TEXT NOT NULL,
+        -- The node it was put on. NULL for a quote that the person picked.
+        node_id TEXT,
+        -- A SourceSpan. It holds digests, and no text.
+        span TEXT NOT NULL,
+        UNIQUE (session_id, note_id)
+      ) STRICT;
+
+      -- What the note says, the newest last. No row is ever changed.
+      CREATE TABLE note_revisions (
+        note_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        session_id TEXT NOT NULL,
+        author TEXT NOT NULL CHECK (author = 'human'),
+        recorded_at TEXT NOT NULL,
+        body TEXT NOT NULL,
+        kind TEXT,
+        state TEXT NOT NULL,
+        follow_up INTEGER NOT NULL CHECK (follow_up IN (0, 1)),
+        PRIMARY KEY (note_id, revision),
+        FOREIGN KEY (session_id, note_id) REFERENCES notes(session_id, note_id)
+      ) STRICT;
+
+      -- What one revision says about other notes of the same record.
+      CREATE TABLE note_links (
+        note_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('supersedes', 'derivedFrom', 'contradicts')),
+        target_id TEXT NOT NULL CHECK (target_id <> note_id),
+        session_id TEXT NOT NULL,
+        PRIMARY KEY (note_id, revision, type, target_id),
+        FOREIGN KEY (note_id, revision) REFERENCES note_revisions(note_id, revision),
+        FOREIGN KEY (session_id, target_id) REFERENCES notes(session_id, note_id)
+      ) STRICT;
+    `,
   }],
 });
 
@@ -147,11 +190,19 @@ export function differences(handle: ReadHandle, { deleted, ended }: Closings) {
   };
 }
 
+/** Single notes that were deleted since, but are still here. Not for a database of an older version. */
+const deletedNotes = (handle: ReadHandle, { deleted }: Closings): string[] =>
+  handle.all<{ note_id: string }>("SELECT note_id FROM notes").flatMap(({ note_id: id }) => (deleted.has(id) ? [id] : []));
+
 /** Takes out of the database what the log says is gone. */
 export function settle(db: StudioDatabase, closings: Closings): void {
   db.remove((handle) => {
     const { deleted, ended } = differences(handle, closings);
-    for (const table of ["source_events", "branches", "sessions"]) for (const id of deleted) handle.run(`DELETE FROM ${table} WHERE session_id = ?`, id);
+    for (const id of deletedNotes(handle, closings)) {
+      handle.run("DELETE FROM note_links WHERE note_id = ? OR target_id = ?", id, id);
+      for (const table of ["note_revisions", "notes"]) handle.run(`DELETE FROM ${table} WHERE note_id = ?`, id);
+    }
+    for (const table of ["note_links", "note_revisions", "notes", "source_events", "branches", "sessions"]) for (const id of deleted) handle.run(`DELETE FROM ${table} WHERE session_id = ?`, id);
     for (const row of ended) handle.run("UPDATE sessions SET ended_at = ?, path = NULL WHERE session_id = ?", closings.ended.get(endKey(row))!, row.session_id);
   });
 }
@@ -178,14 +229,14 @@ async function inLine<T>(studioRoot: string, { db, closings: known }: Context, a
   let closings = known;
   for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
     const done = inDatabase(() => db[access]((handle) => {
-      const found = differences(handle, closings);
+      const found = { ...differences(handle, closings), notes: deletedNotes(handle, closings) };
       return Object.values(found).some((rows) => rows.length > 0) ? { found } : { value: work(handle as WriteHandle, closings) };
     }));
     if (done.found === undefined) return done.value;
     // A command was stopped, another process is just at it, or somebody put an older database back.
-    const { deleted, ended, unnoted } = done.found;
-    if (deleted.length + ended.length > 0) inDatabase(() => settle(db, closings));
-    if (deleted.length > 0) inDatabase(() => db.compact());
+    const { deleted, notes, ended, unnoted } = done.found;
+    if (deleted.length + notes.length + ended.length > 0) inDatabase(() => settle(db, closings));
+    if (deleted.length + notes.length > 0) inDatabase(() => db.compact());
     await noteEnds(studioRoot, unnoted);
     closings = await readClosings(studioRoot);
   }

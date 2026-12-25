@@ -44,7 +44,7 @@ test("ST-302: a deleted record is in no file below .studio, and the session file
   const before = await read(a, "a");
   const outside = stateOf(files);
   const preview = await deleteSession({ studioRoot, sessionId: b });
-  assert.deepEqual(preview, { status: "changed", isWritten: false, record: { projectId: projects.a, hostSessionId: "GONEMARK", events: 431, branches: 1, isInProject: true } });
+  assert.deepEqual(preview, { status: "changed", isWritten: false, record: { projectId: projects.a, hostSessionId: "GONEMARK", events: 431, branches: 1, notes: 0, isInProject: true } });
   assert.deepEqual(await read(b, "a").then(({ events }) => events.length), 431);
   writeFileSync(join(studioRoot, ".studio/db/.context.sqlite.tmp-11111111-1111-4111-8111-111111111111"), "GONEMARK of a restoring that was killed");
 

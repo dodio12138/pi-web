@@ -54,6 +54,25 @@ export interface EntryText {
   blocks: { blockIndex: number; text: string }[];
 }
 
+/** One piece of an entry's content, at its position there. Only text can be quoted; anything else is known by its kind alone. */
+export type EntryPart =
+  | { kind: "text"; blockIndex: number; text: string }
+  | { kind: "toolCall"; blockIndex: number; callId: string; name: string }
+  | { kind: "thinking" | "image" | "other"; blockIndex: number };
+
+/** What an entry is in the conversation, as far as the host's file says so. */
+export interface EntryContent {
+  /** `other`: this adapter does not know it. Null for one that only records a setting. */
+  role: "message" | "toolResult" | "summary" | "other" | null;
+  /** In whose name it stands there. Null when the file does not say, as for what an extension put in. */
+  author: "human" | "agent" | "tool" | null;
+  parts: EntryPart[];
+  /** Of a tool result: the call that it names, and how it ended. */
+  result?: { callId: string; name: string; isError: boolean };
+  /** Of a summary that took the place of what came before: the first entry that stayed. */
+  firstKeptEntryId?: string;
+}
+
 /** A session file as it was at one moment. */
 export interface HostSession {
   /** The host's own ID of the session, as the file gives it. */
@@ -69,6 +88,8 @@ export interface HostSession {
   record(ledger: SessionLedger, options: RecordOptions): RecordedEvents;
   /** Throws INTEGRITY_FAILED for an entry that cannot be read any more. */
   textOf(entryId: string): EntryText;
+  /** What it says and what it is, for going through a whole session: the entry's own digest is not computed. */
+  contentOf(entryId: string): EntryContent;
 }
 
 /** Reads session files and never writes one. `path` is absolute. */

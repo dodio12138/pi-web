@@ -19,7 +19,7 @@
 3. 每个对象都拒绝未知字段。只有 `extensions` 的值和事件 `payload` 是自由数据。
 4. ID 是 `<前缀>_<UUID>`，UUID 为小写 v4 或 v7。前缀只列在 `ids.ts:ID_PREFIXES`：
    - 规范已有：`studio lib res prj bind task attempt ws ses branch run act art snap gen op`。
-   - 本 ADR 补充：`rel`（发布记录）、`src`（来源）、`scope`、`grant`、`evt`（事件）。规范要求这些 ID，但没有给前缀。
+   - 本 ADR 补充：`rel`（发布记录）、`src`（来源）、`scope`、`grant`、`evt`（事件）。规范要求这些 ID，但没有给前缀。[M3-ADR-0041](../../m3/adr/0041-notes-and-search.md) 增加 `note`（标注）。
 5. `studio_` 有效，`stu_` 无效。`act_` 定为操作者（人或 Agent）；规范没有解释它，操作另有 `op_`。
 6. ResourceKey 的文本形式是 `libraryId/resourceId`。
 7. 锁内的 `instanceId` 不是随机 ID，而是内容摘要，见 M0-ADR-0006。

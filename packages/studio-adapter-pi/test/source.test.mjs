@@ -4,7 +4,7 @@ import test from "node:test";
 import { createId, parseDocument, textBlockBytes } from "../../studio-core/src/index.ts";
 import { assertCode } from "../../studio-core/test/helpers.mjs";
 import { SEED, seededRandom } from "../../studio-core/test/support/random.mjs";
-import { importSession, locateQuote, quoteText, readReference, textBlocksOf } from "../src/index.ts";
+import { contentOf, importSession, locateQuote, quoteText, readReference, textBlocksOf } from "../src/index.ts";
 import { BRANCHY, bytes, entry, header, reply, text, user } from "./support/sessions.mjs";
 
 const SESSION = createId("session");
@@ -95,4 +95,22 @@ test(`M0-P07: random text and ranges, plain and escaped (seed ${SEED})`, () => {
     assert.equal(Buffer.from(textBlockBytes(parts.join(""))).subarray(reference.span.startByte, reference.span.endByte).toString(), quote);
     assert.equal(JSON.parse(`"${rawText(cut, reference.span)}"`), quote);
   }
+});
+
+test("ST-303: an entry says who wrote it and what it answers, and only its text is given", () => {
+  const { entries } = importSession(bytes([
+    header(), user("u", null, "问"), reply("a", "u", "", { content: [{ type: "thinking", thinking: "MARKED" }, { type: "text", text: "答" }, { type: "toolCall", id: "c", name: "read", arguments: { path: "MARKED" } }, { type: "image", data: "MARKED" }, null, { type: "toolCall", name: "no ID" }] }),
+    entry("message", "r", "a", { message: { role: "toolResult", toolCallId: "c", toolName: "read", content: "出", isError: true } }), entry("compaction", "s", "r", { summary: "MARKED", firstKeptEntryId: "a", tokensBefore: 1 }), entry("compaction", "x", "s", { summary: "MARKED", firstKeptEntryId: "x", tokensBefore: 1, fromHook: true }),
+    entry("custom_message", "m", "x", { customType: "e", content: [{ type: "text", text: "入" }], display: true }), entry("model_change", "o", "m", { provider: "p", modelId: "MARKED" }), entry("new_thing", "n", "o", { body: "MARKED" }), entry("message", "b", "n", { message: { role: "bashExecution", command: "MARKED" } }),
+    // The names of what every object has are no authors.
+    entry("message", "t", "b", { message: { role: "toString", content: "字" } }),
+  ]));
+  const contents = entries.map(contentOf);
+  assert.doesNotMatch(JSON.stringify(contents), /MARKED/);
+  assert.deepEqual(contents.map(({ role, author, parts }) => [role, author, parts.map(({ kind, blockIndex, text: said }) => [blockIndex, said ?? kind])]), [
+    ["message", "human", [[0, "问"]]], ["message", "agent", [[0, "thinking"], [1, "答"], [2, "toolCall"], [3, "image"], [4, "other"], [5, "other"]]], ["toolResult", "tool", [[0, "出"]]], ["summary", "agent", [[0, "other"]]], ["summary", null, [[0, "other"]]],
+    ["message", null, [[0, "入"]]], [null, null, []], ["other", null, []], ["message", null, [[0, "other"]]], ["message", null, [[0, "字"]]],
+  ]);
+  assert.deepEqual([contents[2].result, contents[3].firstKeptEntryId], [{ callId: "c", name: "read", isError: true }, "a"]);
+  for (const [index, item] of entries.entries()) assert.deepEqual(contents[index].parts.flatMap(({ kind, blockIndex, text: said }) => (kind === "text" ? [{ blockIndex, text: said }] : [])), textBlocksOf(item), "the same text that can be quoted");
 });

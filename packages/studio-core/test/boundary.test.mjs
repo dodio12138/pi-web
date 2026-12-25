@@ -6,7 +6,7 @@
 // (M1-ADR-0025). Only its index may use a database (M1-ADR-0026). The project
 // area may use all of these, but of storage only the file helpers, and it is
 // handed its solver (M2-ADR-0029). The context area may use the protocol,
-// storage with its database, and of the registry only the projects, the Studio's
+// storage with its database and the rules of searching (M3-ADR-0041), and of the registry only the projects, the Studio's
 // manifest and the numbered log (M3-ADR-0039); it is
 // handed its host (M3-ADR-0038).
 import assert from "node:assert/strict";
@@ -34,7 +34,7 @@ function isAllowed(specifier, from) {
   const ownArea = ["storage", "resolver", "registry", "project", "context"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`))
     || (["#storage/files.ts", "#resolver/types.ts"].includes(specifier) && from.startsWith("registry/"))
     || (specifier === "#storage/index.ts" && ["registry/registry-index.ts", "project/write-lock.ts", "context/database.ts", "context/copies.ts"].includes(from))
-    || (from.startsWith("context/") && ["#storage/files.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
+    || (from.startsWith("context/") && ["#storage/files.ts", "#storage/search-text.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
     || (from.startsWith("project/") && (specifier.startsWith("#registry/") || specifier === "#storage/files.ts" || (specifier.startsWith("#resolver/") && !["#resolver/process.ts", "#resolver/index.ts"].includes(specifier))));
   if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.
@@ -109,7 +109,7 @@ test("the context area knows projects and the database, but no library, resolver
   const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts", "project/a.ts", "context/a.ts", "context/database.ts", "context/copies.ts"].filter((from) => isAllowed(specifier, from));
   assert.deepEqual(allowed("#context/sessions.ts"), ["context/a.ts", "context/database.ts", "context/copies.ts"]);
   assert.deepEqual(allowed("#storage/index.ts"), ["storage/a.ts", "context/database.ts", "context/copies.ts"], "two files open the database");
-  for (const known of ["#protocol/session.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts", "#storage/files.ts"]) assert.ok(allowed(known).includes("context/a.ts"), known);
+  for (const known of ["#protocol/session.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts", "#storage/files.ts", "#storage/search-text.ts"]) assert.ok(allowed(known).includes("context/a.ts"), known);
   for (const refused of ["#registry/grants.ts", "#registry/index.ts", "#project/files.ts", "#resolver/types.ts", "#storage/connection.ts", "node:sqlite", "../../studio-adapter-pi/src/index.ts", "@earendil-works/pi-coding-agent"]) assert.ok(!allowed(refused).includes("context/a.ts"), refused);
 });
 

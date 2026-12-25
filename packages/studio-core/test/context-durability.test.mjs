@@ -31,7 +31,7 @@ test("ST-301: a damaged, foreign or newer database is an error that names itself
     empty: [() => truncateSync(database, 0), "RECOVERY_REQUIRED"],
     "gone, but not its journal": [() => { rmSync(database); writeFileSync(`${database}-wal`, "x"); }, "INTEGRITY_FAILED"],
     "without its history": [() => sql("DELETE FROM studio_migrations"), "INTEGRITY_FAILED"],
-    newer: [() => sql("INSERT INTO studio_migrations VALUES (2, 'later', 'x', 'x'); PRAGMA user_version = 2"), "UNSUPPORTED_VERSION"],
+    newer: [() => sql("INSERT INTO studio_migrations VALUES (3, 'later', 'x', 'x'); PRAGMA user_version = 3"), "UNSUPPORTED_VERSION"],
     "another application": [() => sql("PRAGMA application_id = 1"), "INVALID_SCHEMA"],
   };
   for (const [name, [damage, code]] of Object.entries(damages)) {

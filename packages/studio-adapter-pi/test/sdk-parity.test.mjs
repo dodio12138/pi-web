@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { SessionManager, migrateSessionEntries, parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { SessionManager, buildContextEntries, migrateSessionEntries, parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { assertCode } from "../../studio-core/test/helpers.mjs";
 import { SEED, seededRandom } from "../../studio-core/test/support/random.mjs";
-import { importSession } from "../src/index.ts";
+import { graphOf } from "../../studio-core/src/context/graph.ts";
+import { contentOf, importSession } from "../src/index.ts";
 import { shadowContext } from "../src/host.ts";
 import { BRANCHY, T, bytes, entry, header, ids, reply, temporaryDirectory, text, user } from "./support/sessions.mjs";
 
@@ -156,4 +157,38 @@ test("why not version 1: the SDK gives its entries new IDs on every read", () =>
     return entries[1].id;
   };
   assert.notEqual(read(), read());
+});
+
+test("ST-303: a summary comes from what Pi itself no longer shows", (t) => {
+  t.diagnostic(`seed ${SEED}`);
+  const random = seededRandom();
+  const directory = temporaryDirectory(t);
+  let checked = 0;
+  for (let round = 0; round < 12; round += 1) {
+    const { manager } = writeRandomSession(directory, random, 60);
+    const { entries, branches } = importSession(bytes([manager.getHeader(), ...manager.getEntries()]));
+    for (const { tipEntryId } of branches) {
+      const path = manager.getBranch(tipEntryId);
+      const last = path.findLastIndex(({ type }) => type === "compaction");
+      if (last < 0) continue;
+      const known = new Map(entries.map((item) => [item.id, item]));
+      const { nodes, edges } = graphOf("ses_x", "branch_x", path.map(({ id }) => ({ entryId: id, branchId: "branch_x", content: contentOf(known.get(id)) })));
+      const entryOf = new Map(nodes.map(({ nodeId, entryId }) => [nodeId, entryId]));
+      const from = new Set([path[last].id]);
+      // In the order of the file a summary stands after what it comes from.
+      for (const { type, from: summary, to } of edges.toReversed()) if (type === "derivedFrom" && from.has(entryOf.get(summary))) from.add(entryOf.get(to));
+      from.delete(path[last].id);
+      const shown = new Set(ids(buildContextEntries(manager.getEntries(), tipEntryId)));
+      const talk = new Set(nodes.map(({ entryId }) => entryId));
+      const summaries = new Set(ids(path.filter(({ type }) => type === "compaction")));
+      const hidden = ids(path.slice(0, last)).filter((id) => talk.has(id) && !shown.has(id) && !summaries.has(id));
+      for (const id of hidden) assert.ok(from.has(id), `${id} is hidden and in no summary`);
+      // A later summary may keep more than the one before, and so show again what that one had replaced.
+      const starts = path.flatMap(({ type, firstKeptEntryId }, index) => { const at = path.findIndex(({ id }) => id === firstKeptEntryId); return type === "compaction" ? [at < 0 || at > index ? index : at] : []; });
+      if (starts.some((start, index) => index > 0 && start < starts[index - 1])) continue;
+      assert.deepEqual([...from].filter((id) => !summaries.has(id)).sort(), [...hidden].sort());
+      checked += 1;
+    }
+  }
+  assert.ok(checked > 3, `${checked}`);
 });

@@ -9,3 +9,9 @@ export {
 export {
   type AssignOptions, type Assignment, type Deletion, type ListedSession, type Removal, type SessionRequest, assignSession, deleteSession, listSessions, removeSession,
 } from "#context/sessions.ts";
+export { type GraphEdge, type GraphNode, type GraphOptions, type NodeShape, type SessionGraph, readGraph } from "#context/graph.ts";
+export {
+  type Note, type NoteChange, type NoteContent, type NoteDeletion, type NoteKind, type NoteRequest, type NoteRevision, type NoteState, type NoteWriting, type NotesOptions, type WrittenNote,
+  NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, deleteNote, readNotes, reviseNote,
+} from "#context/notes.ts";
+export { type SearchHit, type SearchOptions, type SearchResult, MAX_HITS, searchSessions } from "#context/search.ts";

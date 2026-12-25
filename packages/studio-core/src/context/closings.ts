@@ -9,7 +9,7 @@
 
 import { Type, type Static } from "typebox";
 import { StudioError } from "#protocol/errors.ts";
-import { EventIdSchema, SessionIdSchema, createId, type StudioId } from "#protocol/ids.ts";
+import { EventIdSchema, NoteIdSchema, SessionIdSchema, createId, isId, type StudioId } from "#protocol/ids.ts";
 import { UtcTimestampSchema } from "#protocol/schema/common.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { LOG_FIELDS, numberedLog, type LogPlace } from "#registry/numbered-log.ts";
@@ -24,6 +24,8 @@ const ClosingEntrySchema = strictObject({
     /** `assignedAt` tells one time in the project from a later one: compared for equality only, so no clock has to be right. */
     strictObject({ ...recorded, action: Type.Literal("end"), ends: Type.Array(strictObject({ sessionId: SessionIdSchema, assignedAt: UtcTimestampSchema }), { minItems: 1, maxItems: MAX_ENDS }) }),
     strictObject({ ...recorded, action: Type.Literal("delete"), sessionId: SessionIdSchema }),
+    /** One note of a person, in a session that stays (M3-ADR-0041). */
+    strictObject({ ...recorded, action: Type.Literal("delete"), noteId: NoteIdSchema }),
   ]),
 });
 type ClosingEntry = Static<typeof ClosingEntrySchema>;
@@ -32,6 +34,7 @@ const closingLog = numberedLog<ClosingEntry>({ subject: "log entry about the ses
 const CLOSINGS: LogPlace<ClosingEntry> = { path: ".studio/local/sessions" };
 
 export interface Closings {
+  /** Sessions and single notes. */
   deleted: ReadonlySet<string>;
   /** When which time in a project ended, by `endKey`. */
   ended: ReadonlyMap<string, string>;
@@ -45,7 +48,7 @@ function closingsOf(entries: readonly ClosingEntry[]): Closings {
   const ended = new Map<string, string>();
   for (const [index, { change }] of entries.entries()) {
     if ((index === 0) !== (change.action === "begin")) throw closingLog.damaged();
-    if (change.action === "delete") deleted.add(change.sessionId);
+    if (change.action === "delete") deleted.add("noteId" in change ? change.noteId : change.sessionId);
     if (change.action === "end") for (const { sessionId, assignedAt } of change.ends) ended.set(endKey({ session_id: sessionId, assigned_at: assignedAt }), change.recordedAt);
   }
   return { deleted, ended };
@@ -82,11 +85,11 @@ export async function noteEnds(studioRoot: string, ends: readonly End[]): Promis
   }
 }
 
-/** From here on nobody reads the session, whatever the database holds. False when it was deleted before. */
-export async function noteDeletion(studioRoot: string, sessionId: StudioId<"session">): Promise<boolean> {
+/** From here on nobody reads the session or the note, whatever the database holds. False when it was deleted before. */
+export async function noteDeletion(studioRoot: string, id: StudioId<"session"> | StudioId<"note">): Promise<boolean> {
   const { isChanged } = await closingLog.change(studioRoot, CLOSINGS, (entries) => {
     if (entries.length === 0) throw lost();
-    return closingsOf(entries).deleted.has(sessionId) ? null : { change: { ...now(), action: "delete", sessionId } };
+    return closingsOf(entries).deleted.has(id) ? null : { change: { ...now(), action: "delete", ...(isId("note", id) ? { noteId: id } : { sessionId: id as StudioId<"session"> }) } };
   });
   return isChanged;
 }
