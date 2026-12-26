@@ -3,8 +3,8 @@
 // Exit codes: 0 it is done, or the draft is valid and publishing it would work
 // or change nothing, or the project resolves; 1 the draft is not valid, the
 // directory does not say enough to make one, the request conflicts with what is
-// there, a task is not complete or its file not valid, or it is certain that the
-// project does not resolve like this; 2 the command line is wrong; 3 there is no
+// there, a task is not complete, its file not valid or not to be claimed now, or
+// it is certain that the project does not resolve like this; 2 the command line is wrong; 3 there is no
 // answer, only a part of one, or no permission, and the output says why.
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
@@ -19,7 +19,8 @@ import {
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import {
-  backupTasks, beginNewTaskLog, cancelTask, createTask, deleteTask, listTasks, orderTasks, readTask, readTaskFile, releaseTask, restoreTasks, reviseTask, taskFileOf, upgradeTasks,
+  backupTasks, beginNewTaskLog, cancelTask, claimTask, createTask, deleteTask, giveUpAttempt, listAttempts, listTasks, orderTasks, readAttempt, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, taskFileOf,
+  upgradeTasks,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
@@ -123,7 +124,7 @@ const USAGE = `Usage:
       the file says all of the next revision, not only what is new; get the one there is with: studio task show <task> --yaml
       --revision: the one that you have seen; if there is another one by now, nothing is changed
   studio task ready <task> --revision <number> --studio <root> [--project <id>] [--apply]
-      releases a draft: its commands run later without another question. Nothing runs yet. It is blocked while it waits for other tasks
+      releases a draft, or a failed task that may take more now: its commands run later without another question. Nothing runs yet. It is blocked while it waits for other tasks
   studio task cancel <task> --revision <number> --studio <root> [--project <id>] [--apply]
       gives it up for good; it stays readable
   studio task delete <task> --revision <number> --studio <root> [--apply]
@@ -133,6 +134,22 @@ const USAGE = `Usage:
   studio task list --studio <root> [--project <id>]
   studio task order --project <id> --studio <root>
       what could be started now, and what waits for what
+  studio task claim --project <id> --studio <root> [--commit <commit>] [--apply]
+  studio task claim <task> --revision <number> --studio <root> [--project <id>] [--commit <commit>] [--apply]
+      shows what an attempt at the first task that is ready, or at this one, would start from and which of your files it would not have; with --apply it gets a Git work tree and a branch of its own. No Agent runs in it yet: this version of Studio cannot do that
+      <commit>: without it, the one that is checked out in the project
+  studio task attempts --studio <root> [--project <id>]
+      what is at work, what became of the others, and where their work trees are
+  studio task attempt <attempt> --studio <root> [--project <id>]
+      one of them, with all that it started from and what was not recorded
+  studio task give-up <attempt> --studio <root> [--project <id>] [--processes-gone] [--apply]
+      ends an attempt and gives its task back; its work tree stays
+      --processes-gone: you have looked, and nothing that it started is still running. If that is wrong, two may write at the same time
+  studio task reconcile --studio <root> [--apply]
+      after a crash, a restart or an older backup: says how every attempt stands, does what was left undone, and says what only you can decide. It starts nothing and stops nothing
+  studio task remove-tree <attempt> --studio <root> [--discard] [--apply]
+      removes the work tree of an attempt that has ended; its branch stays if it has commits of its own
+      --discard: also with work in it that is nowhere else
   studio task backup --to <new file> --studio <root>
   studio task restore <backup> --replaced <new file> --studio <root> [--apply]
   studio task upgrade --to <dir> --studio <root> [--apply]
@@ -700,7 +717,7 @@ const hitLines = ({ sessionId, branchId, entryId, nodeId, excerpt, note }) => [
 ];
 
 const taskName = ({ taskId, title }) => `${taskId}${title === null ? "" : `  ${oneLine(title)}`}`;
-const LACKS = { scope: "allowedChanges: which files it may change", criterion: "criteria: at least one way to tell that it is done", limits: "limits: how many attempts, minutes and tokens it may take" };
+const LACKS = { room: "limits: its attempts have used them up, so raise them", scope: "allowedChanges: which files it may change", criterion: "criteria: at least one way to tell that it is done", limits: "limits: how many attempts, minutes and tokens it may take" };
 const WAITS = {
   notAccepted: () => "is not accepted yet", noArtifact: ({ artifactKind }) => `is accepted, but there is no ${artifactKind} of it`, failed: () => "has failed",
   cancelled: () => "was cancelled, so this never comes: revise what depends on it", deleted: () => "was deleted, so this never comes: revise what depends on it",
@@ -725,7 +742,7 @@ function taskLines({ title, priority, objective, inputs, allowedChanges, criteri
   ];
 }
 const openLines = ({ lacks, waitsFor, state }) => [
-  ...(lacks.length > 0 && state === "draft" ? listed("Before it can be released, it needs", lacks.map((name) => LACKS[name])) : []),
+  ...(lacks.length > 0 && ["draft", "ready", "failed"].includes(state) ? listed(state === "ready" ? "Before another attempt, it needs" : "Before it can be released, it needs", lacks.map((name) => LACKS[name])) : []),
   ...(waitsFor.length > 0 ? listed(["draft", "blocked", "cancelled"].includes(state) ? "Waits for" : "Stands on what is not there any more", waitsFor.map(waitLine)) : []),
 ];
 /** Said before anything changes, because nobody else says it to those tasks. */
@@ -735,7 +752,7 @@ const AGREED = "Its commands run later without another question, just as they ar
 function taskChangeResult(change, done) {
   const { status, isWritten, taskId, state, previous, revision, content, lacks, cycle, isNewContract, dependents } = change;
   const refusal = cycle ? listed("Refused, because these tasks would wait for each other in a circle", cycle.map(taskName)) : listed("Refused. It needs", lacks.map((name) => LACKS[name]));
-  const isRelease = previous === "draft" && state !== "draft" && state !== "cancelled";
+  const isRelease = ["draft", "failed"].includes(previous) && !["draft", "failed", "cancelled"].includes(state);
   const lines = status === "refused" ? [...refusal, "Nothing changed."] : [
     `${taskId ?? "A new task"}  revision ${revision}, ${previous === null || previous === state ? state : `${previous} → ${state}`}`, ...taskLines(content), ...(state === "cancelled" ? [] : openLines(change)),
     ...(status === "unchanged" ? ["Nothing changed."] : [
@@ -747,17 +764,19 @@ function taskChangeResult(change, done) {
 }
 const listedTaskLines = (task) => [`${taskName(task)}  ${task.state}`, ...openLines(task).map((line) => `  ${line}`)];
 const changeOptions = (taskId, { studio, project = null, revision, apply }) => ({ studioRoot: studio, projectId: project, taskId, revision: Number(revision), by: "human", apply });
+const isAttempt = ([attempt]) => isId("attempt", attempt);
 const isTaskChange = ([task], { revision }) => isId("task", task) && /^[1-9]\d{0,8}$/.test(revision);
 function taskDeletionResult(deletion) {
   const { status, isWritten, task } = deletion;
   const lines = status === "unchanged" ? ["It was deleted before. Nothing changed."] : [
     `${isWritten ? "Deleted for good" : "This would delete for good"}: ${oneLine(task.title)}, with ${count(task.revisions, "revision")}, of ${task.projectId}.`, ...dependentLines(task.dependents),
+    ...(task.trees > 0 ? [`${count(task.trees, "work tree")} of its attempts ${task.trees === 1 ? "stays" : "stay"}, with ${task.trees === 1 ? "its branch" : "their branches"}. To remove one: studio task remove-tree <attempt>. See: studio task attempts`] : []),
     "Backups you made before still hold it, but restoring one does not bring it back. A file that you wrote it from is not touched.", ...(isWritten ? [] : [PREVIEWED]),
   ];
   return { code: 0, json: { deletion }, lines };
 }
 function taskRestoringResult(restoring) {
-  const { isWritten, tasks, deleted, missing, older, replaced } = restoring;
+  const { isWritten, tasks, deleted, missing, older, atWorkThen, atWorkNow, replaced } = restoring;
   const list = (title, ids) => (ids.length > 0 ? [title, ...some(ids, (id) => id)] : []);
   return {
     code: 0, json: { restoring },
@@ -765,9 +784,114 @@ function taskRestoringResult(restoring) {
       `The backup is sound. There ${isWritten ? "are" : "would be"} ${count(tasks, "task")}.`, ...list("Deleted since the backup, so not restored:", deleted),
       ...list(`Not in the backup, so ${isWritten ? "no longer here" : "they would go"}:`, missing ?? []),
       ...list(`Changed since the backup, so ${isWritten ? "as they were then" : "they would be as they were then"}, also what was cancelled since:`, older ?? []),
-      ...(missing === null ? ["What is there now cannot be read, so this cannot say what the backup lacks."] : []), isWritten ? REPLACED[replaced] : PREVIEWED,
+      ...list("At work when the backup was made. What became of these attempts since is not in it:", atWorkThen), ...list("At work now, and not in the backup. Their work trees stay:", atWorkNow ?? []),
+      ...(missing === null ? ["What is there now cannot be read, so this cannot say what the backup lacks."] : []), isWritten ? REPLACED[replaced] : PREVIEWED, ...(isWritten ? ["Before anything is claimed again: studio task reconcile --studio <root>"] : []),
     ],
   };
+}
+
+const STANDINGS = {
+  preparing: () => "its work tree is not complete; reconcile goes on with it", waiting: () => "its work tree is ready, and nobody has begun. No Agent runs yet: this version of Studio cannot do that",
+  running: ({ isOverdue, renewedAt, fate }) => `at work${isOverdue ? `, but silent since ${renewedAt}` : ""}${fate === "cannotLook" ? ", as far as it said itself" : ""}`,
+  quarantined: () => "QUARANTINED: nobody can say whether something still writes there", over: () => "over; reconcile writes that down", closed: () => "nothing writes there any more",
+};
+const FATES = {
+  unseen: "Its process is not seen, nor another one of it. That proves nothing: one that it started may have left its group and hide.",
+  traces: "Its own process is not seen, but others have to do with it: they were started for it, name it, or work in its folder. One of them may be your own terminal or editor.",
+  cannotLook: "This system does not say which processes there are.",
+};
+const WHAT_TO_DO = "Look for them and stop them, or restart the computer, after which reconcile knows. If you are sure that none is left: studio task give-up <attempt> --processes-gone";
+const TREES = { making: "not complete", ready: "there", removing: "being removed", removed: "removed", gone: "its folder is gone" };
+const USED = { reserved: ({ reserved }) => `up to ${reserved} set aside`, settled: ({ used }) => `${used} used`, unknown: ({ reserved }) => `use not known, so all ${reserved} count` };
+const limitLines = ({ status, limits }) => (status === null || limits.length === 0 ? [] : [`  ${limits.filter(({ dimension }) => dimension !== "attempts").map((one) => `${one.dimension}: ${USED[one.state](one)}`).join("; ")}`]);
+const processLines = (processes) => (processes.length > 0 ? [`  Processes: ${processes.slice(0, 20).map(({ pid, isCertain }) => `${pid}${isCertain ? " (its own)" : ""}`).join(", ")}${processes.length > 20 ? ` and ${processes.length - 20} more` : ""}`] : []);
+const attemptLines = (attempt) => [
+  `${attempt.attemptId}  ${attempt.status ?? "not known to the database"}${attempt.number === null ? "" : `, attempt ${attempt.number} at ${attempt.taskId}, revision ${attempt.taskRevision}`}`, `  ${STANDINGS[attempt.standing](attempt)}`,
+  ...(attempt.standing === "quarantined" ? [`  ${FATES[attempt.fate]}`] : []), ...processLines(attempt.processes), ...(attempt.standing === "quarantined" ? [`  ${WHAT_TO_DO}`] : []),
+  ...limitLines(attempt), `  Work tree: ${TREES[attempt.tree]}${attempt.tree === "removed" ? "" : `, ${oneLine(attempt.path)}`}`, ...(attempt.tree === "removed" ? [] : [`  Branch: ${attempt.branch}`]),
+];
+/** Every file by its name, because a person decides by it. */
+const missingLines = ({ changed, untracked, ignored, submodules, isSparse, lfsPointers, hooks }) => [
+  ...(changed.length + untracked.length > 0 ? listed("NOT in it, because it is not committed", [...changed.map((path) => `changed  ${path}`), ...untracked.map((path) => `new      ${path}`)]) : []),
+  ...(ignored.length > 0 ? listed("Not in it, because Git ignores it", ignored) : []), ...(submodules.length > 0 ? listed("Empty in it, because these are repositories of their own (submodules)", submodules) : []),
+  ...(isSparse ? ["Only the part of the files that your sparse checkout names is in it."] : []),
+  ...(lfsPointers.length > 0 ? listed("Only pointers in it, because their content is in Git LFS", lfsPointers) : []), ...(hooks.length > 0 ? listed("Hooks of the repository that Studio does not run", hooks) : []),
+];
+const NO_CLAIMS = {
+  nothingReady: () => ["No task can be started now. See: studio task order"], notReady: ({ task }) => [`${taskName(task)} cannot be started yet.`, ...openLines(task)], room: ({ task }) => [`${taskName(task)}: its attempts have used up its limits. Raise them with: studio task revise`],
+  writer: ({ others }) => [...listed("One attempt at a time may write for a project, and there is", others), "See: studio task attempts"],
+  unknownTree: ({ others }) => [...listed("There are work trees of attempts that the database does not know, as after an older backup. Something may be running there", others), "First: studio task reconcile --apply"],
+};
+function claimResult(claim) {
+  const { status, why, task, share, basis, place, attempt, isWritten, error } = claim;
+  if (why) return { code: 1, json: { claim }, lines: [...NO_CLAIMS[why](claim), "Nothing changed."] };
+  const { commit, branch } = basis;
+  const lines = [
+    `${taskName(task)}  revision ${task.revision}`, `Starts from commit ${commit}${branch === null ? "" : `, with you on ${oneLine(branch)}`}`, ...missingLines(basis),
+    `Set aside for this attempt: ${count(share.minutes, "minute")} and ${count(share.tokens, "token")}`,
+    ...(isWritten ? [] : [`Its work tree would be a new folder in ${oneLine(place)}, on a new branch below studio/. Your own folder, branch, index and stash stay as they are.`, `To do exactly this:`, `  studio task claim ${task.taskId} --revision ${task.revision} --commit ${commit} --studio <root> --apply`, "Preview only: nothing was written."]),
+  ];
+  if (status === "claimed") return { code: 0, json: { claim }, lines: [...lines, ...(attempt ? attemptLines(attempt) : [])] };
+  const known = error?.toPublic();
+  return {
+    code: status === "failed" ? 1 : 3, json: { claim: { ...claim, ...(known ? { error: known } : {}) } },
+    lines: [...lines, ...(known ? [errorText(known)] : []), ...(status === "failed" ? ["The work tree could not be made, so the attempt has not begun. The task is ready again, and nothing was used of its limits."] : ["Claimed, but its work tree is not complete. To go on: studio task reconcile --studio <root> --apply"])],
+  };
+}
+function snapshotLines(snapshot) {
+  if (!snapshot) return ["There is no snapshot: its work tree was never complete, or it was found without a record."];
+  const { snapshotId, commit, tree, lockDigest, generationId, beyondCommit, createdAt, notRecorded, rules } = snapshot;
+  return [
+    `Started from ${snapshotId}, ${createdAt}`, `  commit ${commit}`, `  files  ${tree}`, `  lock   ${lockDigest ?? "none"}`, `  applied ${generationId ?? "nothing"}`, `  git ${rules.git}, node ${rules.node}, rules ${rules.attempt}`,
+    ...(beyondCommit.length > 0 ? listed("In it, but not as in the commit: resources of the project, or what Git writes differently here", beyondCommit) : []), ...missingLines(notRecorded),
+    ...(Object.values(notRecorded).some((names) => names === true || names.length > 0) ? ["These are only named here. Nothing in Studio can bring them back."] : []),
+  ];
+}
+function givingUpResult(givingUp) {
+  const { status, isWritten, attempt, taskState } = givingUp;
+  const { fate, standing } = attempt;
+  const last = {
+    unchanged: () => ["It has ended already. Nothing changed."],
+    refused: () => [fate === "running" ? "Refused: its own process is running. Stop that first." : "Refused, because nobody knows whether something still writes there.", "Nothing changed."],
+    changed: () => [
+      ...(standing === "quarantined" ? ["On your word that nothing of it is running."] : []), ...(taskState ? [`Its task ${isWritten ? "is" : "would be"} ${taskState}${taskState === "failed" ? ", because its limits leave no room for another attempt" : " again"}.`] : []),
+      ...(attempt.tree === "ready" ? ["Its work tree stays. To remove it: studio task remove-tree <attempt>"] : []), isWritten ? "Given up." : PREVIEWED,
+    ],
+  };
+  return { code: status === "refused" ? 1 : 0, json: { givingUp }, lines: [...attemptLines(attempt), ...last[status]()] };
+}
+const ACTIONS_TAKEN = {
+  repeated: () => "What was left undone outside of the database:", closed: (isWritten) => (isWritten ? "Now closed." : "Would be closed: it is known that nothing of it is running."), none: () => "Nothing to do.", person: () => "Only you can decide this.",
+};
+const TOPICS = { "tree.make": "make the work tree", "tree.remove": "remove the work tree", "tree.discard": "remove the work tree with all in it" };
+const OUTCOMES_OF_STEPS = { done: "done", waiting: "not done, still to do", refused: "not possible" };
+const withPublic = ({ error, ...rest }) => ({ ...rest, ...(error ? { error: error.toPublic() } : {}) });
+const stepLines = ({ attemptId, topic, status, error, work }) => [`  ${attemptId}  ${TOPICS[topic]}: ${OUTCOMES_OF_STEPS[status]}`, ...(error ? [`    ${errorText(error.toPublic())}`] : []), ...(work ? ["    There is work in it that is nowhere else, so it stays."] : [])];
+function reconcileResult({ isWritten, attempts, steps, unread }) {
+  const isOpen = attempts.some(({ action }) => action === "person") || steps.some(({ status }) => status === "waiting") || unread.length > 0;
+  return {
+    code: isOpen ? 3 : 0, json: { reconciliation: { isWritten, attempts, steps: steps.map(withPublic), unread: unread.map(withPublic) } },
+    lines: [
+      ...attempts.flatMap(({ attempt, action, wasUnknown }) => [...attemptLines(attempt), ...(wasUnknown ? [isWritten ? "  Its work tree was found, and is written down now." : "  Its work tree was found. The database does not know it."] : []), `  ${ACTIONS_TAKEN[action](isWritten)}`]),
+      ...(steps.length > 0 ? ["Done outside of the database:", ...steps.flatMap(stepLines)] : []),
+      ...(unread.length > 0 ? ["Not looked at, so there may be work trees that nobody knows:", ...unread.map(({ projectId, error }) => `  ${projectId}  ${errorText(error.toPublic())}`)] : []),
+      ...(attempts.length + steps.length === 0 ? ["No attempt is at work, and nothing was left undone."] : isWritten ? [] : [PREVIEWED]),
+    ],
+  };
+}
+const workLines = ({ changed, untracked, ignored, commits, repositories }) => [
+  ...(changed.length + untracked.length + ignored.length > 0 ? listed("Files in it that are nowhere else", [...changed.map((path) => `changed  ${path}`), ...untracked.map((path) => `new      ${path}`), ...ignored.map((path) => `ignored  ${path}`)]) : []),
+  ...(commits > 0 ? [`${count(commits, "commit")} that no branch or tag holds`] : []), ...(repositories.length > 0 ? listed("Repositories inside, at which Studio does not look", repositories) : []),
+];
+function treeRemovalResult({ status, isWritten, attempt, work, error }) {
+  const known = error?.toPublic();
+  const last = {
+    unchanged: () => ["It was removed before. Nothing changed."],
+    refused: () => [...(work ? ["Refused, because there is work in it. To give that up, add --discard."] : ["Refused, because the attempt has not ended for certain. First: studio task give-up <attempt>"]), "Nothing changed."],
+    unfinished: () => [...(known ? [errorText(known)] : []), "It is not removed yet. To go on: studio task reconcile --studio <root> --apply"],
+    changed: () => [work === null && !isWritten ? "Nobody can say what is in it." : "Its branch stays if it has commits that are nowhere else.", isWritten ? "Removed." : PREVIEWED],
+  };
+  return { code: status === "refused" ? 1 : status === "unfinished" ? 3 : 0, json: { removal: { status, isWritten, attempt, work, ...(known ? { error: known } : {}) } }, lines: [...attemptLines(attempt), ...(work ? workLines(work) : []), ...last[status]()] };
 }
 
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
@@ -1154,9 +1278,40 @@ const COMMANDS = {
       const { ready, later } = order;
       return {
         code: 0, json: { order },
-        lines: [...(ready.length > 0 ? ["Could be started now, the first one first:", ...ready.map((task) => `  ${taskName(task)}`)] : ["Nothing could be started now."]), ...(later.length > 0 ? ["Not yet:", ...later.flatMap(listedTaskLines).map((line) => `  ${line}`)] : [])],
+        lines: [...(ready.length > 0 ? ["Could be started now, the first one first:", ...ready.flatMap((task) => [`  ${taskName(task)}`, ...openLines(task).map((line) => `    ${line}`)])] : ["Nothing could be started now."]), ...(later.length > 0 ? ["Not yet:", ...later.flatMap(listedTaskLines).map((line) => `  ${line}`)] : [])],
       };
     },
+  },
+  "task claim": {
+    operands: 0, optional: 1, needs: ["studio"], may: ["project", "revision", "commit", "apply"],
+    check: ([task], { project, revision }) => (task === undefined ? project !== undefined && revision === undefined : revision !== undefined && isTaskChange([task], { revision })),
+    run: async ([taskId], { studio, project = null, revision, commit, apply }) => claimResult(await claimTask({ studioRoot: studio, store: openDiskStore(studio), projectId: project, taskId, revision: revision && Number(revision), by: "human", commit, apply })),
+  },
+  "task attempts": {
+    operands: 0, needs: ["studio"], may: ["project"],
+    async run(_, { studio, project = null }) {
+      const attempts = await listAttempts({ studioRoot: studio, projectId: project });
+      return { code: 0, json: { attempts }, lines: attempts.length > 0 ? attempts.flatMap(attemptLines) : ["There was no attempt yet."] };
+    },
+  },
+  "task attempt": {
+    operands: 1, needs: ["studio"], may: ["project"], check: isAttempt,
+    async run([attemptId], { studio, project = null }) {
+      const attempt = await readAttempt({ studioRoot: studio, projectId: project, attemptId });
+      return { code: 0, json: { attempt }, lines: [...attemptLines(attempt), ...snapshotLines(attempt.snapshot)] };
+    },
+  },
+  "task give-up": {
+    operands: 1, needs: ["studio"], may: ["project", "processes-gone", "apply"], check: isAttempt,
+    run: async ([attemptId], { studio, project = null, "processes-gone": processesGone, apply }) => givingUpResult(await giveUpAttempt({ studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", processesGone, apply })),
+  },
+  "task reconcile": {
+    operands: 0, needs: ["studio"], may: ["apply"],
+    run: async (_, { studio, apply }) => reconcileResult(await reconcileAttempts({ studioRoot: studio, store: openDiskStore(studio), apply })),
+  },
+  "task remove-tree": {
+    operands: 1, needs: ["studio"], may: ["discard", "apply"], check: isAttempt,
+    run: async ([attemptId], { studio, discard, apply }) => treeRemovalResult(await removeAttemptTree({ studioRoot: studio, store: openDiskStore(studio), attemptId, by: "human", discard, apply })),
   },
   "task backup": {
     operands: 0, needs: ["to", "studio"], may: [],
@@ -1188,8 +1343,8 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 

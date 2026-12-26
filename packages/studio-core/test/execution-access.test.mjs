@@ -1,4 +1,4 @@
-// ST-401, RT04: who gets what of a task. One table of everything that is asked
+// ST-401, ST-402, RT04: who gets what of a task and of its attempts. One table of everything that is asked
 // for somebody; whatever is not in it has to say that only the owner uses it.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import test from "node:test";
 import { StudioError, createId } from "../src/index.ts";
 import * as execution from "../src/execution/index.ts";
 import { grantRead } from "../src/registry/index.ts";
+import { attemptSetting } from "./support/attempts.mjs";
 import { studio } from "./support/cli.mjs";
 import { requires, task, taskSetting } from "./support/tasks.mjs";
 
@@ -19,22 +20,31 @@ const READERS = {
   releaseTask: (of) => execution.releaseTask(of),
   "releaseTask, a preview": (of) => execution.releaseTask({ ...of, apply: false }),
   cancelTask: (of) => execution.cancelTask(of),
+  claimTask: (of) => execution.claimTask(of),
+  "claimTask, a preview": (of) => execution.claimTask({ ...of, apply: false }),
 };
 const COMMANDS = {
-  show: (id) => [id], "show, a file": (id) => [id, "--yaml"], revise: (id, file) => [id, "--from", file, "--revision", "1", "--apply"], ready: (id) => [id, "--revision", "1", "--apply"], cancel: (id) => [id, "--revision", "1", "--apply"],
+  show: (id) => [id], "show, a file": (id) => [id, "--yaml"], revise: (id, file) => [id, "--from", file, "--revision", "1", "--apply"], ready: (id) => [id, "--revision", "1", "--apply"], cancel: (id) => [id, "--revision", "1", "--apply"], claim: (id) => [id, "--revision", "1", "--apply"],
 };
+/** The same of the attempt `attemptId`. */
+const ATTEMPT_READERS = {
+  readAttempt: (of) => execution.readAttempt(of), giveUpAttempt: (of) => execution.giveUpAttempt(of), "giveUpAttempt, a preview": (of) => execution.giveUpAttempt({ ...of, apply: false }), "giveUpAttempt, by its word": (of) => execution.giveUpAttempt({ ...of, processesGone: true }),
+};
+const ATTEMPT_COMMANDS = { attempt: (id) => [id], "give-up": (id) => [id, "--apply"] };
+/** Asked for by whoever was given the fence of an attempt, and not for a project. */
+const RUNNERS = ["endAttempt", "renewLease", "startAttempt"];
 /** Take no reader: the person at the machine runs them. */
-const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "restoreTasks", "upgradeTasks"];
-const OWNER_COMMANDS = ["backup", "delete", "new-log", "restore", "upgrade"];
+const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
+const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree", "restore", "upgrade"];
 /** Of a whole project, or of no Studio at all. */
-const OTHERS = ["createTask", "listTasks", "orderTasks", "readTaskFile", "taskFileOf"];
+const OTHERS = ["createTask", "listAttempts", "listTasks", "orderTasks", "readTaskFile", "taskFileOf"];
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
 
 test("ST-401: no function and no command is missing from the table", async () => {
   const functions = Object.entries(execution).filter(([, value]) => typeof value === "function").map(([name]) => name);
-  assert.deepEqual(functions.sort(), [...named(READERS), ...OWNERS, ...OTHERS].sort());
+  assert.deepEqual(functions.sort(), [...named(READERS), ...named(ATTEMPT_READERS), ...RUNNERS, ...OWNERS, ...OTHERS].sort());
   const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio task (\S+)/gm)].map(([, name]) => name));
-  assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...OWNER_COMMANDS, "create", "list", "order"].sort());
+  assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...named(ATTEMPT_COMMANDS), ...OWNER_COMMANDS, "attempts", "create", "list", "order"].sort());
   for (const command of OWNER_COMMANDS) assert.match(await studio(["task", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
 });
 
@@ -96,4 +106,33 @@ test("ST-401, RT04: whoever may not see a task gets one answer, whatever there i
 
   for (const projectId of [projects.a, null]) for (const name of ["readTask", "reviseTask, a preview", "releaseTask, a preview"]) assert.ok(await READERS[name]({ ...at(mine, 1), projectId }), name);
   assert.equal((await READERS.reviseTask({ ...at(mine, 1), projectId: projects.a })).isWritten, true);
+});
+
+test("ST-402, RT04: whoever may not see an attempt gets one answer, and a fence alone opens nothing", async (t) => {
+  const { studioRoot, store, projects, ready, claim, attempts, sql } = await attemptSetting(t, ["a", "other", "granted"]);
+  const { attempt: { attemptId: mine, fence } } = await claim(await ready());
+  await grantRead({ studioRoot, readerId: projects.granted, ownerId: projects.a });
+  const unknown = createId("attempt");
+  const answers = new Set();
+  for (const [projectId, ids] of [[projects.other, [mine, unknown]], [projects.granted, [mine, unknown]], [createId("project"), [mine, unknown]], [projects.a, [unknown]], [null, [unknown, "x", createId("task")]]]) {
+    for (const attemptId of ids) {
+      for (const [name, ask] of Object.entries(ATTEMPT_READERS)) {
+        const error = await ask({ studioRoot, store, projectId, attemptId, by: "human", apply: true }).then(() => assert.fail(name), (reason) => reason);
+        assert.ok(error instanceof StudioError, `${name}: ${error.stack}`);
+        answers.add(JSON.stringify(error));
+      }
+      if (!attemptId.startsWith("attempt_")) continue;
+      for (const [name, args] of Object.entries(ATTEMPT_COMMANDS)) answers.add(JSON.stringify((await studio(["task", name, ...args(attemptId), ...(projectId ? ["--project", projectId] : []), "--studio", studioRoot, "--json"], 3)).error));
+    }
+  }
+  assert.deepEqual([...answers], [JSON.stringify({ code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed.", details: {} })]);
+  assert.deepEqual([(await attempts(projects.other)).length, (await attempts(projects.granted)).length, (await attempts(projects.a)).length], [0, 0, 1]);
+  await assert.rejects(attempts(createId("project")), { code: "NOT_FOUND_OR_DENIED" });
+  for (const projectId of [undefined, "", 0]) for (const ask of [...Object.values(ATTEMPT_READERS), execution.listAttempts]) await assert.rejects(ask({ studioRoot, store, projectId, attemptId: mine, by: "human", apply: true }), { code: "INVALID_SCHEMA" });
+  for (const by of [undefined, "agent"]) for (const ask of [execution.giveUpAttempt, execution.removeAttemptTree]) await assert.rejects(ask({ studioRoot, store, projectId: null, attemptId: mine, by, apply: true }), { code: "PERMISSION_DENIED" });
+  // Whoever has a right number but not the attempt, or the attempt but not its number.
+  for (const report of [{ attemptId: unknown, fence }, { attemptId: mine, fence: fence + 1 }]) {
+    assert.deepEqual([(await execution.startAttempt({ studioRoot, ...report })).heard, await execution.renewLease({ studioRoot, ...report }), await execution.endAttempt({ studioRoot, ...report, outcome: "failed", used: { minutes: 1, tokens: 1 } })], ["late", "late", "late"]);
+  }
+  assert.deepEqual(sql("SELECT status FROM attempts"), [{ status: "claimed" }]);
 });

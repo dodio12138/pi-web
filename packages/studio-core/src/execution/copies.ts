@@ -25,24 +25,30 @@ export interface TaskRestoring {
   missing: StudioId<"task">[] | null;
   /** Changed since the backup, so they are again as they were then, also one that was cancelled since. Nothing else holds what they say now. */
   older: StudioId<"task">[] | null;
+  /** Attempts that the backup holds as at work. What has become of them since is for reconciling to find out. */
+  atWorkThen: StudioId<"attempt">[];
+  /** At work now, and not in the backup. Their work trees stay, and reconciling finds them. */
+  atWorkNow: StudioId<"attempt">[] | null;
   /** What `replaced` holds: a backup, the files of a damaged database as they were, or nothing, as there was none. Null in a preview. */
   replaced: "backup" | "damagedFiles" | "nothing" | null;
 }
 
 /** Each task by its ID, with what tells one state of it from another. */
-const contentOf = (handle: ReadHandle) => new Map(handle.all<{ task_id: StudioId<"task">; version: string }>(`
+const tasksIn = (handle: ReadHandle) => new Map(handle.all<{ task_id: StudioId<"task">; version: string }>(`
   SELECT task_id, state || ' ' || state_version || ' ' || (SELECT group_concat(revision || ' ' || recorded_at) FROM task_revisions WHERE task_revisions.task_id = tasks.task_id) AS version
   FROM tasks ORDER BY created_at, task_id`).map((row) => [row.task_id, row.version]));
+const contentOf = (handle: ReadHandle) => ({ tasks: tasksIn(handle), atWork: handle.all<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM leases ORDER BY attempt_id").map(({ attempt_id: id }) => id) });
 
 /** Puts a backup in the place of the execution database, without the tasks that were deleted since. */
 export async function restoreTasks({ studioRoot, ...options }: RestoreKeptOptions): Promise<TaskRestoring> {
   const { studioId } = await readStudio(studioRoot);
   const { early, content, now: found, log, isWritten, replaced } = await restoreKept({ ...options, kept: keptExecution, studioRoot, studioId, early: deletedTasks, contentOf });
-  const now = found === null ? null : found === "none" ? [] : [...found].filter(([id]) => !log.has(id));
+  const now = found === null ? null : found === "none" ? [] : [...found.tasks].filter(([id]) => !log.has(id));
   return {
-    isWritten, tasks: content.size, deleted: early as StudioId<"task">[],
-    missing: now && now.filter(([id]) => !content.has(id)).map(([id]) => id),
-    older: now && now.filter(([id, version]) => content.has(id) && content.get(id) !== version).map(([id]) => id),
+    isWritten, tasks: content.tasks.size, deleted: early as StudioId<"task">[],
+    missing: now && now.filter(([id]) => !content.tasks.has(id)).map(([id]) => id),
+    older: now && now.filter(([id, version]) => content.tasks.has(id) && content.tasks.get(id) !== version).map(([id]) => id),
+    atWorkThen: content.atWork, atWorkNow: found === null ? null : found === "none" ? [] : found.atWork.filter((id) => !content.atWork.includes(id)),
     replaced,
   };
 }

@@ -203,7 +203,7 @@ test("ST-401: the command line shows a task whole before it is written, and says
   writeFileSync(file, `title: ${MARK}\n`);
   assert.equal(await run(1, "create", "--from", file, "--project", projects.a), "INVALID_SCHEMA: The data does not match the Studio protocol.\n  /schemaVersion version.invalid\n");
   assert.match(await run(3, "create", "--from", join(place, "none"), "--project", projects.a), /^NOT_FOUND_OR_DENIED: There is no readable file/);
-  for (const args of [["create", "--from", file], ["revise", two, "--from", file], ["ready", two], ["ready", two, "--revision", "0"], ["ready", "x", "--revision", "1"], ["cancel", two, "--revision", "1x"], ["show"], ["order"], ["run", two], ["accept", two], ["claim", two]]) assert.match(await run(2, ...args), /^Usage:/, args.join(" "));
+  for (const args of [["create", "--from", file], ["revise", two, "--from", file], ["ready", two], ["ready", two, "--revision", "0"], ["ready", "x", "--revision", "1"], ["cancel", two, "--revision", "1x"], ["show"], ["order"], ["run", two], ["accept", two], ["claim", two], ["claim"]]) assert.match(await run(2, ...args), /^Usage:/, args.join(" "));
   assert.deepEqual(readdirSync(join(studioRoot, ".studio/db")), ["execution.sqlite"]);
   await assertCodeAsync(readTask({ studioRoot, projectId: null, taskId: "x" }), "NOT_FOUND_OR_DENIED");
 });

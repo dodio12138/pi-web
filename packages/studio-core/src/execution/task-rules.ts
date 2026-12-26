@@ -5,26 +5,35 @@ import { compareCodeUnits } from "#protocol/canonical.ts";
 import { StudioError } from "#protocol/errors.ts";
 import type { StudioId } from "#protocol/ids.ts";
 import { TASK_PRIORITIES, type TaskDependency } from "#protocol/task.ts";
+import { type Amounts, roomOf, shareOf } from "#execution/attempt-rules.ts";
 import { type TaskContent, isSameContract } from "#execution/task-content.ts";
 
 /**
- * What the database keeps. `ready`: a person has released the task.
- * Nothing leads to `active`, `review`, `accepted` and `failed` yet: that takes
- * the claims, runs and acceptance of ST-402 to ST-405.
+ * What the database keeps. `ready`: a person has released the task. `active`:
+ * one attempt has it. Nothing leads to `review` and `accepted` yet: that takes
+ * the runs and acceptance of ST-403 to ST-405.
  */
 export type StoredState = "draft" | "ready" | "active" | "review" | "accepted" | "failed" | "cancelled";
 /** `blocked`: released, but it waits for something. */
 export type TaskState = StoredState | "blocked";
 
-/** Which step leads from where to where. There is no other way to a state. What a running task needs first is up to ST-402 and ST-403, so nothing is done to an active one. */
+/** Which step leads from where to where. There is no other way to a state. An active task changes only by way of its attempt, so a person first gives that up. */
 const STEPS = {
-  /** By a person, who agrees to what the task will do. */
-  release: { from: ["draft"], to: "ready" },
+  /** By a person, who agrees to what the task will do, or to more attempts after the last one. */
+  release: { from: ["draft", "failed"], to: "ready" },
   /** With another contract. Any other new revision needs the same states, and changes none. */
   revise: { from: ["draft", "ready", "review", "accepted", "failed"], to: "draft" },
   cancel: { from: ["draft", "ready", "review", "failed"], to: "cancelled" },
   /** Leaves nothing. */
   delete: { from: ["draft", "ready", "review", "accepted", "failed", "cancelled"], to: null },
+  /** By whoever claims it, in the transaction that makes the attempt. The next three end that attempt. */
+  claim: { from: ["ready"], to: "active" },
+  /** By a person, who gives the attempt up, or because it could not begin. */
+  giveBack: { from: ["active"], to: "ready" },
+  /** By the attempt itself, which says that it failed, or by reconciling, when it is known to be over. */
+  interrupt: { from: ["active"], to: "ready" },
+  /** Instead of the two before, when the limits leave no room for another attempt. */
+  exhaust: { from: ["active"], to: "failed" },
 } as const satisfies Record<string, { from: readonly StoredState[]; to: StoredState | null }>;
 export type TaskStep = keyof typeof STEPS;
 
@@ -37,11 +46,15 @@ export function stepFrom<S extends TaskStep>(state: StoredState, step: S): (type
 
 /** What a task lacks before it can be released, besides what it waits for. */
 export const LACKS = ["scope", "criterion", "limits"] as const;
-export type Lack = (typeof LACKS)[number];
+/** `room`: its attempts have used up its limits. */
+export type Lack = (typeof LACKS)[number] | "room";
 export function lacksOf({ allowedChanges, criteria, limits }: TaskContent): Lack[] {
-  const has: Record<Lack, boolean> = { scope: allowedChanges.length > 0, criterion: criteria.length > 0, limits: limits !== null };
+  const has = { scope: allowedChanges.length > 0, criterion: criteria.length > 0, limits: limits !== null };
   return LACKS.filter((name) => !has[name]);
 }
+/** The same for a task that was attempted already, perhaps. */
+export const lacksNow = ({ content, spent }: Pick<CurrentTask, "content" | "spent">): Lack[] =>
+  [...lacksOf(content), ...(content.limits && shareOf(roomOf(content.limits, spent)) === null ? ["room" as const] : [])];
 
 /** The state after a new revision. What was agreed to and proved belongs to the contract. */
 export function stateAfterRevision(state: StoredState, before: TaskContent, after: TaskContent): StoredState {
@@ -59,6 +72,8 @@ export interface CurrentTask {
   stateVersion: number;
   revision: number;
   content: TaskContent;
+  /** What counts against its limits so far, of all its attempts. */
+  spent: Amounts;
 }
 /** The tasks of a project by their ID. */
 export type Tasks = ReadonlyMap<string, CurrentTask>;

@@ -14,10 +14,14 @@ const mapOf = (...tasks) => new Map(tasks.map((one) => [one.taskId, one]));
 
 test("ST-401: every step from every state goes where the table says, or nowhere", () => {
   const allowed = {
-    release: { draft: "ready" },
+    release: { draft: "ready", failed: "ready" },
     revise: { draft: "draft", ready: "draft", review: "draft", accepted: "draft", failed: "draft" },
     cancel: { draft: "cancelled", ready: "cancelled", review: "cancelled", failed: "cancelled" },
     delete: { draft: null, ready: null, review: null, accepted: null, failed: null, cancelled: null },
+    claim: { ready: "active" },
+    giveBack: { active: "ready" },
+    interrupt: { active: "ready" },
+    exhaust: { active: "failed" },
   };
   const reached = new Set();
   for (const [step, table] of Object.entries(allowed)) {
@@ -29,7 +33,7 @@ test("ST-401: every step from every state goes where the table says, or nowhere"
     }
   }
   // Only later versions get to the others.
-  assert.deepEqual([...reached].filter(Boolean).sort(), ["cancelled", "draft", "ready"]);
+  assert.deepEqual([...reached].filter(Boolean).sort(), ["active", "cancelled", "draft", "failed", "ready"]);
 });
 
 test("ST-401: another objective, input, scope, criterion or dependency is another contract; a title, priority or limits are not", () => {

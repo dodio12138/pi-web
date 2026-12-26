@@ -1,6 +1,6 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio，用户归入项目的会话和它们的事件，以及项目的任务。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio，用户归入项目的会话和它们的事件，以及项目的任务和对它们的尝试。不认识任何宿主，不访问网络。
 
 M2 已完成。Pi Web 通过 `app/api/studio/` 使用它，默认关闭，还没有界面，见 [ADR-0035](../../docs/architecture/ui/adr/0035-studio-in-pi-web.md)。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/`、`m2/adr/`、`m3/adr/` 和 `m4/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
@@ -300,7 +300,7 @@ await upgradeContext({ studioRoot, to, apply: true });            // 旧版本�
 
 ## 任务（`src/execution/`）
 
-单独的入口。人写下的任务：做什么、可以改哪里、怎样算做完、依赖什么。存在 `.studio/db/execution.sqlite`，不能重建，要备份。**现在只记录，什么都不运行**，任务里写的命令也不运行。
+单独的入口。人写下的任务：做什么、可以改哪里、怎样算做完、依赖什么。存在 `.studio/db/execution.sqlite`，不能重建，要备份。放行的任务可以认领，得到自己的 Git 工作树。**现在不运行 Agent**，任务里写的命令也不运行。
 
 ```ts
 import {
@@ -355,12 +355,44 @@ limits: { attempts: 3, minutes: 60, tokens: 500000 } # 全部尝试合计
 
 - `projectId` 必须写明，`null` 是 Studio 的主人。别的项目的任务和不存在的返回同一个错误。
 - `by` 是声明，不是证明。
-- `blocked` 不存，由依赖现算。`active`、`review`、`accepted`、`failed` 现在没有办法到达（[ADR-0048](../../docs/architecture/m4/adr/0048-states-and-dependencies.md)）。
+- `blocked` 不存，由依赖现算。`review`、`accepted` 现在没有办法到达（[ADR-0048](../../docs/architecture/m4/adr/0048-states-and-dependencies.md)）。
 - 目标、输入、范围、验收条件或依赖变了，任务回到 `draft`，要重新放行。
 - 删除另外记在 `.studio/local/tasks/`，每次读写之前先与它对齐。它不见时，任务全部报错；确实找不回来，用 `beginNewTaskLog`。
 
+### 尝试
+
+```ts
+import { claimTask, endAttempt, giveUpAttempt, listAttempts, readAttempt, reconcileAttempts, removeAttemptTree, renewLease, startAttempt } from "studio-core/execution";
+
+const at = { studioRoot, store, projectId, by: "human", apply: true };       // store：用来应用项目的资源
+const { status, why, basis, attempt } = await claimTask({ ...at, taskId, revision: 2 }); // 不写 taskId 就取下一件；basis 列出没有带过去的文件
+await readAttempt({ studioRoot, projectId, attemptId });                     // 现在怎样，和开始时的快照
+await giveUpAttempt({ ...at, attemptId, processesGone: true });              // processesGone：人担保没有进程还在写
+await reconcileAttempts({ studioRoot, store, apply: true });                 // 崩溃、重启或恢复旧备份之后
+await removeAttemptTree({ ...at, attemptId });                               // 里面有别处没有的东西就拒绝，除非 discard
+
+// 给运行者用。现在还没有命令调用它们。返回 "late" 时尝试已经不归它，要马上停下
+const run = await startAttempt({ studioRoot, attemptId, fence });            // 做任何事之前；run.env 要传给它启动的每个进程
+await renewLease({ studioRoot, attemptId, fence });                          // LEASE_SECONDS 之内
+await endAttempt({ studioRoot, attemptId, fence, outcome: "failed", used: { minutes: 12, tokens: null } }); // null：不知道
+```
+
+- 一个项目同时只有一次会写的尝试（`WRITERS_PER_PROJECT`）。
+- 租约过期不证明进程已经结束。不能证明时是 `quarantined`，要人决定（[ADR-0051](../../docs/architecture/m4/adr/0051-leases-and-reconciling.md)）。
+- 工作树不是沙箱。它在 `<仓库>-worktrees/` 里，与人的仓库共用对象和分支。
+- 需要 Git 2.40 或更高。不运行仓库的 hook、文件监视程序和 filter；LFS 的文件只有指针。
+
 | 文件 | 内容 |
 |---|---|
+| `attempts.ts` | 认领、列出、放弃、删除工作树，运行者的三种报告 |
+| `attempt-records.ts` | 尝试在数据库里的每一步；`attemptFor` 决定谁能看 |
+| `attempt-rules.ts` | 限额怎样分，凭什么说进程已经结束；纯函数 |
+| `steps.ts` | outbox 里要在数据库以外做的事，快照 |
+| `git.ts` | 怎样运行 Git，一个仓库能不能有工作树 |
+| `work-tree.ts` | 工作树的建立、检查和删除，里面有什么是别处没有的 |
+| `processes.ts` | 这台机器上有哪些进程，哪些与一次尝试有关 |
+| `programs.ts` | 唯一启动程序的文件 |
+| `reconcile.ts` | 中断之后的核对 |
 | `database.ts` | 数据库的定义，怎样与 `deletions.ts` 的日志对齐 |
 | `deletions.ts` | `.studio/local/tasks/`：哪些任务被删除 |
 | `task-content.ts` | 读写任务的文件，统一的写法，哪些字段是约定 |
@@ -467,7 +499,7 @@ npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [-
 npm run --silent studio -- session new-log --studio <根目录> [--apply]                             # 只在 .studio/local/sessions 丢失时用
 ```
 
-任务。命令里写的都只是记录，现在不运行（[ADR-0047](../../docs/architecture/m4/adr/0047-tasks.md)）：
+任务和尝试。命令里写的都只是记录，现在不运行，认领以后也没有 Agent（[ADR-0047](../../docs/architecture/m4/adr/0047-tasks.md)、[ADR-0049](../../docs/architecture/m4/adr/0049-claims-and-limits.md)）：
 
 ```bash
 npm run --silent studio -- task create --from <文件> --project <项目 ID> --studio <根目录> [--apply]   # 列出全部内容，包括每个命令；打印任务的 ID
@@ -478,6 +510,13 @@ npm run --silent studio -- task cancel <任务 ID> --revision <看到的版本> 
 npm run --silent studio -- task delete <任务 ID> --revision <看到的版本> --studio <根目录> [--apply]   # 永久删除
 npm run --silent studio -- task list --studio <根目录> [--project <项目 ID>]
 npm run --silent studio -- task order --project <项目 ID> --studio <根目录>                          # 现在能开始的，和各自在等什么
+npm run --silent studio -- task claim --project <项目 ID> --studio <根目录> [--commit <提交>] [--apply]   # 下一件；先列出没有带过去的文件
+npm run --silent studio -- task claim <任务 ID> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--commit <提交>] [--apply]
+npm run --silent studio -- task attempts --studio <根目录> [--project <项目 ID>]                       # 正在进行的和以前的，工作树在哪里
+npm run --silent studio -- task attempt <尝试 ID> --studio <根目录> [--project <项目 ID>]              # 从什么开始，什么没有记录
+npm run --silent studio -- task give-up <尝试 ID> --studio <根目录> [--project <项目 ID>] [--processes-gone] [--apply]
+npm run --silent studio -- task reconcile --studio <根目录> [--apply]                                  # 崩溃、重启或恢复旧备份之后
+npm run --silent studio -- task remove-tree <尝试 ID> --studio <根目录> [--discard] [--apply]
 npm run --silent studio -- task backup --to <新文件> --studio <根目录>
 npm run --silent studio -- task restore <备份> --replaced <新文件> --studio <根目录> [--apply]
 npm run --silent studio -- task upgrade --to <目录> --studio <根目录> [--apply]
@@ -493,9 +532,9 @@ npm run --silent studio -- task new-log --studio <根目录> [--apply]          
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功，而且可以应用 |
-| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适；会话文件接不上已经记录的内容；任务的文件无效，还不能放行，依赖成环，这一步不允许，或已经有了新的一版 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适；会话文件接不上已经记录的内容；任务的文件无效，还不能放行，依赖成环，这一步不允许，或已经有了新的一版；现在不能认领，仓库不能有工作树，尝试不能放弃，或工作树里还有别处没有的东西 |
 | 2 | 命令写错 |
-| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3。导出的目录损坏或不合规则也是 3；不完整的导出是 0 |
+| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3。导出的目录损坏或不合规则也是 3；不完整的导出是 0。`task reconcile` 还有要人决定、没做完或看不了的，也是 3 |
 
 ## 开发
 
@@ -510,7 +549,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts`、`#context/<文件>.ts` 或 `#execution/<文件>.ts`，后六种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#storage/search-text.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`；execution 可以用同样三个 registry 文件，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts`、`#context/<文件>.ts` 或 `#execution/<文件>.ts`，后六种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#storage/search-text.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`；execution 可以用 `#storage/files.ts` 和同样三个 registry 文件，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`，`git.ts`、`work-tree.ts` 和 `steps.ts` 可以用 project 的 `apply.ts`、`files.ts` 和 `records.ts`，`attempts.ts` 和 `reconcile.ts` 可以用它的 `write-lock.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

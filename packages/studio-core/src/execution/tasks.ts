@@ -1,14 +1,16 @@
 // The tasks of the projects (M4-ADR-0047, 0048): writing one down, changing it,
 // releasing, cancelling and deleting it, and what can be started now. Nothing
-// runs here, also not the commands that a task names.
+// runs here, also not the commands that a task names. Claiming one is in
+// attempts.ts.
 //
 // A task's text is the person's own and may hold anything, so no error repeats it.
 
 import { type ReadHandle, type WriteHandle, keptExecution } from "#execution/database.ts";
 import { noteDeletion } from "#execution/deletions.ts";
+import { type Amounts, NOTHING } from "#execution/attempt-rules.ts";
 import { type TaskContent, isSame, isSameContract, taskContent } from "#execution/task-content.ts";
 import {
-  type CurrentTask, type Lack, type StoredState, type TaskState, type Tasks, type Wait, cycleOf, dependentsOf, inOrder, lacksOf, stateAfterRevision, stateOf, stepFrom, waitsOf,
+  type CurrentTask, type Lack, type StoredState, type TaskState, type Tasks, type Wait, cycleOf, dependentsOf, inOrder, lacksNow, stateAfterRevision, stateOf, stepFrom, waitsOf,
 } from "#execution/task-rules.ts";
 import { MAX_ISSUES, StudioError, invalid } from "#protocol/errors.ts";
 import { createId, isId, type StudioId } from "#protocol/ids.ts";
@@ -16,11 +18,11 @@ import type { TaskDependency } from "#protocol/task.ts";
 import { assertReader, hidden } from "#registry/projects.ts";
 
 /** Only a person writes tasks in this version. Whoever calls has to say that it is one: a claim, and no proof (UI-ADR-0045). */
-function assertPerson(by: "human"): void {
-  if (by !== "human") throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "Only a person writes, releases, cancels or deletes tasks." });
+export function assertPerson(by: "human"): void {
+  if (by !== "human") throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "Only a person writes, releases, claims, cancels or deletes tasks." });
 }
 
-const damaged = (cause?: unknown) => new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: "A task is damaged.", cause });
+export const damaged = (cause?: unknown) => new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: "A task is damaged.", cause });
 
 interface RevisionRow { task_id: StudioId<"task">; revision: number; recorded_at: string; content: string }
 interface EdgeRow { task_id: string; revision: number; type: TaskDependency["type"]; target_id: StudioId<"task">; artifact_kind: TaskDependency["artifactKind"] | null }
@@ -46,15 +48,21 @@ type TaskRow = { task_id: StudioId<"task">; project_id: StudioId<"project">; cre
 const NEWEST = "revision = (SELECT max(revision) FROM task_revisions AS newest WHERE newest.task_id = tasks.task_id)";
 
 /** All tasks of a project as they are now; with `null` those of every project. */
-function currentTasks(handle: ReadHandle, projectId: StudioId<"project"> | null): Tasks {
+export function currentTasks(handle: ReadHandle, projectId: StudioId<"project"> | null): Tasks {
   const [where, params] = projectId === null ? ["", []] : [" WHERE project_id = ?", [projectId]];
   const contentOf = contentReader(handle.all<EdgeRow>(`SELECT task_edges.* FROM tasks JOIN task_edges ON task_edges.task_id = tasks.task_id AND ${NEWEST}${where} ORDER BY task_edges.task_id, ord`, ...params));
   const rows = handle.all<TaskRow & Omit<RevisionRow, "revision"> & { revision: number | null }>(
     `SELECT tasks.*, revision, content FROM tasks LEFT JOIN task_revisions ON task_revisions.task_id = tasks.task_id AND ${NEWEST}${where}`, ...params);
+  const spent = new Map<string, Amounts>();
+  // What nobody knows counts as all that was set aside for it.
+  for (const { task_id: id, dimension, counted } of handle.all<{ task_id: string; dimension: keyof Amounts; counted: number }>(`
+    SELECT task_id, dimension, sum(coalesce(used, reserved)) AS counted FROM reservations JOIN attempts USING (attempt_id)${where} GROUP BY task_id, dimension`, ...params)) {
+    spent.set(id, { ...spent.get(id) ?? NOTHING, [dimension]: counted });
+  }
   return new Map(rows.map((row) => {
     if (row.revision === null) throw damaged();
     const { revision } = row;
-    return [row.task_id, { taskId: row.task_id, projectId: row.project_id, createdAt: row.created_at, state: row.state, stateVersion: row.state_version, revision, content: contentOf({ ...row, revision }) }];
+    return [row.task_id, { taskId: row.task_id, projectId: row.project_id, createdAt: row.created_at, state: row.state, stateVersion: row.state_version, revision, content: contentOf({ ...row, revision }), spent: spent.get(row.task_id) ?? NOTHING }];
   }));
 }
 
@@ -70,7 +78,7 @@ export interface TaskRequest {
  * `null`, the Studio's owner. A grant between projects opens libraries and no
  * task (M1-ADR-0027). It comes with the other tasks of its project.
  */
-function taskFor(handle: ReadHandle, taskId: string, projectId: StudioId<"project"> | null): { task: CurrentTask; tasks: Tasks } {
+export function taskFor(handle: ReadHandle, taskId: string, projectId: StudioId<"project"> | null): { task: CurrentTask; tasks: Tasks } {
   const row = isId("task", taskId) ? handle.get<Pick<TaskRow, "project_id">>("SELECT project_id FROM tasks WHERE task_id = ?", taskId) : undefined;
   if (!row || (projectId !== null && row.project_id !== projectId)) throw hidden();
   const tasks = currentTasks(handle, row.project_id);
@@ -121,7 +129,7 @@ export interface TaskChange {
 function answer(status: TaskChange["status"], tasks: Tasks, before: CurrentTask | null, next: CurrentTask, more: Partial<TaskChange> = {}): TaskChange {
   const { taskId, projectId, revision, stateVersion, content } = next;
   return {
-    status, isWritten: false, taskId: before && taskId, projectId, revision, stateVersion, state: stateOf(next, tasks), content, lacks: lacksOf(content), waitsFor: waitsOf(next, tasks),
+    status, isWritten: false, taskId: before && taskId, projectId, revision, stateVersion, state: stateOf(next, tasks), content, lacks: lacksNow(next), waitsFor: waitsOf(next, tasks),
     previous: before && stateOf(before, tasks), isNewContract: false, dependents: before ? dependentsAfter(tasks, taskId, next) : [], cycle: null, ...more,
   };
 }
@@ -133,7 +141,7 @@ function assertDependencies(tasks: Tasks, { dependencies }: TaskContent, before?
   if (issues.length > 0) throw invalid(issues.slice(0, MAX_ISSUES), "Task");
 }
 
-const changedMeanwhile = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "task.changed" }] }, { message: "This task has another revision by now. Look at it again." });
+export const changedMeanwhile = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "task.changed" }] }, { message: "This task has another revision by now. Look at it again." });
 
 function writeRevision(handle: WriteHandle, { taskId, revision, content: { dependencies, ...content } }: CurrentTask): void {
   handle.run("INSERT INTO task_revisions (task_id, revision, author, recorded_at, content) VALUES (?, ?, 'human', ?, ?)", taskId, revision, new Date().toISOString(), JSON.stringify(content));
@@ -143,7 +151,7 @@ function writeRevision(handle: WriteHandle, { taskId, revision, content: { depen
 }
 
 /** Moves a task from the version that was decided on, and from no other. */
-function writeState(handle: WriteHandle, before: CurrentTask, { state, stateVersion }: CurrentTask): void {
+export function writeState(handle: WriteHandle, before: CurrentTask, { state, stateVersion }: CurrentTask): void {
   const moved = handle.run("UPDATE tasks SET state = ?, state_version = ? WHERE task_id = ? AND state = ? AND state_version = ?", state, stateVersion, before.taskId, before.state, before.stateVersion);
   if (moved !== 1) throw changedMeanwhile();
 }
@@ -166,7 +174,7 @@ export async function createTask({ studioRoot, projectId, by, task, apply = fals
   if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");
   const content = taskContent(task);
   await assertReader(studioRoot, projectId);
-  const next: CurrentTask = { taskId: createId("task"), projectId, createdAt: new Date().toISOString(), state: "draft", stateVersion: 1, revision: 1, content };
+  const next: CurrentTask = { taskId: createId("task"), projectId, createdAt: new Date().toISOString(), state: "draft", stateVersion: 1, revision: 1, content, spent: NOTHING };
   const decide = (tasks: Tasks): TaskChange => {
     assertDependencies(tasks, content);
     return answer("changed", tasks, null, next);
@@ -233,12 +241,12 @@ const moveTask = (options: ChangeTaskOptions, step: "release" | "cancel", target
   if (task.revision !== options.revision) throw changedMeanwhile();
   if (task.state === target) return { change: answer("unchanged", tasks, task, task) };
   const next = { ...task, state: stepFrom(task.state, step), stateVersion: task.stateVersion + 1 };
-  if (step === "release" && lacksOf(task.content).length > 0) return { change: answer("refused", tasks, task, task) };
+  if (step === "release" && lacksNow(task).length > 0) return { change: answer("refused", tasks, task, task) };
   return { change: answer("changed", tasks, task, next), next };
 });
 
 /**
- * Releases a draft: the person agrees that it is done as it stands, and that
+ * Releases a draft, or a task whose last attempt failed and that may take more now: the person agrees that it is done as it stands, and that
  * the commands of its criteria run later without another question. If it still
  * waits for other tasks it is blocked, and ready as soon as those are accepted.
  */
@@ -252,7 +260,7 @@ export interface TaskDeletion {
   status: "changed" | "unchanged";
   isWritten: boolean;
   /** What goes, or null when it is gone. */
-  task: { projectId: StudioId<"project">; title: string; revisions: number; dependents: Dependent[] } | null;
+  task: { projectId: StudioId<"project">; title: string; revisions: number; dependents: Dependent[]; /** Work trees of its attempts, which stay until they are removed. */ trees: number } | null;
 }
 
 /**
@@ -268,7 +276,7 @@ export async function deleteTask({ studioRoot, taskId, by, revision, apply = fal
     // Counts up, and none goes by itself. The log has a lock of its own, so a revision of this very moment goes, too.
     if (task.revision !== revision) throw changedMeanwhile();
     stepFrom(task.state, "delete");
-    return { task: { projectId: task.projectId, title: task.content.title, revisions: task.revision, dependents: dependentsAfter(tasks, taskId, null) } };
+    return { task: { projectId: task.projectId, title: task.content.title, revisions: task.revision, dependents: dependentsAfter(tasks, taskId, null), trees: handle.get<{ count: number }>("SELECT count(*) AS count FROM attempts JOIN workspaces USING (attempt_id) WHERE task_id = ? AND workspaces.state <> 'removed'", taskId)!.count } };
   });
   if (!found) throw hidden();
   // The log comes first. From then on every other command does the rest, too, if this one is stopped.
@@ -288,9 +296,9 @@ export interface ListedTask {
   lacks: Lack[];
   waitsFor: Wait[];
 }
-const listed = (task: CurrentTask, tasks: Tasks): ListedTask => {
+export const listed = (task: CurrentTask, tasks: Tasks): ListedTask => {
   const { taskId, projectId, content, stateVersion, revision, createdAt } = task;
-  return { taskId, projectId, title: content.title, state: stateOf(task, tasks), stateVersion, revision, createdAt, lacks: lacksOf(content), waitsFor: waitsOf(task, tasks) };
+  return { taskId, projectId, title: content.title, state: stateOf(task, tasks), stateVersion, revision, createdAt, lacks: lacksNow(task), waitsFor: waitsOf(task, tasks) };
 };
 
 /** The tasks of a project; with `null` those of all, each after what it depends on. */

@@ -9,7 +9,9 @@
 // storage with its database and the rules of searching (M3-ADR-0041), and of the registry only the projects, the Studio's
 // manifest and the numbered log (M3-ADR-0039); it is
 // handed its host (M3-ADR-0038). The execution area may use the same of the
-// registry, and storage's database (M4-ADR-0047).
+// registry, and storage's database (M4-ADR-0047); for the work trees of the
+// attempts also how a project is applied and locked, and one file of it starts
+// Git (M4-ADR-0049).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -26,8 +28,8 @@ const APPROVED_PACKAGES = ["typebox", "semver", "js-yaml"];
 function isAllowed(specifier, from) {
   if (specifier === null) return false;
   if (specifier === "node:sqlite") return from === "storage/driver.ts";
-  // One file starts the solver; everything else in the package stays free of processes.
-  if (/^(node:)?child_process$/.test(specifier)) return from === "resolver/process.ts" && specifier.startsWith("node:");
+  // One file starts the solver, and one Git; everything else in the package stays free of processes.
+  if (/^(node:)?child_process$/.test(specifier)) return ["resolver/process.ts", "execution/programs.ts"].includes(from) && specifier.startsWith("node:");
   // The verifier must not share the code it checks.
   if (from === "resolver/verify.ts" && specifier.startsWith("#resolver/") && !["#resolver/input.ts", "#resolver/types.ts"].includes(specifier)) return false;
   // The proof schemas are for tests; nothing may come to depend on them.
@@ -36,7 +38,9 @@ function isAllowed(specifier, from) {
     || (["#storage/files.ts", "#resolver/types.ts"].includes(specifier) && from.startsWith("registry/"))
     || (specifier === "#storage/index.ts" && ["registry/registry-index.ts", "project/write-lock.ts", "context/database.ts", "context/copies.ts", "execution/database.ts", "execution/copies.ts"].includes(from))
     || (from.startsWith("context/") && ["#storage/files.ts", "#storage/search-text.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
-    || (from.startsWith("execution/") && ["#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
+    || (from.startsWith("execution/") && ["#storage/files.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
+    || (["execution/git.ts", "execution/work-tree.ts", "execution/steps.ts"].includes(from) && ["#project/apply.ts", "#project/files.ts", "#project/records.ts"].includes(specifier))
+    || (["execution/attempts.ts", "execution/reconcile.ts"].includes(from) && specifier === "#project/write-lock.ts")
     || (from.startsWith("project/") && (specifier.startsWith("#registry/") || specifier === "#storage/files.ts" || (specifier.startsWith("#resolver/") && !["#resolver/process.ts", "#resolver/index.ts"].includes(specifier))));
   if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.
@@ -115,11 +119,13 @@ test("the context area knows projects and the database, but no library, resolver
   for (const refused of ["#registry/grants.ts", "#registry/index.ts", "#project/files.ts", "#resolver/types.ts", "#storage/connection.ts", "node:sqlite", "../../studio-adapter-pi/src/index.ts", "@earendil-works/pi-coding-agent"]) assert.ok(!allowed(refused).includes("context/a.ts"), refused);
 });
 
-test("the execution area knows projects and the database, but no session, library, resolver or host, starts nothing, and nothing depends on it", () => {
-  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts", "project/a.ts", "context/a.ts", "execution/a.ts", "execution/database.ts", "execution/copies.ts"].filter((from) => isAllowed(specifier, from));
-  assert.deepEqual(allowed("#execution/tasks.ts"), ["execution/a.ts", "execution/database.ts", "execution/copies.ts"]);
+test("the execution area knows projects and the database, but no session, library, resolver or host, one file of it starts programs, three know how a project is applied, and nothing depends on it", () => {
+  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts", "project/a.ts", "context/a.ts", "execution/a.ts", "execution/database.ts", "execution/copies.ts", "execution/programs.ts", "execution/work-tree.ts"].filter((from) => isAllowed(specifier, from));
+  assert.deepEqual(allowed("#execution/tasks.ts"), ["execution/a.ts", "execution/database.ts", "execution/copies.ts", "execution/programs.ts", "execution/work-tree.ts"]);
+  assert.deepEqual(allowed("node:child_process"), ["execution/programs.ts"]);
+  assert.deepEqual(allowed("#project/apply.ts"), ["project/a.ts", "execution/work-tree.ts"]);
   assert.deepEqual(allowed("#storage/index.ts"), ["storage/a.ts", "execution/database.ts", "execution/copies.ts"]);
-  for (const known of ["#protocol/task.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"]) assert.ok(allowed(known).includes("execution/a.ts"), known);
+  for (const known of ["#protocol/task.ts", "#storage/files.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"]) assert.ok(allowed(known).includes("execution/a.ts"), known);
   for (const refused of ["#context/sessions.ts", "#registry/grants.ts", "#registry/index.ts", "#project/files.ts", "#resolver/types.ts", "#storage/connection.ts", "node:sqlite", "node:child_process"]) assert.ok(!allowed(refused).includes("execution/a.ts"), refused);
 });
 

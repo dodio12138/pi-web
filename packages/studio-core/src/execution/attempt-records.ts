@@ -1,0 +1,158 @@
+// The attempts as the database holds them, and every step that changes one.
+// Each function here is a part of a transaction that somebody else has open.
+
+import { createId, isId, type StudioId } from "#protocol/ids.ts";
+import type { ReadHandle, WriteHandle } from "#execution/database.ts";
+import { type Amounts, NOTHING, DIMENSIONS, type Dimension, roomOf, shareOf } from "#execution/attempt-rules.ts";
+import type { Basis } from "#execution/git.ts";
+import type { ProcessIdentity } from "#execution/processes.ts";
+import { hidden } from "#registry/projects.ts";
+import { type TaskStep, stepFrom } from "#execution/task-rules.ts";
+import { damaged, taskFor, writeState } from "#execution/tasks.ts";
+import type { TreePlace } from "#execution/work-tree.ts";
+
+export type AttemptStatus = "claimed" | "running" | "failed" | "interrupted" | "cancelled";
+export type Topic = "tree.make" | "tree.remove" | "tree.discard";
+export type TreeRecord = "making" | "ready" | "removing" | "removed";
+
+export interface Reservation {
+  dimension: Dimension;
+  reserved: number;
+  /** `unknown`: nobody knows how much was used, so all of it counts. That is no number, and not 0. */
+  state: "reserved" | "settled" | "unknown";
+  used: number | null;
+}
+
+export interface Lease {
+  /** Null while nobody has begun. */
+  process: ProcessIdentity | null;
+  renewedAt: string | null;
+  expiresAt: string | null;
+}
+
+/** One work tree with its attempt. That is null when the database does not know it, because the task was deleted or the database is older. */
+export interface AttemptRecord {
+  place: TreePlace;
+  tree: TreeRecord;
+  lease: Lease | null;
+  /** What has to be done outside, but is not done yet. */
+  pending: Topic[];
+  attempt: null | {
+    taskId: StudioId<"task">;
+    revision: number;
+    number: number;
+    fence: number;
+    status: AttemptStatus;
+    claimedAt: string;
+    startedAt: string | null;
+    endedAt: string | null;
+    basis: Basis;
+    reservations: Reservation[];
+  };
+}
+
+interface Row {
+  attempt_id: StudioId<"attempt">; project_id: StudioId<"project">; repository: string; path: string; prefix: string; branch: string; tree: TreeRecord;
+  has_lease: number; process: string | null; renewed_at: string | null; expires_at: string | null; pending: string | null;
+  task_id: StudioId<"task"> | null; revision: number; number: number; fence: number; status: AttemptStatus; claimed_at: string; started_at: string | null; ended_at: string | null; basis: string;
+  reservations: string | null;
+}
+const parsed = <T>(text: string): T => {
+  try {
+    return JSON.parse(text) as T;
+  } catch (error) {
+    throw damaged(error);
+  }
+};
+
+/** The attempts of a project, or with `null` of all; `more` narrows that down. The oldest first. */
+export function attemptRecords(handle: ReadHandle, projectId: StudioId<"project"> | null, more = "", ...params: string[]): AttemptRecord[] {
+  const conditions = [...(projectId === null ? [] : ["workspaces.project_id = ?"]), ...(more ? [more] : [])];
+  return handle.all<Row>(`
+    SELECT workspaces.attempt_id, workspaces.project_id, repository, path, prefix, branch, workspaces.state AS tree, leases.attempt_id IS NOT NULL AS has_lease, process, renewed_at, expires_at,
+      (SELECT group_concat(topic, ' ') FROM outbox WHERE outbox.attempt_id = workspaces.attempt_id AND done_at IS NULL) AS pending,
+      task_id, revision, number, fence, status, claimed_at, started_at, ended_at, basis,
+      (SELECT json_group_array(json_object('dimension', dimension, 'reserved', reserved, 'state', state, 'used', used)) FROM reservations WHERE reservations.attempt_id = workspaces.attempt_id) AS reservations
+    FROM workspaces LEFT JOIN leases USING (attempt_id) LEFT JOIN attempts USING (attempt_id)
+    ${conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY claimed_at, workspaces.attempt_id`, ...(projectId === null ? [] : [projectId]), ...params).map((row) => ({
+    place: { attemptId: row.attempt_id, projectId: row.project_id, repository: row.repository, path: row.path, prefix: row.prefix, branch: row.branch },
+    tree: row.tree,
+    lease: row.has_lease ? { process: row.process === null ? null : parsed<ProcessIdentity>(row.process), renewedAt: row.renewed_at, expiresAt: row.expires_at } : null,
+    pending: (row.pending?.split(" ") ?? []) as Topic[],
+    attempt: row.task_id === null ? null : {
+      taskId: row.task_id, revision: row.revision, number: row.number, fence: row.fence, status: row.status, claimedAt: row.claimed_at, startedAt: row.started_at, endedAt: row.ended_at, basis: parsed<Basis>(row.basis),
+      reservations: parsed<Reservation[]>(row.reservations!).sort((a, b) => DIMENSIONS.indexOf(a.dimension) - DIMENSIONS.indexOf(b.dimension)),
+    },
+  }));
+}
+
+/** The one place that decides who may see an attempt: the project of its task, and `null`, the Studio's owner. */
+export function attemptFor(handle: ReadHandle, attemptId: string, projectId: StudioId<"project"> | null): AttemptRecord {
+  const [found] = isId("attempt", attemptId) ? attemptRecords(handle, projectId, "workspaces.attempt_id = ?", attemptId) : [];
+  if (!found) throw hidden();
+  return found;
+}
+
+export const isLive = ({ attempt }: AttemptRecord) => attempt !== null && ["claimed", "running"].includes(attempt.status);
+export const now = () => new Date().toISOString();
+
+export function enqueue(handle: WriteHandle, topic: Topic, attemptId: string): void {
+  handle.run("INSERT INTO outbox (event_id, topic, attempt_id, created_at) VALUES (?, ?, ?, ?)", createId("event"), topic, attemptId, now());
+}
+/** False when somebody else has finished it. */
+export const finish = (handle: WriteHandle, topic: Topic, attemptId: string) => handle.run("UPDATE outbox SET done_at = ? WHERE topic = ? AND attempt_id = ? AND done_at IS NULL", now(), topic, attemptId) > 0;
+export const setTree = (handle: WriteHandle, attemptId: string, state: TreeRecord) => handle.run("UPDATE workspaces SET state = ? WHERE attempt_id = ?", state, attemptId);
+
+/** A fence that no attempt of the project has had. `above`: one that was seen elsewhere. */
+export function raiseFence(handle: WriteHandle, projectId: string, above?: number): number {
+  return handle.get<{ last_fence: number }>(`
+    INSERT INTO fences (project_id, last_fence) VALUES (?, ?) ON CONFLICT (project_id) DO UPDATE SET last_fence = ${above === undefined ? "last_fence + 1" : "max(last_fence, excluded.last_fence)"} RETURNING last_fence`,
+  projectId, above ?? 1)!.last_fence;
+}
+
+/** Nobody writes there any more, or a person has said so. */
+export const release = (handle: WriteHandle, attemptId: string) => handle.run("DELETE FROM leases WHERE attempt_id = ?", attemptId);
+
+/** What was used, as far as anybody knows it. */
+export type Usage = Record<Exclude<Dimension, "attempts">, number | null>;
+
+export const UNKNOWN_USE: Usage = { minutes: null, tokens: null };
+
+/**
+ * Ends a live attempt: settles what was set aside for it, and gives its task
+ * back, or fails it when there is no room for another attempt. The lease stays.
+ * `used` is null when nobody ever began.
+ */
+export function endAttemptRecord(handle: WriteHandle, { place: { attemptId }, attempt }: AttemptRecord, status: Exclude<AttemptStatus, "claimed" | "running">, used: Usage | null, step: Extract<TaskStep, "giveBack" | "interrupt">): void {
+  if (handle.run("UPDATE attempts SET status = ?, ended_at = ? WHERE attempt_id = ? AND status IN ('claimed', 'running')", status, now(), attemptId) !== 1) throw damaged();
+  // One that never began has used nothing: that is known, and it does not count.
+  const settled: Record<Dimension, number | null> = used === null ? NOTHING : { attempts: 1, ...used };
+  for (const dimension of DIMENSIONS) {
+    handle.run("UPDATE reservations SET state = ?, used = ? WHERE attempt_id = ? AND dimension = ?", settled[dimension] === null ? "unknown" : "settled", settled[dimension], attemptId, dimension);
+  }
+  const { task } = taskFor(handle, attempt!.taskId, null);
+  const canGoOn = Boolean(task.content.limits) && shareOf(roomOf(task.content.limits!, task.spent)) !== null;
+  writeState(handle, task, { ...task, state: stepFrom(task.state, canGoOn ? step : "exhaust"), stateVersion: task.stateVersion + 1 });
+}
+
+/** Writes an attempt down with all that belongs to it. Its work tree is made afterwards. */
+export function writeClaim(handle: WriteHandle, { place, revision, taskId, fence, share, basis }: { place: TreePlace; taskId: StudioId<"task">; revision: number; fence: number; share: Amounts; basis: Basis }): void {
+  const { attemptId, projectId, repository, path, prefix, branch } = place;
+  handle.run(`
+    INSERT INTO attempts (attempt_id, project_id, task_id, revision, number, fence, status, claimed_at, basis)
+    VALUES (?, ?, ?, ?, (SELECT coalesce(max(number), 0) + 1 FROM attempts WHERE task_id = ?), ?, 'claimed', ?, ?)`, attemptId, projectId, taskId, revision, taskId, fence, now(), JSON.stringify(basis));
+  for (const dimension of DIMENSIONS) handle.run("INSERT INTO reservations (attempt_id, dimension, reserved, state) VALUES (?, ?, ?, 'reserved')", attemptId, dimension, share[dimension]);
+  writePlace(handle, { attemptId, projectId, repository, path, prefix, branch }, "making", null);
+  enqueue(handle, "tree.make", attemptId);
+}
+
+/** `process` undefined: with no lease, as nobody can be writing there. */
+export function writePlace(handle: WriteHandle, { attemptId, projectId, repository, path, prefix, branch }: TreePlace, state: TreeRecord, process: ProcessIdentity | null | undefined): void {
+  handle.run("INSERT INTO workspaces (attempt_id, project_id, repository, path, prefix, branch, state) VALUES (?, ?, ?, ?, ?, ?, ?)", attemptId, projectId, repository, path, prefix, branch, state);
+  if (process === undefined) return;
+  const time = process && now();
+  handle.run("INSERT INTO leases (attempt_id, project_id, process, renewed_at, expires_at) VALUES (?, ?, ?, ?, ?)", attemptId, projectId, process && JSON.stringify(process), time, time);
+}
+
+/** The attempts that keep another one of the project from being claimed. */
+export const writersOf = (handle: ReadHandle, projectId: string): StudioId<"attempt">[] => handle.all<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM leases WHERE project_id = ? ORDER BY attempt_id", projectId).map(({ attempt_id: id }) => id);

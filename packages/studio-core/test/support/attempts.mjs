@@ -1,0 +1,110 @@
+// A Studio whose project `a` is in a real Git repository, with tasks to claim.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { claimTask, endAttempt, giveUpAttempt, listAttempts, readAttempt, reconcileAttempts, removeAttemptTree, renewLease, startAttempt } from "../../src/execution/index.ts";
+import { openDiskStore } from "../../src/registry/index.ts";
+import { gitIn } from "./applied-projects.mjs";
+import { startWorker } from "./databases.mjs";
+import { taskSetting } from "./tasks.mjs";
+
+// Nothing of this machine's own settings, for the Git that Studio starts, too.
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+
+/** Writes files, by their path. */
+export function put(root, files) {
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(root, dirname(path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+}
+
+/** Everything below a folder with the digest of its bytes, but for what `isLeftOut` names. */
+export function bytesOf(root, isLeftOut = () => false) {
+  return Object.fromEntries(readdirSync(root, { recursive: true }).filter((name) => !isLeftOut(name)).sort().map((name) => {
+    const path = join(root, name);
+    const stat = lstatSync(path);
+    return [name, stat.isDirectory() ? "/" : stat.isSymbolicLink() ? `-> ${readlinkSync(path)}` : `${stat.mode.toString(8)} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`];
+  }));
+}
+/** What Git keeps about the work trees and branches of attempts. The rest of a person's repository has to stay as it is, byte for byte. */
+export const isOfAttempts = (name) => /(^|\/)\.git\/(worktrees|refs\/heads\/studio|logs\/refs\/heads\/studio)($|\/)/.test(name);
+
+/** `names`: the projects. Only the first has a repository. */
+export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": "one\n" }, isCommitted = true } = {}) {
+  const setting = await taskSetting(t, names);
+  const { studioRoot, place, projects, database } = setting;
+  const store = openDiskStore(studioRoot);
+  const root = join(place, "a");
+  mkdirSync(join(place, "home"));
+  const git = (...args) => gitIn(root, join(place, "home"))(...args);
+  put(root, files);
+  if (isCommitted) {
+    git("init", "--quiet", "--initial-branch", "main");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "synthetic");
+  }
+  const at = { studioRoot, store };
+  /** Reads or changes the database behind Studio's back. */
+  const sql = (statement, ...params) => {
+    const db = new DatabaseSync(database);
+    try {
+      return db.prepare(statement).all(...params).map((row) => ({ ...row }));
+    } finally {
+      db.close();
+    }
+  };
+  const markOf = (attemptId, top = root) => join(top, ".git/worktrees", attemptId, "studio-run.json");
+  const ofAttempt = (attemptId) => ({ ...at, projectId: null, attemptId, by: "human", apply: true });
+  return {
+    ...setting, store, root, git, trees: `${root}-worktrees`,
+    in: (directory) => gitIn(directory, join(place, "home")),
+    /** A released task. */
+    async ready(more, project = "a") {
+      const taskId = await setting.create(more, project);
+      await setting.release(taskId);
+      return taskId;
+    },
+    claim: (taskId, options) => claimTask({ ...at, projectId: projects.a, by: "human", apply: true, ...(taskId ? { taskId, revision: 1 } : {}), ...options }),
+    attempts: (projectId = null) => listAttempts({ studioRoot, projectId }),
+    attempt: (attemptId) => readAttempt({ studioRoot, projectId: null, attemptId }),
+    giveUp: (attemptId, options) => giveUpAttempt({ ...ofAttempt(attemptId), ...options }),
+    removeTree: (attemptId, options) => removeAttemptTree({ ...ofAttempt(attemptId), ...options }),
+    reconcile: (options) => reconcileAttempts({ ...at, apply: true, ...options }),
+    start: ({ attemptId, fence }, pid) => startAttempt({ studioRoot, attemptId, fence, pid }),
+    renew: ({ attemptId, fence }) => renewLease({ studioRoot, attemptId, fence }),
+    end: ({ attemptId, fence }, outcome = "failed", used = { minutes: 1, tokens: 10 }) => endAttempt({ studioRoot, attemptId, fence, outcome, used }),
+    sql,
+    markOf,
+    /** As if the computer had been started anew since: the process that was let in ran before that. */
+    restarted(attemptId, top) {
+      const other = (text) => JSON.stringify({ ...JSON.parse(text), boot: "another start" });
+      if (existsSync(markOf(attemptId, top))) writeFileSync(markOf(attemptId, top), other(readFileSync(markOf(attemptId, top), "utf8")));
+      for (const { process } of sql("SELECT process FROM leases WHERE attempt_id = ? AND process IS NOT NULL", attemptId)) sql("UPDATE leases SET process = ? WHERE attempt_id = ?", other(process), attemptId);
+    },
+    /** Attempts, reservations and leases as the database has them, in few words. */
+    ledger: () => ({
+      attempts: sql("SELECT number, status FROM attempts ORDER BY claimed_at, number").map(({ number, status }) => `${number} ${status}`), leases: sql("SELECT count(*) AS count FROM leases")[0].count,
+      pending: sql("SELECT topic FROM outbox WHERE done_at IS NULL").map(({ topic }) => topic), reserved: sql("SELECT count(*) AS count FROM reservations WHERE state = 'reserved'")[0].count,
+    }),
+  };
+}
+
+/** A program that stands in for whoever works on an attempt. Killed when the test ends, with all of its group. */
+export async function runner(t, { cwd = "/", env = {}, script = "" } = {}) {
+  const child = spawn(process.execPath, ["-e", `${script}; process.stdout.write("up\\n"); setInterval(() => {}, 1000);`], { cwd, env: { PATH: process.env.PATH, ...env }, stdio: ["ignore", "pipe", "ignore"], detached: true });
+  const exited = new Promise((resolve) => { child.once("exit", resolve); });
+  let text = "";
+  await new Promise((resolve) => { child.stdout.on("data", (more) => { text += more; if (text.endsWith("up\n")) resolve(); }); });
+  const stop = async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exited; };
+  t.after(async () => {
+    try { process.kill(-child.pid, "SIGKILL"); } catch { /* None is left. */ }
+    await stop();
+  });
+  return { pid: child.pid, stop, said: text.split("\n").slice(0, -2) };
+}
+const WORKER = fileURLToPath(new URL("./attempt-worker.mjs", import.meta.url));
+export const attemptWorker = (t, work, stopAt) => startWorker(t, "run", { work, stopAt }, WORKER);

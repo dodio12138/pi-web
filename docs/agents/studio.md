@@ -75,12 +75,18 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - Were this ever to run inside Pi Web's process, the rule above for the lock file would have to cover `context.sqlite`, too: closing another handle of it in the same process drops SQLite's locks.
 
 ## Tasks in the Studio
-- `packages/studio-core/src/execution/` keeps what a person wants done, in `.studio/db/execution.sqlite` ([ADR 0047](../architecture/m4/adr/0047-tasks.md), [0048](../architecture/m4/adr/0048-states-and-dependencies.md)). Nothing runs yet, and only the command line uses it.
+- `packages/studio-core/src/execution/` keeps what a person wants done, and the attempts at it, in `.studio/db/execution.sqlite` ([ADR 0047](../architecture/m4/adr/0047-tasks.md), [0048](../architecture/m4/adr/0048-states-and-dependencies.md)). No Agent runs yet, and only the command line uses it.
 - It is authoritative, like `context.sqlite`, and both go through `storage/kept-database.ts` and `kept-copies.ts`: no way around `keptExecution.read()` and `change()`. A new table is a new migration; one that points at a task also belongs into `settle` of `execution/database.ts`, or deleting fails its check.
 - `blocked` is computed and never stored. A step from one state to another goes into the one table of `task-rules.ts`, with who may take it; no command and no state that nothing can reach without saying so.
 - Which fields void a release and a proof is said by `isSameContract()` alone. A new field of a task goes into `CONTRACT` or is left out on purpose; `test/task-rules.test.mjs` asks for each.
 - `taskFor()` alone decides who may see a task. A new exported function of `execution/` goes into the table of `test/execution-access.test.mjs`.
 - What a person agrees to is shown whole: never shorten a command, its directory or its time in a preview, and keep the mark in front of free text.
+- One attempt at a time writes for a project. That stands in `WRITERS_PER_PROJECT` and nowhere else ([ADR 0049](../architecture/m4/adr/0049-claims-and-limits.md)). No Git, file or process inside of a transaction: write a row into the outbox, and do it in `steps.ts`, in a way that can be done again after a kill at any point. `test/support/attempt-worker.mjs` kills at each step.
+- Git is started by `git()` in `execution/git.ts` only: it leaves out hooks, the file monitor, filters and the caller's `GIT_*`. Looking at a person's repository may not change a byte of it; `test/execution-trees.test.mjs` compares ([ADR 0050](../architecture/m4/adr/0050-work-trees-and-snapshots.md)).
+- A work tree that has Git's index is never written anew, and nothing in one is deleted that is nowhere else, unless the person said so. A new kind of work belongs into `workIn()`.
+- A lease that has run out proves nothing, and neither does a PID ([ADR 0051](../architecture/m4/adr/0051-leases-and-reconciling.md)). Only `fateOf()` and `standingOf()` say that a process is gone. What cannot be known goes to the person; do not make it "probably over".
+- A process is let in by `startAttempt()` before it does anything. It writes a mark beside the work tree first, because the database may be an older one. Every process that is started for an attempt gets the `env` that it returns.
+- Use that is not known is `unknown` and counts whole. Never show it as 0.
 - A task's text may be in no error and no log. Stored revisions are not checked again when they are read: a rule that becomes stricter must not make old ones unreadable.
 
 ## Tests

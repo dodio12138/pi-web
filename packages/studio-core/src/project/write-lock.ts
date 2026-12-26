@@ -99,3 +99,20 @@ export async function withProjectLock<T>(root: string, work: (writer: ProjectWri
     connection.close();
   }
 }
+
+/**
+ * Runs `work` as the only one that changes something of a Studio outside of its
+ * databases, such as work trees (M4-ADR-0049). The same kind of lock, on a file
+ * of the same name in the Studio's own .studio/, and nothing else is put there.
+ */
+export async function withStudioLock<T>(studioRoot: string, work: () => Promise<T>, { waitMs = DEFAULT_WAIT_MS }: ProjectLockOptions = {}): Promise<T> {
+  const directory = await ensureDirectory(studioRoot, STUDIO_DIRECTORY);
+  await resolveInsideRoot(directory, LOCK_FILE);
+  const connection = await acquire(join(directory, LOCK_FILE), waitMs);
+  if (!connection) throw new StudioError("SOURCE_UNAVAILABLE", { reason: "busy" }, { message: "Another command of this Studio is just making or removing a work tree. Do it again when that is done.", retryable: true });
+  try {
+    return await work();
+  } finally {
+    connection.close();
+  }
+}

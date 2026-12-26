@@ -29,6 +29,7 @@
 | 删除 `task delete` | 除 `active` 以外 | 没有了 |
 
 4. 全部在 `task-rules.ts` 的一张表里，由一个纯函数判断。**现在没有任何步骤通向 `active`、`review`、`accepted`、`failed`**，也没有这样的命令；ST-402 至 ST-405 在同一张表里加上认领、交付、接受和退回。对 `active` 能做什么，等知道怎样停下进程再定，现在一律拒绝。
+   ST-402 加了四步，见 [ADR-0049](0049-claims-and-limits.md)。
 5. 改状态时比较 `state_version`，不符就不改。每次修改，包括新的一版，它都加一。
 
 ### 约定

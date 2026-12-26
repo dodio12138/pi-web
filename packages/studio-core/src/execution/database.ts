@@ -2,10 +2,10 @@
 //
 //   .studio/db/execution.sqlite
 //
-// It is the only copy of what a person wrote down about the tasks. Later it
-// also holds what became of them: attempts, runs, approvals and receipts, each
-// in a migration of the task that needs it. How it is opened, changed and kept
-// in line with the log of the deleted tasks is in storage/kept-database.ts.
+// It is the only copy of what a person wrote down about the tasks, and of what
+// became of them: attempts, and later runs, approvals and receipts, each in a
+// migration of the task that needs it. How it is opened, changed and kept in
+// line with the log of the deleted tasks is in storage/kept-database.ts.
 
 import { beginDeletions, readDeletions, type Deletions } from "#execution/deletions.ts";
 import { DATABASE_DIRECTORY, type ReadHandle, type WriteHandle, defineDatabase, keptDatabase } from "#storage/index.ts";
@@ -58,6 +58,91 @@ export const executionDatabase = defineDatabase({
         FOREIGN KEY (task_id, revision) REFERENCES task_revisions(task_id, revision)
       ) STRICT;
     `,
+  }, {
+    version: 2,
+    name: "attempts, their work trees, leases, limits and snapshots",
+    sql: `
+      -- Counts up for each project and never back, whatever becomes of its attempts.
+      CREATE TABLE fences (project_id TEXT PRIMARY KEY, last_fence INTEGER NOT NULL CHECK (last_fence >= 1)) STRICT;
+
+      CREATE TABLE attempts (
+        attempt_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        -- The first, second, ... of its task.
+        number INTEGER NOT NULL CHECK (number >= 1),
+        fence INTEGER NOT NULL CHECK (fence >= 1),
+        status TEXT NOT NULL CHECK (status IN ('claimed', 'running', 'failed', 'interrupted', 'cancelled')),
+        claimed_at TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT CHECK ((ended_at IS NULL) = (status IN ('claimed', 'running'))),
+        -- JSON: what was there when it was claimed. Never changes.
+        basis TEXT NOT NULL,
+        UNIQUE (task_id, number),
+        UNIQUE (project_id, fence),
+        FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, task_id),
+        FOREIGN KEY (task_id, revision) REFERENCES task_revisions(task_id, revision)
+      ) STRICT;
+      CREATE UNIQUE INDEX attempt_live ON attempts(task_id) WHERE status IN ('claimed', 'running');
+
+      -- A Git work tree that Studio makes, one for each attempt. It outlives its task, so nothing here points at one.
+      CREATE TABLE workspaces (
+        attempt_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        -- Absolute: Git's own directory of the repository, and the work tree.
+        repository TEXT NOT NULL,
+        path TEXT NOT NULL UNIQUE,
+        -- Where in it the project is, with a "/" at the end, or empty.
+        prefix TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('making', 'ready', 'removing', 'removed'))
+      ) STRICT;
+
+      -- There as long as somebody may be writing in the work tree. Time alone takes none away.
+      CREATE TABLE leases (
+        attempt_id TEXT PRIMARY KEY REFERENCES workspaces(attempt_id),
+        project_id TEXT NOT NULL,
+        -- JSON: the process that holds it. Null until one begins, and then the times are, too.
+        process TEXT,
+        renewed_at TEXT CHECK ((renewed_at IS NULL) = (process IS NULL)),
+        expires_at TEXT CHECK ((expires_at IS NULL) = (process IS NULL))
+      ) STRICT;
+
+      CREATE TABLE reservations (
+        attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+        dimension TEXT NOT NULL CHECK (dimension IN ('attempts', 'minutes', 'tokens')),
+        reserved INTEGER NOT NULL CHECK (reserved >= 1),
+        state TEXT NOT NULL CHECK (state IN ('reserved', 'settled', 'unknown')),
+        used INTEGER CHECK (used >= 0 AND (used IS NOT NULL) = (state = 'settled')),
+        PRIMARY KEY (attempt_id, dimension)
+      ) STRICT;
+
+      -- What an attempt started from, as JSON.
+      CREATE TABLE snapshots (attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), content TEXT NOT NULL) STRICT;
+      CREATE TRIGGER snapshot_stays BEFORE UPDATE ON snapshots BEGIN SELECT RAISE(ABORT, 'a snapshot never changes'); END;
+
+      -- What has to happen outside of the database, in this order. Only IDs, so nothing of a task.
+      CREATE TABLE outbox (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        topic TEXT NOT NULL CHECK (topic IN ('tree.make', 'tree.remove', 'tree.discard')),
+        attempt_id TEXT NOT NULL REFERENCES workspaces(attempt_id),
+        created_at TEXT NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0,
+        done_at TEXT
+      ) STRICT;
+      CREATE INDEX outbox_pending ON outbox(seq) WHERE done_at IS NULL;
+
+      -- What somebody said whose attempt was no longer his. It changes nothing.
+      CREATE TABLE late_reports (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        attempt_id TEXT NOT NULL,
+        fence INTEGER NOT NULL,
+        received_at TEXT NOT NULL,
+        content TEXT NOT NULL
+      ) STRICT;
+    `,
   }],
 });
 
@@ -73,7 +158,11 @@ export const keptExecution = keptDatabase({
   readLog: readDeletions,
   beginLog: beginDeletions,
   differences: (handle, deleted: Deletions) => (deletedTasks(handle, deleted).length > 0 ? { toSettle: true, toErase: true } : null),
+  // The work tree of an attempt stays, and with it what says who may be writing there.
   settle: (db, deleted) => db.remove((handle) => {
-    for (const id of deletedTasks(handle, deleted)) for (const table of ["task_edges", "task_revisions", "tasks"]) handle.run(`DELETE FROM ${table} WHERE task_id = ?`, id);
+    for (const id of deletedTasks(handle, deleted)) {
+      for (const table of ["reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
+      for (const table of ["attempts", "task_edges", "task_revisions", "tasks"]) handle.run(`DELETE FROM ${table} WHERE task_id = ?`, id);
+    }
   }),
 });
