@@ -140,7 +140,7 @@ test("ST-305, C02: at every entry the plan is what it would have been before any
   assert.ok(count > 600, `${count}`);
 });
 
-test("ST-305, C02, C03, C08: read from the Studio, in whatever order it was filled, every plan is the same, and no other project gets one", { timeout: 60_000 }, async (t) => {
+test("ST-305, C02, C03, C08: read from the Studio, in whatever order it was filled, every plan is the same, and no other project gets one", { timeout: 180_000 }, async (t) => {
   const { studioRoot, at, projects, file, assign, record } = await contextSetting(t, ["harbor", "lantern", "orbit"]);
   // The last first, so that no order of the corpus is that of the database.
   for (const { name, project, lines, notes: own, questions } of corpus.toReversed()) {

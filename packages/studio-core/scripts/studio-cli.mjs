@@ -7,6 +7,7 @@
 // it is certain that the project does not resolve like this; 2 the command line is wrong; 3 there is no
 // answer, only a part of one, or no permission, and the output says why.
 import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RESOURCE_KINDS, StudioError, createId, createSourceSpan, formatResourceKey, isId, isUtcTimestamp, parseResourceKey, textBlockBytes, toStudioError, utf16RangeToBytes } from "../src/index.ts";
 import {
@@ -19,8 +20,8 @@ import {
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import {
-  backupTasks, beginNewTaskLog, cancelTask, claimTask, createTask, deleteTask, giveUpAttempt, listAttempts, listTasks, orderTasks, readAttempt, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, taskFileOf,
-  upgradeTasks,
+  backupTasks, beginNewTaskLog, cancelTask, claimTask, createTask, deleteTask, giveUpAttempt, listAttempts, listTasks, orderTasks, previewRun, readAttempt, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
+  stopAttempt, taskFileOf, upgradeTasks,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
@@ -136,8 +137,15 @@ const USAGE = `Usage:
       what could be started now, and what waits for what
   studio task claim --project <id> --studio <root> [--commit <commit>] [--apply]
   studio task claim <task> --revision <number> --studio <root> [--project <id>] [--commit <commit>] [--apply]
-      shows what an attempt at the first task that is ready, or at this one, would start from and which of your files it would not have; with --apply it gets a Git work tree and a branch of its own. No Agent runs in it yet: this version of Studio cannot do that
+      shows what an attempt at the first task that is ready, or at this one, would start from and which of your files it would not have; with --apply it gets a Git work tree and a branch of its own. To let an Agent work in it: studio task run
       <commit>: without it, the one that is checked out in the project
+  studio task run <attempt> --model <provider>/<model> --studio <root> [--project <id>] [--apply]
+      shows everything that Pi would be told, its limits and what it may do; with --apply a Pi session begins to work in the attempt's work tree, and goes on when this command ends. That costs money with a paid model
+      <model>: as Pi names it; none is taken when you name none. Pi uses its own credentials for it
+  studio task stop <attempt> --studio <root> [--project <id>] [--apply]
+      stops the run of an attempt, wherever it was started, and looks whether it has stopped
+  studio task show-run <attempt> --studio <root> [--project <id>]
+      what Pi was told, what happened, and where its session is
   studio task attempts --studio <root> [--project <id>]
       what is at work, what became of the others, and where their work trees are
   studio task attempt <attempt> --studio <root> [--project <id>]
@@ -771,6 +779,7 @@ function taskDeletionResult(deletion) {
   const lines = status === "unchanged" ? ["It was deleted before. Nothing changed."] : [
     `${isWritten ? "Deleted for good" : "This would delete for good"}: ${oneLine(task.title)}, with ${count(task.revisions, "revision")}, of ${task.projectId}.`, ...dependentLines(task.dependents),
     ...(task.trees > 0 ? [`${count(task.trees, "work tree")} of its attempts ${task.trees === 1 ? "stays" : "stay"}, with ${task.trees === 1 ? "its branch" : "their branches"}. To remove one: studio task remove-tree <attempt>. See: studio task attempts`] : []),
+    ...(task.sessions > 0 ? [`${count(task.sessions, "Pi session")} of its runs ${task.sessions === 1 ? "stays" : "stay"}. What Pi was told is in there, and so are the task's words. Delete ${task.sessions === 1 ? "it" : "them"} in Pi. Where: studio task show-run <attempt>`] : []),
     "Backups you made before still hold it, but restoring one does not bring it back. A file that you wrote it from is not touched.", ...(isWritten ? [] : [PREVIEWED]),
   ];
   return { code: 0, json: { deletion }, lines };
@@ -791,7 +800,7 @@ function taskRestoringResult(restoring) {
 }
 
 const STANDINGS = {
-  preparing: () => "its work tree is not complete; reconcile goes on with it", waiting: () => "its work tree is ready, and nobody has begun. No Agent runs yet: this version of Studio cannot do that",
+  preparing: () => "its work tree is not complete; reconcile goes on with it", waiting: () => "its work tree is ready, and nobody has begun. To let Pi work in it: studio task run <attempt> --model <provider>/<model>",
   running: ({ isOverdue, renewedAt, fate }) => `at work${isOverdue ? `, but silent since ${renewedAt}` : ""}${fate === "cannotLook" ? ", as far as it said itself" : ""}`,
   quarantined: () => "QUARANTINED: nobody can say whether something still writes there", over: () => "over; reconcile writes that down", closed: () => "nothing writes there any more",
 };
@@ -859,6 +868,77 @@ function givingUpResult(givingUp) {
     ],
   };
   return { code: status === "refused" ? 1 : 0, json: { givingUp }, lines: [...attemptLines(attempt), ...last[status]()] };
+}
+const RUNNER = fileURLToPath(new URL("./studio-run.mjs", import.meta.url));
+/** Loads all of Pi, which takes a second, so only where it is needed. */
+const piHost = async () => (await import("../../studio-adapter-pi/src/runs.ts")).piRuns;
+const NO_RUNS = {
+  attempt: () => ["It cannot be run: only an attempt whose work tree is ready and that nobody has begun can. An attempt is run once; for another try, claim the task again."],
+  model: () => ["Pi knows no model with this name. It is <provider>/<model>, as Pi's own list of models has it."],
+  credentials: ({ model }) => [`Pi has no credentials for ${oneLine(model.provider)}. Log in with Pi first; Studio neither asks for them nor keeps them.`],
+};
+const handoffLines = ({ version, digest, instructions, text }) => [`Pi is told exactly this (version ${version}, ${digest}). First, as the instructions of the session:`, ...quotedLines(instructions), "and then, as its first message:", ...quotedLines(text)];
+function runRefusal({ attempt, model }, why) {
+  return [...attemptLines(attempt), ...NO_RUNS[why]({ model }), "Nothing changed."];
+}
+const plainPreview = ({ prepared, ...rest }) => ({ ...rest, prepared: prepared && { ...prepared, task: undefined } });
+function runPreviewResult(preview, name) {
+  const { why, attempt, model, host, prepared } = preview;
+  if (why) return { code: 1, json: { preview: plainPreview(preview) }, lines: runRefusal(preview, why) };
+  const { limits, handoff, skills, task } = prepared;
+  return {
+    code: 0, json: { preview: plainPreview(preview) },
+    lines: [
+      ...attemptLines(attempt), `Model: ${oneLine(model.name)}, ${oneLine(model.provider)}/${oneLine(model.id)}, with ${host.name} ${host.version}`,
+      model.isPriced ? "This costs money: Pi has a price for this model." : "Pi has no price for this model. If its provider charges for it, this costs money all the same.",
+      `Credentials: Pi's own for ${oneLine(model.provider)}, from ${oneLine(model.credentials)}. Studio neither reads nor stores them.`,
+      `Limits: ${count(limits.minutes, "minute")} and ${count(limits.tokens, "token")}, with repeated requests and summaries counted. A request that by Studio's estimate does not fit is not sent. One that was sent is not cut off for its tokens, so its answer can go over by up to ${count(model.maxOutput, "token")}, and its question by as much as the estimate is wrong.`,
+      "It may read and search the project's files, and change files here:", ...listed("  Changes", task.allowedChanges).slice(1),
+      "Everything else is refused, because nobody can be asked yet: every command, the network, files outside of the project, those of Git and Studio, and those that usually hold secrets.",
+      "It loads no extension, no MCP server, no hook, and no settings, neither yours nor the project's.",
+      ...listed("Skills", skills.directories.map((path) => basename(path))), ...(skills.leftOut.length > 0 ? listed("Skills that are not given, because they are not as locked", skills.leftOut.map(({ name: skill, reason }) => `${skill}: ${reason}`)) : []),
+      ...handoffLines(handoff), "To do exactly this:", `  studio task run ${attempt.attemptId} --model ${shellWord(name)} --studio <root> --apply`, "Preview only: no model was asked, and nothing was written.",
+    ],
+  };
+}
+function runStartResult(start) {
+  const { status, why, attempt, runId, error } = start;
+  if (why) return { code: 1, json: { start: plainPreview(start) }, lines: runRefusal(start, why) };
+  const last = {
+    started: () => [`${runId} has begun. It goes on when you close this window.`, `To see it: studio task show-run ${attempt.attemptId}`, `To stop it: studio task stop ${attempt.attemptId} --studio <root> --apply`],
+    failed: () => [...(error ? [errorText(error)] : []), attempt.standing === "running" ? "Another command has begun it just now." : "It has not begun."],
+    unknown: () => ["The runner was started, but has not said that it has begun. See: studio task show-run <attempt>"],
+  };
+  return { code: status === "started" ? 0 : 3, json: { start: plainPreview(start) }, lines: [...attemptLines(attempt), ...last[status]()] };
+}
+const RUN_ENDS = {
+  finished: "It ended by itself. That proves nothing about its work: look at it.", failed: "It failed", cancelled: "It was cancelled.", limit: "It was stopped at a limit", interrupted: "It was interrupted, and may have left something half done",
+};
+const RUN_REASONS = {
+  minutes: "its minutes were over", tokens: "the next request would have gone over its tokens", signal: "the system or somebody ended its process", crashed: "there was a fault in the runner", ledger: "Studio could not write down what happened", start: "the session could not be opened",
+  model: "the model or its server gave an error; the session says which", answerCutOff: "the model's answer was cut off at its greatest length", host: "Pi could not go on", givenUp: "a person gave it up",
+};
+const requestLine = ({ sent, tokens, unknown }) => `Requests: ${sent}, ${count(tokens, "token")} counted by the provider${unknown > 0 ? `, and an unknown number for ${count(unknown, "request")}` : ""}`;
+function runResult({ attempt, run, stopRequestedAt }) {
+  if (!run) return { code: 0, json: { attempt, run, stopRequestedAt }, lines: [...attemptLines(attempt), ...(stopRequestedAt ? [`Asked to stop: ${stopRequestedAt}`] : []), "There is no run of this attempt."] };
+  const { runId, startedAt, endedAt, profile, handoff, session, outcome, reason, events, requests } = run;
+  const end = outcome === null ? "It has not ended, as far as was written down." : `${RUN_ENDS[outcome]}${reason && !RUN_ENDS[outcome].endsWith(".") ? `: ${RUN_REASONS[reason] ?? reason}` : ""}`;
+  return {
+    code: 0, json: { attempt, run, stopRequestedAt }, lines: [
+      ...attemptLines(attempt), `${runId}  ${startedAt} to ${endedAt ?? "now"}`, ...(stopRequestedAt ? [`Asked to stop: ${stopRequestedAt}`] : []), end, `Model: ${oneLine(profile.model)}, with ${profile.host} ${profile.hostVersion}, gate ${profile.gate}, node ${profile.node}`, requestLine(requests),
+      session === null ? "It has no session yet." : `Session: ${session.id}, ${oneLine(session.path)}${session.isThere ? "" : "  (no such file: it is written with the first message, or was deleted)"}`,
+      ...listed("What happened", events.map(({ seq, occurredAt, type, payload }) => `${seq}  ${occurredAt}  ${type}${Object.keys(payload).length > 0 ? `  ${Object.entries(payload).filter(([, value]) => value !== null).map(([key, value]) => `${key}=${value}`).join(" ")}` : ""}`)),
+      ...handoffLines(handoff),
+    ],
+  };
+}
+function stoppingResult({ status, isWritten, attempt, outcome }) {
+  const last = {
+    unchanged: () => ["Nothing of it is running. Nothing changed."],
+    stopped: () => (isWritten ? [outcome === "finished" ? "It had ended by itself before." : "It has stopped, and nothing of it is seen any more.", ...(attempt.tree === "ready" ? ["Its work tree stays."] : [])] : ["It would be asked to stop, and ended if it does not.", PREVIEWED]),
+    unconfirmed: () => ["It was asked to stop, but nobody can say that nothing of it is running."],
+  };
+  return { code: status === "unconfirmed" ? 3 : 0, json: { stopping: { status, isWritten, attempt, outcome } }, lines: [...attemptLines(attempt), ...last[status]()] };
 }
 const ACTIONS_TAKEN = {
   repeated: () => "What was left undone outside of the database:", closed: (isWritten) => (isWritten ? "Now closed." : "Would be closed: it is known that nothing of it is running."), none: () => "Nothing to do.", person: () => "Only you can decide this.",
@@ -1240,7 +1320,7 @@ const COMMANDS = {
   },
   "task ready": {
     operands: 1, needs: ["revision", "studio"], may: ["project", "apply"], check: isTaskChange,
-    run: async ([taskId], options) => taskChangeResult(await releaseTask(changeOptions(taskId, options)), "Released. Nothing runs yet: this version of Studio cannot do that."),
+    run: async ([taskId], options) => taskChangeResult(await releaseTask(changeOptions(taskId, options)), "Released. Nothing runs yet. To begin: studio task claim"),
   },
   "task cancel": {
     operands: 1, needs: ["revision", "studio"], may: ["project", "apply"], check: isTaskChange,
@@ -1301,6 +1381,21 @@ const COMMANDS = {
       return { code: 0, json: { attempt }, lines: [...attemptLines(attempt), ...snapshotLines(attempt.snapshot)] };
     },
   },
+  "task run": {
+    operands: 1, needs: ["model", "studio"], may: ["project", "apply"], check: isAttempt,
+    async run([attemptId], { studio, project = null, model, apply }) {
+      const request = { studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", host: await piHost(), model };
+      return apply ? runStartResult(await startRun({ ...request, runner: RUNNER })) : runPreviewResult(await previewRun(request), model);
+    },
+  },
+  "task stop": {
+    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isAttempt,
+    run: async ([attemptId], { studio, project = null, apply }) => stoppingResult(await stopAttempt({ studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", apply })),
+  },
+  "task show-run": {
+    operands: 1, needs: ["studio"], may: ["project"], check: isAttempt,
+    run: async ([attemptId], { studio, project = null }) => runResult(await readRun({ studioRoot: studio, projectId: project, attemptId })),
+  },
   "task give-up": {
     operands: 1, needs: ["studio"], may: ["project", "processes-gone", "apply"], check: isAttempt,
     run: async ([attemptId], { studio, project = null, "processes-gone": processesGone, apply }) => givingUpResult(await giveUpAttempt({ studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", processesGone, apply })),
@@ -1344,7 +1439,7 @@ const COMMANDS = {
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 

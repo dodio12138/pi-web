@@ -22,6 +22,7 @@ test("ST-401: every step from every state goes where the table says, or nowhere"
     giveBack: { active: "ready" },
     interrupt: { active: "ready" },
     exhaust: { active: "failed" },
+    finish: { active: "review" },
   };
   const reached = new Set();
   for (const [step, table] of Object.entries(allowed)) {
@@ -33,7 +34,7 @@ test("ST-401: every step from every state goes where the table says, or nowhere"
     }
   }
   // Only later versions get to the others.
-  assert.deepEqual([...reached].filter(Boolean).sort(), ["active", "cancelled", "draft", "failed", "ready"]);
+  assert.deepEqual([...reached].filter(Boolean).sort(), ["active", "cancelled", "draft", "failed", "ready", "review"]);
 });
 
 test("ST-401: another objective, input, scope, criterion or dependency is another contract; a title, priority or limits are not", () => {

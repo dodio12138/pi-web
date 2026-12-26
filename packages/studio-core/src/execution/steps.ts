@@ -90,7 +90,7 @@ async function make(options: StepOptions, record: AttemptRecord, isFirst: boolea
     if (isBusy(error)) return { attemptId, topic, status: "waiting", error };
     // The attempt does not begin, and nobody was ever let in.
     await done((handle) => {
-      endAttemptRecord(handle, record, "interrupted", null, "giveBack");
+      endAttemptRecord(handle, record, "interrupted", null);
       release(handle, attemptId);
       setTree(handle, attemptId, "removing");
       enqueue(handle, "tree.remove", attemptId);

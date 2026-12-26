@@ -1,9 +1,11 @@
 // The attempts as the database holds them, and every step that changes one.
 // Each function here is a part of a transaction that somebody else has open.
 
+import { StudioError } from "#protocol/errors.ts";
 import { createId, isId, type StudioId } from "#protocol/ids.ts";
+import type { HostEvent } from "#protocol/run.ts";
 import type { ReadHandle, WriteHandle } from "#execution/database.ts";
-import { type Amounts, NOTHING, DIMENSIONS, type Dimension, roomOf, shareOf } from "#execution/attempt-rules.ts";
+import { type Amounts, NOTHING, DIMENSIONS, type Dimension, type RunOutcome, roomOf, shareOf } from "#execution/attempt-rules.ts";
 import type { Basis } from "#execution/git.ts";
 import type { ProcessIdentity } from "#execution/processes.ts";
 import { hidden } from "#registry/projects.ts";
@@ -11,7 +13,7 @@ import { type TaskStep, stepFrom } from "#execution/task-rules.ts";
 import { damaged, taskFor, writeState } from "#execution/tasks.ts";
 import type { TreePlace } from "#execution/work-tree.ts";
 
-export type AttemptStatus = "claimed" | "running" | "failed" | "interrupted" | "cancelled";
+export type AttemptStatus = "claimed" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
 export type Topic = "tree.make" | "tree.remove" | "tree.discard";
 export type TreeRecord = "making" | "ready" | "removing" | "removed";
 
@@ -118,21 +120,46 @@ export type Usage = Record<Exclude<Dimension, "attempts">, number | null>;
 
 export const UNKNOWN_USE: Usage = { minutes: null, tokens: null };
 
+/** What an end means for the attempt and its task. */
+const ENDS = {
+  finished: { status: "completed", step: "finish" }, failed: { status: "failed", step: "interrupt" }, limit: { status: "failed", step: "interrupt" },
+  cancelled: { status: "cancelled", step: "giveBack" }, interrupted: { status: "interrupted", step: "interrupt" },
+} as const satisfies Record<RunOutcome, { status: AttemptStatus; step: TaskStep }>;
+const END_EVENTS: Record<RunOutcome, string> = { finished: "run.completed", failed: "run.failed", limit: "run.failed", cancelled: "run.cancelled", interrupted: "run.failed" };
+
 /**
- * Ends a live attempt: settles what was set aside for it, and gives its task
- * back, or fails it when there is no room for another attempt. The lease stays.
- * `used` is null when nobody ever began.
+ * Ends a live attempt, and its run, if there was one: settles what was set aside
+ * for it, and hands its task on. That fails when there is no room for another
+ * attempt. The lease stays. `used` is null when nobody ever began.
  */
-export function endAttemptRecord(handle: WriteHandle, { place: { attemptId }, attempt }: AttemptRecord, status: Exclude<AttemptStatus, "claimed" | "running">, used: Usage | null, step: Extract<TaskStep, "giveBack" | "interrupt">): void {
-  if (handle.run("UPDATE attempts SET status = ?, ended_at = ? WHERE attempt_id = ? AND status IN ('claimed', 'running')", status, now(), attemptId) !== 1) throw damaged();
+export function endAttemptRecord(handle: WriteHandle, { place: { attemptId }, attempt }: AttemptRecord, outcome: RunOutcome, used: Usage | null, reason: string | null = null): void {
+  const { status, step } = ENDS[outcome];
+  const endedAt = now();
+  if (handle.run("UPDATE attempts SET status = ?, ended_at = ? WHERE attempt_id = ? AND status IN ('claimed', 'running')", status, endedAt, attemptId) !== 1) throw damaged();
   // One that never began has used nothing: that is known, and it does not count.
   const settled: Record<Dimension, number | null> = used === null ? NOTHING : { attempts: 1, ...used };
   for (const dimension of DIMENSIONS) {
     handle.run("UPDATE reservations SET state = ?, used = ? WHERE attempt_id = ? AND dimension = ?", settled[dimension] === null ? "unknown" : "settled", settled[dimension], attemptId, dimension);
   }
+  const run = handle.get<{ run_id: string }>("UPDATE runs SET outcome = ?, reason = ?, ended_at = ? WHERE attempt_id = ? AND ended_at IS NULL RETURNING run_id", outcome, reason, endedAt, attemptId);
+  if (run) writeRunEvent(handle, run.run_id, { key: "end", type: END_EVENTS[outcome], occurredAt: endedAt, payload: { outcome, reason } });
   const { task } = taskFor(handle, attempt!.taskId, null);
-  const canGoOn = Boolean(task.content.limits) && shareOf(roomOf(task.content.limits!, task.spent)) !== null;
+  const canGoOn = step === "finish" || (Boolean(task.content.limits) && shareOf(roomOf(task.content.limits!, task.spent)) !== null);
   writeState(handle, task, { ...task, state: stepFrom(task.state, canGoOn ? step : "exhaust"), stateVersion: task.stateVersion + 1 });
+}
+
+/** False when it was told before. The same key with another content is a fault. */
+export function writeRunEvent(handle: WriteHandle, runId: string, { key, type, occurredAt, payload = {} }: HostEvent): boolean {
+  const content = JSON.stringify(payload);
+  const known = handle.get<{ type: string; payload: string }>("SELECT type, payload FROM run_events WHERE run_id = ? AND event_key = ?", runId, key);
+  if (known) {
+    if (known.type !== type || known.payload !== content) throw new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: "The same event of a run was told in two ways." });
+    return false;
+  }
+  handle.run(`
+    INSERT INTO run_events (run_id, seq, event_key, type, occurred_at, recorded_at, payload)
+    VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM run_events WHERE run_id = ?), ?, ?, ?, ?, ?)`, runId, runId, key, type, occurredAt, now(), content);
+  return true;
 }
 
 /** Writes an attempt down with all that belongs to it. Its work tree is made afterwards. */

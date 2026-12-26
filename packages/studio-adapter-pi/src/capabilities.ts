@@ -1,7 +1,8 @@
 // What Studio may rely on with a given Pi version. Only a version whose fixtures
-// passed gets more than nothing. The values are those of this adapter, which
-// reads files and starts no session; what Pi itself could do is in
-// docs/architecture/m0/host-capabilities.md, section 10.
+// passed gets more than nothing. The values are about a person's own sessions,
+// of which this adapter only reads the files; what Pi itself could do is in
+// docs/architecture/m0/host-capabilities.md, section 10. A session that Studio
+// starts for an attempt is another matter: see runs.ts.
 
 import { NO_HOST_CAPABILITIES, type FeatureFlag, type HostCapabilities } from "#core";
 import { PI_SESSION_VERSION } from "#adapter/session/entries.ts";
@@ -37,7 +38,7 @@ const REASONS: PiHostProfile["reasons"] = Object.freeze({
   contextInjection: "When a handler fails, Pi sends the full original history.",
   toolInterception: "The user's own commands, the terminal and sessions without extensions pass no hook.",
   sessionResume: "Resuming writes to Pi's own session before any prompt.",
-  cancellation: "This adapter starts no run. Pi's abort leaves detached processes running and may never return.",
+  cancellation: "Pi's abort leaves detached processes running and may never return. Only the runner of an attempt is a process that Studio can end.",
 });
 
 const DISABLED: PiHostProfile["disabled"] = Object.freeze({

@@ -147,3 +147,25 @@ export function sightingOf({ boot, processes }: Machine, attemptId: string, know
 
 /** Git that goes on by itself after whoever started it was stopped. Its path may have spaces. */
 export const isGit = ({ text }: SeenProcess) => /^(\/.*\/)?git(-[a-z-]+)? /.test(text);
+
+/**
+ * Ends the processes that were started for an attempt: the one that is known,
+ * if `known` is given, with its group, and all that carry the attempt's variable.
+ * Only what was just seen, and by more than its PID. A person's own terminal in
+ * the folder is not among them. Gives how many were told.
+ */
+export async function signalAttempt(attemptId: string, known: readonly ProcessIdentity[], signal: "SIGTERM" | "SIGKILL"): Promise<number> {
+  const machine = await lookAround({ withFolders: false });
+  if (!machine) return 0;
+  const { running, traces } = sightingOf(machine, attemptId, known);
+  const groups = new Set(known.map(({ pid }) => pid));
+  const targets = [...running, ...traces.filter(({ group, text }) => groups.has(group) || text.includes(`${ATTEMPT_VARIABLE}=${attemptId}`))].filter(({ pid }) => pid !== process.pid);
+  for (const { pid } of targets) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // It has ended meanwhile.
+    }
+  }
+  return targets.length;
+}

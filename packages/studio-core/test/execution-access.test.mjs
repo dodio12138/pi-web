@@ -1,4 +1,4 @@
-// ST-401, ST-402, RT04: who gets what of a task and of its attempts. One table of everything that is asked
+// ST-401 to ST-403, RT04: who gets what of a task and of its attempts. One table of everything that is asked
 // for somebody; whatever is not in it has to say that only the owner uses it.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import * as execution from "../src/execution/index.ts";
 import { grantRead } from "../src/registry/index.ts";
 import { attemptSetting } from "./support/attempts.mjs";
 import { studio } from "./support/cli.mjs";
+import { fakeHost } from "./support/fake-host.mjs";
 import { requires, task, taskSetting } from "./support/tasks.mjs";
 
 /** Of the task `taskId`, for the project `projectId`. Applied, so that after a refusal nothing may be there. */
@@ -29,10 +30,11 @@ const COMMANDS = {
 /** The same of the attempt `attemptId`. */
 const ATTEMPT_READERS = {
   readAttempt: (of) => execution.readAttempt(of), giveUpAttempt: (of) => execution.giveUpAttempt(of), "giveUpAttempt, a preview": (of) => execution.giveUpAttempt({ ...of, apply: false }), "giveUpAttempt, by its word": (of) => execution.giveUpAttempt({ ...of, processesGone: true }),
+  readRun: (of) => execution.readRun(of), previewRun: (of) => execution.previewRun({ ...of, host: fakeHost([]), model: "one" }), startRun: (of) => execution.startRun({ ...of, host: fakeHost([]), model: "one", runner: "/none" }), stopAttempt: (of) => execution.stopAttempt(of), "stopAttempt, a preview": (of) => execution.stopAttempt({ ...of, apply: false }),
 };
-const ATTEMPT_COMMANDS = { attempt: (id) => [id], "give-up": (id) => [id, "--apply"] };
+const ATTEMPT_COMMANDS = { attempt: (id) => [id], "give-up": (id) => [id, "--apply"], "show-run": (id) => [id], stop: (id) => [id, "--apply"], run: (id) => [id, "--model", "stub/one", "--apply"] };
 /** Asked for by whoever was given the fence of an attempt, and not for a project. */
-const RUNNERS = ["endAttempt", "renewLease", "startAttempt"];
+const RUNNERS = ["endAttempt", "renewLease", "runAttempt", "startAttempt"];
 /** Take no reader: the person at the machine runs them. */
 const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
 const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree", "restore", "upgrade"];
@@ -129,7 +131,7 @@ test("ST-402, RT04: whoever may not see an attempt gets one answer, and a fence 
   assert.deepEqual([(await attempts(projects.other)).length, (await attempts(projects.granted)).length, (await attempts(projects.a)).length], [0, 0, 1]);
   await assert.rejects(attempts(createId("project")), { code: "NOT_FOUND_OR_DENIED" });
   for (const projectId of [undefined, "", 0]) for (const ask of [...Object.values(ATTEMPT_READERS), execution.listAttempts]) await assert.rejects(ask({ studioRoot, store, projectId, attemptId: mine, by: "human", apply: true }), { code: "INVALID_SCHEMA" });
-  for (const by of [undefined, "agent"]) for (const ask of [execution.giveUpAttempt, execution.removeAttemptTree]) await assert.rejects(ask({ studioRoot, store, projectId: null, attemptId: mine, by, apply: true }), { code: "PERMISSION_DENIED" });
+  for (const by of [undefined, "agent"]) for (const ask of [execution.giveUpAttempt, execution.removeAttemptTree, execution.stopAttempt, ATTEMPT_READERS.previewRun, ATTEMPT_READERS.startRun]) await assert.rejects(ask({ studioRoot, store, projectId: null, attemptId: mine, by, apply: true }), { code: "PERMISSION_DENIED" });
   // Whoever has a right number but not the attempt, or the attempt but not its number.
   for (const report of [{ attemptId: unknown, fence }, { attemptId: mine, fence: fence + 1 }]) {
     assert.deepEqual([(await execution.startAttempt({ studioRoot, ...report })).heard, await execution.renewLease({ studioRoot, ...report }), await execution.endAttempt({ studioRoot, ...report, outcome: "failed", used: { minutes: 1, tokens: 1 } })], ["late", "late", "late"]);

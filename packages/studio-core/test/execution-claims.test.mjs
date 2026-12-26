@@ -185,7 +185,7 @@ test("ST-402, T02, W01: only the fence that counts is heard; whatever comes late
   assert.equal(await renew({ attemptId: createId("attempt"), fence: 1 }), "late");
 });
 
-test("ST-402, W02: the command line says what an attempt would not have, whose word is needed, and that no Agent runs", { timeout: 60_000 }, async (t) => {
+test("ST-402, W02: the command line says what an attempt would not have, whose word is needed, and how an Agent gets to work", { timeout: 60_000 }, async (t) => {
   const { studioRoot, projects, root, ready, attempts, start, restarted, sql } = await attemptSetting(t);
   /** The output names the work tree, for the person at the machine, so not with the helper that forbids paths. */
   const run = async (expected, ...args) => {
@@ -200,7 +200,7 @@ test("ST-402, W02: the command line says what an attempt would not have, whose w
   assert.match(shown, /^task_\S+ {2}dig\\nClaimed\. {2}revision 1\nStarts from commit [0-9a-f]{40}, with you on main\nNOT in it, because it is not committed:\n {2}changed {2}src\/a\.txt\n {2}new {6}new\\u202e\.txt\nSet aside for this attempt: 15 minutes and 50000 tokens\n[^]*index and stash stay as they are\.\n/);
   const [, command] = /^ {2}studio (task claim .*) --studio <root> --apply\nPreview only/m.exec(shown);
   assert.deepEqual(await attempts(), []);
-  assert.match(await run(0, ...command.split(" ").slice(1), "--apply"), /its work tree is ready, and nobody has begun\. No Agent runs yet/);
+  assert.match(await run(0, ...command.split(" ").slice(1), "--apply"), /its work tree is ready, and nobody has begun\. To let Pi work in it: studio task run/);
   const [attempt] = await attempts();
   assert.equal(attempt.taskId, id);
   await ready({ title: "second" });

@@ -1,5 +1,6 @@
 // Names of files that are not a project's own content: what version control, the
-// system and Studio keep beside it, and what usually holds secrets.
+// system and Studio keep beside it, and what usually holds secrets. With them the
+// one secret that is known by its content, whatever its file is called.
 
 const VERSION_CONTROL = new Set([".git", ".hg", ".svn"]);
 const SYSTEM_FILES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
@@ -33,3 +34,7 @@ export function isSecretName(name: string): boolean {
 
 /** Why publishing would never put a file with this name into a tree, or null. */
 export const refusedNameRule = (name: string): string | null => exclusionRule(name) ?? (isSecretName(name) ? "secret.fileName" : null);
+
+const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----/;
+/** Whether the header of a private key stands in these bytes. */
+export const holdsPrivateKey = (bytes: Buffer): boolean => bytes.includes("PRIVATE KEY") && PRIVATE_KEY.test(bytes.toString("latin1"));

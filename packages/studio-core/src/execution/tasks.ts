@@ -66,6 +66,13 @@ export function currentTasks(handle: ReadHandle, projectId: StudioId<"project"> 
   }));
 }
 
+/** What one revision of a task says. */
+export function revisionOf(handle: ReadHandle, taskId: string, revision: number): TaskContent {
+  const row = handle.get<RevisionRow>("SELECT task_id, revision, recorded_at, content FROM task_revisions WHERE task_id = ? AND revision = ?", taskId, revision);
+  if (!row) throw damaged();
+  return contentReader(handle.all<EdgeRow>("SELECT * FROM task_edges WHERE task_id = ? AND revision = ? ORDER BY ord", taskId, revision))(row);
+}
+
 export interface TaskRequest {
   studioRoot: string;
   /** For whom: a project sees and changes only its own tasks. `null` is the owner of the Studio, and has to be written out. */
@@ -260,7 +267,7 @@ export interface TaskDeletion {
   status: "changed" | "unchanged";
   isWritten: boolean;
   /** What goes, or null when it is gone. */
-  task: { projectId: StudioId<"project">; title: string; revisions: number; dependents: Dependent[]; /** Work trees of its attempts, which stay until they are removed. */ trees: number } | null;
+  task: { projectId: StudioId<"project">; title: string; revisions: number; dependents: Dependent[]; /** Work trees of its attempts, which stay until they are removed. */ trees: number; /** Sessions of its runs. Their files are the host's, hold what the agent was told, and stay. */ sessions: number } | null;
 }
 
 /**
@@ -276,7 +283,7 @@ export async function deleteTask({ studioRoot, taskId, by, revision, apply = fal
     // Counts up, and none goes by itself. The log has a lock of its own, so a revision of this very moment goes, too.
     if (task.revision !== revision) throw changedMeanwhile();
     stepFrom(task.state, "delete");
-    return { task: { projectId: task.projectId, title: task.content.title, revisions: task.revision, dependents: dependentsAfter(tasks, taskId, null), trees: handle.get<{ count: number }>("SELECT count(*) AS count FROM attempts JOIN workspaces USING (attempt_id) WHERE task_id = ? AND workspaces.state <> 'removed'", taskId)!.count } };
+    return { task: { projectId: task.projectId, title: task.content.title, revisions: task.revision, dependents: dependentsAfter(tasks, taskId, null), trees: handle.get<{ count: number }>("SELECT count(*) AS count FROM attempts JOIN workspaces USING (attempt_id) WHERE task_id = ? AND workspaces.state <> 'removed'", taskId)!.count, sessions: handle.get<{ count: number }>("SELECT count(*) AS count FROM runs JOIN attempts USING (attempt_id) WHERE task_id = ? AND session_id IS NOT NULL", taskId)!.count } };
   });
   if (!found) throw hidden();
   // The log comes first. From then on every other command does the rest, too, if this one is stopped.

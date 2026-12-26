@@ -1,7 +1,10 @@
-// Starts other programs: Git, and what the system has for looking at processes.
+// Starts other programs: Git, what the system has for looking at processes, and
+// the runner of an attempt (M4-ADR-0052).
 // The only file of this area that does (M4-ADR-0049). No shell reads anything.
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import { StudioError } from "#protocol/errors.ts";
 
 export interface ProgramOptions {
@@ -31,5 +34,34 @@ export function run(program: string, args: readonly string[], { cwd, env, input 
     });
     child.stdin?.on("error", () => {}); // It ended before reading everything; its exit says why.
     child.stdin?.end(input);
+  });
+}
+
+/**
+ * Starts a program that goes on alone, in a process group of its own, when this
+ * process ends. Gives the one line that it says on its descriptor 3; null when
+ * it ended, or was silent for too long, without a word.
+ */
+export function startAlone(program: string, args: readonly string[], { cwd, env, timeoutMs }: Omit<ProgramOptions, "input">): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, { cwd, env, detached: true, stdio: ["ignore", "ignore", "ignore", "pipe"] });
+    const said = child.stdio[3] as Readable;
+    const lines = createInterface({ input: said });
+    let isAnswered = false;
+    const answer = (line: string | null) => {
+      if (isAnswered) return;
+      isAnswered = true;
+      clearTimeout(timer);
+      lines.close();
+      said.destroy();
+      child.unref();
+      resolve(line);
+    };
+    const timer = setTimeout(() => answer(null), timeoutMs);
+    child.once("error", (cause) => { isAnswered = true; clearTimeout(timer); reject(new StudioError("UNSUPPORTED_CAPABILITY", { capability: "program.runner" }, { message: "The program that works on an attempt could not be started.", cause })); });
+    lines.once("line", answer);
+    said.on("error", () => {});
+    // After the last line, when nobody holds the other end any more.
+    lines.once("close", () => answer(null));
   });
 }

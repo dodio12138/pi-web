@@ -11,7 +11,8 @@
 // handed its host (M3-ADR-0038). The execution area may use the same of the
 // registry, and storage's database (M4-ADR-0047); for the work trees of the
 // attempts also how a project is applied and locked, and one file of it starts
-// Git (M4-ADR-0049).
+// Git and the runner (M4-ADR-0049, 0052). The run of an attempt also knows which
+// Skills are applied, and is handed its host.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -40,6 +41,7 @@ function isAllowed(specifier, from) {
     || (from.startsWith("context/") && ["#storage/files.ts", "#storage/search-text.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
     || (from.startsWith("execution/") && ["#storage/files.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
     || (["execution/git.ts", "execution/work-tree.ts", "execution/steps.ts"].includes(from) && ["#project/apply.ts", "#project/files.ts", "#project/records.ts"].includes(specifier))
+    || (from === "execution/runs.ts" && specifier === "#project/applied-skills.ts")
     || (["execution/attempts.ts", "execution/reconcile.ts"].includes(from) && specifier === "#project/write-lock.ts")
     || (from.startsWith("project/") && (specifier.startsWith("#registry/") || specifier === "#storage/files.ts" || (specifier.startsWith("#resolver/") && !["#resolver/process.ts", "#resolver/index.ts"].includes(specifier))));
   if (specifier.startsWith("#protocol/") || ownArea) {
@@ -120,8 +122,9 @@ test("the context area knows projects and the database, but no library, resolver
 });
 
 test("the execution area knows projects and the database, but no session, library, resolver or host, one file of it starts programs, three know how a project is applied, and nothing depends on it", () => {
-  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts", "project/a.ts", "context/a.ts", "execution/a.ts", "execution/database.ts", "execution/copies.ts", "execution/programs.ts", "execution/work-tree.ts"].filter((from) => isAllowed(specifier, from));
-  assert.deepEqual(allowed("#execution/tasks.ts"), ["execution/a.ts", "execution/database.ts", "execution/copies.ts", "execution/programs.ts", "execution/work-tree.ts"]);
+  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts", "project/a.ts", "context/a.ts", "execution/a.ts", "execution/database.ts", "execution/copies.ts", "execution/programs.ts", "execution/work-tree.ts", "execution/runs.ts"].filter((from) => isAllowed(specifier, from));
+  assert.deepEqual(allowed("#execution/tasks.ts"), ["execution/a.ts", "execution/database.ts", "execution/copies.ts", "execution/programs.ts", "execution/work-tree.ts", "execution/runs.ts"]);
+  assert.deepEqual(allowed("#project/applied-skills.ts"), ["project/a.ts", "execution/runs.ts"]);
   assert.deepEqual(allowed("node:child_process"), ["execution/programs.ts"]);
   assert.deepEqual(allowed("#project/apply.ts"), ["project/a.ts", "execution/work-tree.ts"]);
   assert.deepEqual(allowed("#storage/index.ts"), ["storage/a.ts", "execution/database.ts", "execution/copies.ts"]);

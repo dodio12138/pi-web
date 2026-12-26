@@ -10,8 +10,8 @@ import { type TaskContent, isSameContract } from "#execution/task-content.ts";
 
 /**
  * What the database keeps. `ready`: a person has released the task. `active`:
- * one attempt has it. Nothing leads to `review` and `accepted` yet: that takes
- * the runs and acceptance of ST-403 to ST-405.
+ * one attempt has it. `review`: a run has ended by itself, and nobody has looked
+ * at its work. Nothing leads to `accepted` yet: that takes ST-405.
  */
 export type StoredState = "draft" | "ready" | "active" | "review" | "accepted" | "failed" | "cancelled";
 /** `blocked`: released, but it waits for something. */
@@ -34,6 +34,8 @@ const STEPS = {
   interrupt: { from: ["active"], to: "ready" },
   /** Instead of the two before, when the limits leave no room for another attempt. */
   exhaust: { from: ["active"], to: "failed" },
+  /** By the attempt itself, whose run has ended without a fault. Whether the work is right is for ST-405. */
+  finish: { from: ["active"], to: "review" },
 } as const satisfies Record<string, { from: readonly StoredState[]; to: StoredState | null }>;
 export type TaskStep = keyof typeof STEPS;
 

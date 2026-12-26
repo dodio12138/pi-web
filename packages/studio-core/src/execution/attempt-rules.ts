@@ -88,3 +88,14 @@ export function standingOf({ hasLease, isLive, gaveWord, isTreeMade, isOverdue }
     case "cannotLook": return isLive && !isOverdue ? "running" : "quarantined";
   }
 }
+
+/** How a run can end. `finished`: the session stopped by itself. What it says about its work is not looked at. */
+export const RUN_OUTCOMES = ["finished", "failed", "cancelled", "limit", "interrupted"] as const;
+export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+
+/** What a request may have used when the provider does not say, for stopping only: it is never shown as a count. */
+const BYTES_PER_TOKEN = 3;
+export const estimatedTokens = (bytes: number) => Math.ceil(bytes / BYTES_PER_TOKEN);
+
+/** Whole minutes for the ledger. Whoever began has used some. */
+export const minutesOf = (milliseconds: number) => Math.max(1, Math.round(milliseconds / 60_000));

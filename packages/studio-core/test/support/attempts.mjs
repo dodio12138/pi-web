@@ -5,10 +5,11 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSy
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { claimTask, endAttempt, giveUpAttempt, listAttempts, readAttempt, reconcileAttempts, removeAttemptTree, renewLease, startAttempt } from "../../src/execution/index.ts";
+import { claimTask, endAttempt, giveUpAttempt, listAttempts, readAttempt, readRun, reconcileAttempts, removeAttemptTree, renewLease, runAttempt, startAttempt, startRun, stopAttempt } from "../../src/execution/index.ts";
 import { openDiskStore } from "../../src/registry/index.ts";
 import { gitIn } from "./applied-projects.mjs";
 import { startWorker } from "./databases.mjs";
+import { fakeHost } from "./fake-host.mjs";
 import { taskSetting } from "./tasks.mjs";
 
 // Nothing of this machine's own settings, for the Git that Studio starts, too.
@@ -77,6 +78,25 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
     start: ({ attemptId, fence }, pid) => startAttempt({ studioRoot, attemptId, fence, pid }),
     renew: ({ attemptId, fence }) => renewLease({ studioRoot, attemptId, fence }),
     end: ({ attemptId, fence }, outcome = "failed", used = { minutes: 1, tokens: 10 }) => endAttempt({ studioRoot, attemptId, fence, outcome, used }),
+    /** What is known of a run. */
+    run: (attemptId) => readRun({ studioRoot, projectId: null, attemptId }),
+    /** Runs it in this process, with an agent that does what `steps` say. It never counts as over: this process goes on. */
+    async runHere({ attemptId, fence }, steps, { timing, signal, onBegun, ...options } = {}) {
+      try {
+        return await runAttempt({ ...at, attemptId, fence, host: fakeHost(steps, options), model: "one", signal, onBegun, timing: { look: 20, ...timing } });
+      } finally {
+        delete process.env.STUDIO_ATTEMPT;
+      }
+    },
+    /** The same in a process of its own; `log` gives what its agent has done so far. */
+    async runAlone({ attemptId }, steps, options = {}) {
+      const log = join(place, `log-${attemptId}`);
+      writeFileSync(log, "");
+      writeFileSync(join(place, `run-${attemptId}.json`), JSON.stringify({ steps, log, ...options }));
+      const started = await startRun({ ...at, projectId: null, attemptId, by: "human", host: fakeHost([]), model: "one", runner: RUN_WORKER });
+      return { ...started, log: () => readFileSync(log, "utf8").trim().split("\n") };
+    },
+    stop: (attemptId, options) => stopAttempt({ ...ofAttempt(attemptId), ...options }),
     sql,
     markOf,
     /** As if the computer had been started anew since: the process that was let in ran before that. */
@@ -106,5 +126,6 @@ export async function runner(t, { cwd = "/", env = {}, script = "" } = {}) {
   });
   return { pid: child.pid, stop, said: text.split("\n").slice(0, -2) };
 }
+const RUN_WORKER = fileURLToPath(new URL("./run-worker.mjs", import.meta.url));
 const WORKER = fileURLToPath(new URL("./attempt-worker.mjs", import.meta.url));
 export const attemptWorker = (t, work, stopAt) => startWorker(t, "run", { work, stopAt }, WORKER);

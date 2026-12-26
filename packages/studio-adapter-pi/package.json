@@ -2,12 +2,13 @@
   "name": "studio-adapter-pi",
   "version": "0.1.0",
   "private": true,
-  "description": "Reads Pi sessions for Studio without ever writing them: branches, source references, events, and what this Pi version can be trusted to do.",
+  "description": "Pi for Studio: reads sessions without ever writing them, says what this Pi version can be trusted to do, and runs a session of its own for an attempt.",
   "type": "module",
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./host": "./src/host.ts"
+    "./host": "./src/host.ts",
+    "./runs": "./src/runs.ts"
   },
   "imports": {
     "#core": "./src/core.ts",

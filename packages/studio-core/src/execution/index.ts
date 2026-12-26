@@ -1,6 +1,6 @@
 // Execution API, apart from the protocol's: what a person wants to have done, and
-// the attempts at it. No Agent runs yet: who works on an attempt is up to the caller.
-export { type Amounts, type Dimension, type Fate, LEASE_SECONDS, type Standing } from "#execution/attempt-rules.ts";
+// the attempts at it. Which agent works on one is up to the host that the caller gives.
+export { type Amounts, type Dimension, type Fate, LEASE_SECONDS, type RunOutcome, type Standing } from "#execution/attempt-rules.ts";
 export { type AttemptStatus, type Reservation, type Usage } from "#execution/attempt-records.ts";
 export {
   type Attempt, type AttemptRequest, type Claim, type ClaimOptions, type EndReport, type GiveUpOptions, type GivingUp, type Heard, type NoClaim, type RemoveTreeOptions, type Report, type TreeRemoval,
@@ -8,9 +8,12 @@ export {
 } from "#execution/attempts.ts";
 export { type NewLog, type TaskRestoring, type Upgrade, type UpgradeOptions, backupTasks, beginNewTaskLog, restoreTasks, upgradeTasks } from "#execution/copies.ts";
 export { EXECUTION_FILE, executionDatabase } from "#execution/database.ts";
+export { type Handoff } from "#execution/handoff.ts";
 export { type Basis } from "#execution/git.ts";
 export { ATTEMPT_VARIABLE } from "#execution/processes.ts";
 export { type ReconcileAction, type Reconciled, type Reconciliation, reconcileAttempts } from "#execution/reconcile.ts";
+export { type RunEnd, type RunnerOptions, runAttempt } from "#execution/runner.ts";
+export { type NoRun, type Run, type RunEvent, type RunPreview, type RunRequest, type RunStart, type StopOptions, type Stopping, previewRun, readRun, startRun, stopAttempt } from "#execution/runs.ts";
 export { type Snapshot, type StepOptions, type StepResult } from "#execution/steps.ts";
 export { type TaskContent, readTaskFile, taskFileOf } from "#execution/task-content.ts";
 export { type Lack, type TaskState, type Wait } from "#execution/task-rules.ts";

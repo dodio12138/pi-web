@@ -1,6 +1,6 @@
 // Attempts at tasks (M4-ADR-0049 to 0051): claiming a task for one, what is at
 // work and what became of it, giving one up, and what a process that works on
-// one has to say. No Agent is started here; that comes with ST-403.
+// one has to say. The runs themselves are in runs.ts.
 //
 // A task's text is the person's own, and so are the names of files, so no error
 // repeats them.
@@ -11,7 +11,7 @@ import { createId, isId, type StudioId } from "#protocol/ids.ts";
 import { withStudioLock } from "#project/write-lock.ts";
 import { assertReader, hidden } from "#registry/projects.ts";
 import { readStudio } from "#registry/studio.ts";
-import { type Amounts, type Evidence, type Fate, LEASE_SECONDS, type Standing, WRITERS_PER_PROJECT, fateOf, roomOf, shareOf, standingOf } from "#execution/attempt-rules.ts";
+import { type Amounts, type Evidence, type Fate, LEASE_SECONDS, RUN_OUTCOMES, type RunOutcome, type Standing, WRITERS_PER_PROJECT, fateOf, roomOf, shareOf, standingOf } from "#execution/attempt-rules.ts";
 import {
   type AttemptRecord, type AttemptStatus, type Reservation, type TreeRecord, UNKNOWN_USE, type Usage, attemptFor, attemptRecords, endAttemptRecord, enqueue, finish, isLive, now, raiseFence, release, setTree, writeClaim, writersOf,
 } from "#execution/attempt-records.ts";
@@ -264,7 +264,7 @@ export async function giveUpAttempt({ projectId, attemptId, by, processesGone = 
     const found = attemptFor(handle, attemptId, projectId);
     // Somebody was let in, or was heard, since it was looked at.
     if (JSON.stringify([found.lease, found.attempt?.status]) !== JSON.stringify([record.lease, record.attempt?.status])) throw changed();
-    if (isLive(found)) endAttemptRecord(handle, found, "cancelled", fate === "neverBegan" ? null : UNKNOWN_USE, "giveBack");
+    if (isLive(found)) endAttemptRecord(handle, found, "cancelled", fate === "neverBegan" ? null : UNKNOWN_USE, "givenUp");
     release(handle, attemptId);
     if (finish(handle, "tree.make", attemptId) || found.tree === "making") {
       setTree(handle, attemptId, "removing");
@@ -283,6 +283,16 @@ export async function giveUpAttempt({ projectId, attemptId, by, processesGone = 
   const taskState = await keptExecution.change(studioRoot, change);
   if (record.tree === "making") await withStudioLock(studioRoot, () => carryOut(options, attemptId)).catch(() => {});
   return { status: "changed", isWritten: true, attempt, taskState };
+}
+/** Writes down that an attempt is over, when that is known. */
+export async function writeOver(studioRoot: string, { record: { place: { attemptId } }, fate }: Observed): Promise<void> {
+  await keptExecution.change(studioRoot, (handle) => {
+    const [found] = attemptRecords(handle, null, "workspaces.attempt_id = ?", attemptId);
+    // A person has given it up since. That it is over cannot change any more.
+    if (!found?.lease) return;
+    if (isLive(found)) endAttemptRecord(handle, found, "interrupted", fate === "neverBegan" ? null : UNKNOWN_USE);
+    release(handle, attemptId);
+  });
 }
 const changed = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "attempt.changed" }] }, { message: "Something has happened to this attempt since it was looked at. Look at it again." });
 
@@ -344,15 +354,15 @@ export interface Report {
 export type Heard = "accepted" | "late";
 
 /** The attempt, if this fence is still the one that counts. */
-function current(handle: ReadHandle, { attemptId, fence }: Report): AttemptRecord | null {
+export function current(handle: ReadHandle, { attemptId, fence }: Report): AttemptRecord | null {
   const [record] = attemptRecords(handle, null, "workspaces.attempt_id = ?", attemptId);
   return record?.lease && record.attempt?.fence === fence ? record : null;
 }
-function assertReport({ attemptId, fence }: Report): void {
+export function assertReport({ attemptId, fence }: Report): void {
   if (!isId("attempt", attemptId) || !Number.isSafeInteger(fence) || fence < 1) throw invalid([{ pointer: "", rule: "report.invalid" }], "Report");
 }
 /** Keeps what came too late, and gives that as the answer. */
-async function late({ studioRoot, attemptId, fence }: Report, content: object): Promise<"late"> {
+export async function late({ studioRoot, attemptId, fence }: Report, content: object): Promise<"late"> {
   if (await keptExecution.read(studioRoot, () => true)) {
     await keptExecution.change(studioRoot, (handle) => handle.run("INSERT INTO late_reports (attempt_id, fence, received_at, content) VALUES (?, ?, ?, ?)", attemptId, fence, now(), JSON.stringify(content)));
   }
@@ -366,7 +376,7 @@ const leaseTimes = () => { const time = Date.now(); return [new Date(time).toISO
  * nobody. `folder` is where the project is, and `env` goes to every process that
  * it starts.
  */
-export async function startAttempt({ pid = process.pid, ...report }: Report & { pid?: number }): Promise<{ heard: "accepted"; folder: string; env: Record<string, string>; expiresAt: string } | { heard: "late" }> {
+export async function startAttempt({ pid = process.pid, ...report }: Report & { pid?: number }): Promise<{ heard: "accepted"; folder: string; env: Record<string, string>; expiresAt: string; identity: ProcessIdentity } | { heard: "late" }> {
   assertReport(report);
   const { studioRoot, attemptId } = report;
   const isOpen = (record: AttemptRecord | null) => record?.attempt?.status === "claimed" && record.lease?.process === null;
@@ -382,7 +392,7 @@ export async function startAttempt({ pid = process.pid, ...report }: Report & { 
     handle.run("UPDATE attempts SET status = 'running', started_at = ? WHERE attempt_id = ?", renewedAt, attemptId);
     return true;
   });
-  return isIn ? { heard: "accepted", folder: resolve(record.place.path, record.place.prefix), env: { [ATTEMPT_VARIABLE]: attemptId }, expiresAt } : { heard: await late(report, { said: "start" }) };
+  return isIn ? { heard: "accepted", folder: resolve(record.place.path, record.place.prefix), env: { [ATTEMPT_VARIABLE]: attemptId }, expiresAt, identity } : { heard: await late(report, { said: "start" }) };
 }
 
 /** Says that the process is still there. To be done well before `LEASE_SECONDS` are over; also after that it counts, as long as nobody has given the attempt up. */
@@ -398,25 +408,29 @@ export async function renewLease(report: Report): Promise<Heard> {
 }
 
 export interface EndReport extends Report {
-  /** A success is not among them yet: that is for the acceptance of ST-405 to judge. */
-  outcome: "failed" | "interrupted";
+  /** What became of the run. That its work is right is not among them: that is for the acceptance of ST-405 to judge. */
+  outcome: RunOutcome;
+  /** A short name for what was in the way. */
+  reason?: string;
   /** Whole numbers, or null for what is not known. */
   used: Usage;
 }
 /**
  * The last word of whoever works on an attempt, after stopping all that was
  * started. The place is not free by that: only when no process of it is seen any
- * more, which reconciling finds out.
+ * more, which reconciling finds out. When a person has asked before to stop it,
+ * it was cancelled, whatever it ended with.
  */
-export async function endAttempt({ outcome, used, ...report }: EndReport): Promise<Heard> {
+export async function endAttempt({ outcome, reason, used, ...report }: EndReport): Promise<Heard> {
   assertReport(report);
   const amounts: unknown[] = [used?.minutes, used?.tokens];
-  if (!["failed", "interrupted"].includes(outcome) || !amounts.every((amount) => amount === null || (Number.isSafeInteger(amount) && (amount as number) >= 0))) throw invalid([{ pointer: "", rule: "report.invalid" }], "Report");
+  if (!RUN_OUTCOMES.includes(outcome) || !amounts.every((amount) => amount === null || (Number.isSafeInteger(amount) && (amount as number) >= 0))) throw invalid([{ pointer: "", rule: "report.invalid" }], "Report");
   const { minutes, tokens } = used;
   const isHeard = await keptExecution.read(report.studioRoot, () => true) && await keptExecution.change(report.studioRoot, (handle) => {
     const record = current(handle, report);
     if (record?.attempt?.status !== "running") return false;
-    endAttemptRecord(handle, record, outcome, { minutes, tokens }, "interrupt");
+    const isStopped = handle.get("SELECT 1 FROM stop_requests WHERE attempt_id = ?", report.attemptId) !== undefined;
+    endAttemptRecord(handle, record, isStopped ? "cancelled" : outcome, { minutes, tokens }, isStopped ? null : reason);
     return true;
   });
   return isHeard ? "accepted" : late(report, { said: "end", outcome, used: { minutes, tokens } });

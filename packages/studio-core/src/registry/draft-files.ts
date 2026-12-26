@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { compareCodeUnits } from "#protocol/canonical.ts";
 import { StudioError } from "#protocol/errors.ts";
 import { assertSupportedPlatform, withFileInsideRoot } from "#protocol/fs-path.ts";
-import { exclusionRule, isSecretName } from "#protocol/file-names.ts";
+import { exclusionRule, holdsPrivateKey, isSecretName } from "#protocol/file-names.ts";
 import type { TreeEntry } from "#protocol/manifest.ts";
 import { pathSetIssues, relativePathProblem, type PathEntry } from "#protocol/path.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
@@ -58,8 +58,6 @@ export interface DraftFiles {
 
 const CHUNK_BYTES = 256 * 1024;
 
-const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----/;
-const PRIVATE_KEY_WORDS = "PRIVATE KEY";
 /** Longer than any header above, so one cut by a chunk border is still seen. */
 const PRIVATE_KEY_OVERLAP = 128;
 
@@ -251,7 +249,7 @@ function privateKeyScan() {
     add(chunk: Uint8Array) {
       if (found) return;
       const window = Buffer.concat([tail, chunk]);
-      found = window.includes(PRIVATE_KEY_WORDS) && PRIVATE_KEY.test(window.toString("latin1"));
+      found = holdsPrivateKey(window);
       tail = window.subarray(-PRIVATE_KEY_OVERLAP);
     },
     get found() {

@@ -143,6 +143,70 @@ export const executionDatabase = defineDatabase({
         content TEXT NOT NULL
       ) STRICT;
     `,
+  }, {
+    version: 3,
+    name: "runs, their events, and requests to stop",
+    sql: `
+      -- The same table with one more status, which SQLite can only change by making it anew.
+      CREATE TABLE attempts_3 (
+        attempt_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        number INTEGER NOT NULL CHECK (number >= 1),
+        fence INTEGER NOT NULL CHECK (fence >= 1),
+        -- 'completed': its run ended by itself. That proves nothing about the work.
+        status TEXT NOT NULL CHECK (status IN ('claimed', 'running', 'completed', 'failed', 'interrupted', 'cancelled')),
+        claimed_at TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT CHECK ((ended_at IS NULL) = (status IN ('claimed', 'running'))),
+        basis TEXT NOT NULL,
+        UNIQUE (task_id, number),
+        UNIQUE (project_id, fence),
+        FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, task_id),
+        FOREIGN KEY (task_id, revision) REFERENCES task_revisions(task_id, revision)
+      ) STRICT;
+      INSERT INTO attempts_3 SELECT attempt_id, project_id, task_id, revision, number, fence, status, claimed_at, started_at, ended_at, basis FROM attempts;
+      DROP TABLE attempts;
+      ALTER TABLE attempts_3 RENAME TO attempts;
+      CREATE UNIQUE INDEX attempt_live ON attempts(task_id) WHERE status IN ('claimed', 'running');
+
+      -- One session of a host for an attempt. There is one at most, because only one process is ever let in.
+      CREATE TABLE runs (
+        run_id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(attempt_id),
+        started_at TEXT NOT NULL,
+        -- JSON: which host, model and rules.
+        profile TEXT NOT NULL,
+        -- JSON: exactly what the agent was told.
+        handoff TEXT NOT NULL,
+        -- The host's own ID and file. What was said is only there.
+        session_id TEXT,
+        session_path TEXT CHECK ((session_path IS NULL) = (session_id IS NULL)),
+        outcome TEXT CHECK (outcome IN ('finished', 'failed', 'cancelled', 'limit', 'interrupted')),
+        reason TEXT,
+        ended_at TEXT CHECK ((ended_at IS NULL) = (outcome IS NULL))
+      ) STRICT;
+      CREATE TRIGGER run_stays BEFORE UPDATE OF run_id, attempt_id, started_at, profile, handoff ON runs BEGIN SELECT RAISE(ABORT, 'what a run began with never changes'); END;
+
+      -- What happened in a run, in the order in which it was told. Names what is in the host's session, and repeats nothing of it.
+      CREATE TABLE run_events (
+        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        seq INTEGER NOT NULL CHECK (seq >= 1),
+        -- The same for the same event, however often it is told.
+        event_key TEXT NOT NULL,
+        type TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (run_id, seq),
+        UNIQUE (run_id, event_key)
+      ) STRICT;
+      CREATE TRIGGER run_event_stays BEFORE UPDATE ON run_events BEGIN SELECT RAISE(ABORT, 'an event never changes'); END;
+
+      -- A person wants an attempt to stop. Whoever works on it looks here.
+      CREATE TABLE stop_requests (attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), requested_at TEXT NOT NULL) STRICT;
+    `,
   }],
 });
 
@@ -161,7 +225,8 @@ export const keptExecution = keptDatabase({
   // The work tree of an attempt stays, and with it what says who may be writing there.
   settle: (db, deleted) => db.remove((handle) => {
     for (const id of deletedTasks(handle, deleted)) {
-      for (const table of ["reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
+      handle.run("DELETE FROM run_events WHERE run_id IN (SELECT run_id FROM runs JOIN attempts USING (attempt_id) WHERE task_id = ?)", id);
+      for (const table of ["runs", "stop_requests", "reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
       for (const table of ["attempts", "task_edges", "task_revisions", "tasks"]) handle.run(`DELETE FROM ${table} WHERE task_id = ?`, id);
     }
   }),

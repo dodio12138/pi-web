@@ -192,3 +192,20 @@ SDK 路径简写：`sdk/` = `node_modules/@earendil-works/pi-coding-agent/dist/c
 | 会话目录 | `SessionManager.create` 时创建 | 第一次写文件时才创建 | 只影响测试的准备步骤 |
 
 没有重测：第 9 节中没有测试的条目，以及第 11 节列出的未知项。
+
+## 13. ST-403 新增（2026-12-26，Pi 1.11.0）
+
+证据是 `packages/studio-adapter-pi/test/run.test.mjs`（真实 SDK，本机假模型，只测 `openai-completions`），以及读过的实现（标 contract-confirmed）。
+
+| 项目 | 级别 | 结果 |
+|---|---|---|
+| 会话的全部模型请求经过 `session.agent.streamFunction` | runtime-tested | 普通请求、自动重试和自动压缩的总结都经过它，请求数与服务器收到的相同。扩展的钩子看不到总结（第 4 节），这里能看到。总结用另一个 `sessionId` |
+| 不经过它的请求 | contract-confirmed | 缓存续期（`cacheWarming`，默认 `idle`）直接调用 `ModelRuntime`；HTTP 客户端自己的重试（`retry.provider.maxRetries`）在它下面。两者都能用设置关掉 |
+| 用量没有报告 | runtime-tested | Pi 从全 0 开始，所以“没有报告”与 0 分不开；当作不知道。中断的回答可能只有一部分用量 |
+| `createAgentSession` 接受自己的 `ResourceLoader` | runtime-tested | 给一个空的，项目和人的扩展、设置、MCP、`SYSTEM.md`、`AGENTS.md`、Skill 都不加载，信任与否都一样。`DefaultResourceLoader` 没有不读 `SYSTEM.md` 的选项 |
+| 不存在的工具 | runtime-tested | 不触发 `tool_call`；活动工具的 `directCallError` 可以给出原因 |
+| 工具的 `operations` | runtime-tested | `read`、`ls`、`find`、`edit`、`write` 可以换掉对磁盘的访问。`grep` 只能换掉“是不是文件夹”，内容总由 ripgrep 读；没有安装时 Pi 会下载 ripgrep 和 fd |
+| 会话文件 | runtime-tested | 有第一条用户消息时才写；此前的条目那时一起写入 |
+| 项目的 `sessionDir` | contract-confirmed | Pi 的命令行在信任以前就读它；`SessionManager.create` 不读 |
+
+第 10 节的能力值不变：它们说的是读取人的会话，不是 Studio 自己的运行。

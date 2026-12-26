@@ -75,7 +75,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - Were this ever to run inside Pi Web's process, the rule above for the lock file would have to cover `context.sqlite`, too: closing another handle of it in the same process drops SQLite's locks.
 
 ## Tasks in the Studio
-- `packages/studio-core/src/execution/` keeps what a person wants done, and the attempts at it, in `.studio/db/execution.sqlite` ([ADR 0047](../architecture/m4/adr/0047-tasks.md), [0048](../architecture/m4/adr/0048-states-and-dependencies.md)). No Agent runs yet, and only the command line uses it.
+- `packages/studio-core/src/execution/` keeps what a person wants done, and the attempts at it, in `.studio/db/execution.sqlite` ([ADR 0047](../architecture/m4/adr/0047-tasks.md), [0048](../architecture/m4/adr/0048-states-and-dependencies.md)). Only the command line uses it.
 - It is authoritative, like `context.sqlite`, and both go through `storage/kept-database.ts` and `kept-copies.ts`: no way around `keptExecution.read()` and `change()`. A new table is a new migration; one that points at a task also belongs into `settle` of `execution/database.ts`, or deleting fails its check.
 - `blocked` is computed and never stored. A step from one state to another goes into the one table of `task-rules.ts`, with who may take it; no command and no state that nothing can reach without saying so.
 - Which fields void a release and a proof is said by `isSameContract()` alone. A new field of a task goes into `CONTRACT` or is left out on purpose; `test/task-rules.test.mjs` asks for each.
@@ -88,6 +88,18 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - A process is let in by `startAttempt()` before it does anything. It writes a mark beside the work tree first, because the database may be an older one. Every process that is started for an attempt gets the `env` that it returns.
 - Use that is not known is `unknown` and counts whole. Never show it as 0.
 - A task's text may be in no error and no log. Stored revisions are not checked again when they are read: a rule that becomes stricter must not make old ones unreadable.
+
+## Runs of an attempt
+- `scripts/studio-run.mjs` is a process of its own that works on one attempt and outlives whoever started it ([ADR 0052](../architecture/m4/adr/0052-runs.md)). The core knows the host by `protocol/run.ts` only; `packages/studio-adapter-pi/src/runs.ts` is Pi. An attempt is run once, and nothing starts one again by itself.
+- A session of a run finds nothing by itself: no extension, setting, MCP server, prompt or AGENTS.md, neither the project's nor the person's. Do not go back to `DefaultResourceLoader`, whose `no…` options leave some of it. What a run shall load is handed to it.
+- No tool touches a file but with the hands of the gate ([ADR 0053](../architecture/m4/adr/0053-the-gate.md)). A new tool goes into `ACTIONS` and gets its work done by `Hands`; a new kind of action goes into `gate-rules.ts`. Pi's own `grep` reads past any gate, and Pi downloads it when it is missing. Whatever is not known is a no.
+- A path is judged by `realpath`, right before and right after it is opened. Never compare what the model wrote.
+- What the agent is told comes from `handoffOf()` alone, which is pure ([ADR 0054](../architecture/m4/adr/0054-handoff.md)). Another word needs another `HANDOFF_VERSION`. Names of files and what is known of earlier attempts stay JSON; only the task's own text is the person's.
+- Every request to a model passes `beforeRequest()` and is written down before it is sent ([ADR 0055](../architecture/m4/adr/0055-limits-and-ends.md)). Pi's cache warming and its HTTP client's own retries go another way, so they stay off. Use that the provider did not report is unknown; the estimate only decides when to stop.
+- Events are only added, each with a key that is the same however often it is told. They name entries of Pi's session and repeat nothing of it.
+- An end is written by `endAttemptRecord()` alone, for the attempt, its run and its task. `finished` says that the session stopped by itself, and leads to `review`.
+- `stopAttempt()` says "stopped" only after another look. A request to stop is a row that the runner looks for each second; a signal goes only to a process that is known by more than its PID, or that carries `STUDIO_ATTEMPT`.
+- `test/support/fake-host.mjs` is a host without a model, and `run-worker.mjs` a runner with it that can be killed at each step. The real SDK is in `packages/studio-adapter-pi/test/run.test.mjs`. A test may ask no model but the one of `model-server.mjs`.
 
 ## Tests
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.

@@ -7,8 +7,8 @@ import { StudioError, toStudioError } from "#protocol/errors.ts";
 import type { StudioId } from "#protocol/ids.ts";
 import { withStudioLock } from "#project/write-lock.ts";
 import { readProjects } from "#registry/projects.ts";
-import { type AttemptRecord, UNKNOWN_USE, attemptRecords, endAttemptRecord, isLive, raiseFence, release, writePlace } from "#execution/attempt-records.ts";
-import { type Attempt, attemptOf, observe, treesOfProject } from "#execution/attempts.ts";
+import { type AttemptRecord, attemptRecords, raiseFence, writePlace } from "#execution/attempt-records.ts";
+import { type Attempt, attemptOf, observe, treesOfProject, writeOver } from "#execution/attempts.ts";
 import { type ReadHandle, keptExecution } from "#execution/database.ts";
 import { type Repository, repositoryOf } from "#execution/git.ts";
 import { type StepOptions, type StepResult, carryOut } from "#execution/steps.ts";
@@ -84,16 +84,8 @@ export async function reconcileAttempts({ apply = false, ...options }: StepOptio
     const attempts: Reconciled[] = [];
     for (const [index, one] of observed.entries()) {
       const wasUnknown = index < strangers.length;
-      const { record, standing, fate } = one;
-      if (apply && !wasUnknown && standing === "over") {
-        await keptExecution.change(studioRoot, (handle) => {
-          const [found] = attemptRecords(handle, null, "workspaces.attempt_id = ?", record.place.attemptId);
-          // A person has given it up since. That it is over cannot change any more.
-          if (!found?.lease) return;
-          if (isLive(found)) endAttemptRecord(handle, found, "interrupted", fate === "neverBegan" ? null : UNKNOWN_USE, "interrupt");
-          release(handle, record.place.attemptId);
-        });
-      }
+      const { record, standing } = one;
+      if (apply && !wasUnknown && standing === "over") await writeOver(studioRoot, one);
       const action = standing === "over" ? "closed" : standing === "quarantined" ? "person" : record.pending.length > 0 ? "repeated" : "none";
       attempts.push({ attempt: attemptOf(one), action, wasUnknown });
     }
