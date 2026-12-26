@@ -16,8 +16,9 @@ import {
   type AttemptRecord, type AttemptStatus, type Reservation, type TreeRecord, UNKNOWN_USE, type Usage, attemptFor, attemptRecords, endAttemptRecord, enqueue, finish, isLive, now, raiseFence, release, setTree, writeClaim, writersOf,
 } from "#execution/attempt-records.ts";
 import { type ReadHandle, type WriteHandle, keptExecution } from "#execution/database.ts";
-import { type Basis, basisOf, treesOf } from "#execution/git.ts";
+import { type Basis, basisOf, isIn, treesOf } from "#execution/git.ts";
 import { ATTEMPT_VARIABLE, type ProcessIdentity, identityOf, lookAround, sightingOf } from "#execution/processes.ts";
+import { decisionsOf, isHeld, resultsOf } from "#execution/result-records.ts";
 import { type Snapshot, type StepOptions, type StepResult, carryOut } from "#execution/steps.ts";
 import { type CurrentTask, type Tasks, inOrder, stateOf, stepFrom } from "#execution/task-rules.ts";
 import { type ListedTask, assertPerson, changedMeanwhile, currentTasks, damaged, listed, taskFor, writeState } from "#execution/tasks.ts";
@@ -52,7 +53,7 @@ export async function observe(records: readonly AttemptRecord[]): Promise<Observ
     const seen = machine && sightingOf(machine, place.attemptId, known);
     const fate = fateOf({ ...evidence, seen: seen && { boot: machine.boot, running: seen.running.length, traces: seen.traces.length } });
     const standing = standingOf({
-      hasLease: true, isLive: isLive(record), gaveWord: attempt !== null && !isLive(record), isTreeMade: record.tree !== "making", isOverdue: lease.expiresAt !== null && lease.expiresAt < now(),
+      hasLease: true, isLive: isLive(record), gaveWord: attempt !== null && !isLive(record) && lease.work === "run", isTreeMade: record.tree !== "making", isOverdue: lease.expiresAt !== null && lease.expiresAt < now(),
     }, fate);
     const processes = seen ? [...seen.running.map(({ pid }) => ({ pid, isCertain: true })), ...seen.traces.map(({ pid }) => ({ pid, isCertain: false }))] : [];
     found.push({ record, fate, standing, processes, tree });
@@ -86,6 +87,8 @@ export interface Attempt {
   isOverdue: boolean;
   /** It waits for a person: see `listApprovals`. */
   isAsking: boolean;
+  /** The attempt has ended, and Studio runs the checks of its task there. */
+  isChecking: boolean;
   limits: Reservation[];
 }
 export function attemptOf({ record: { place, tree: recorded, lease, attempt, isAsking }, standing, fate, processes, tree }: Observed): Attempt {
@@ -93,7 +96,7 @@ export function attemptOf({ record: { place, tree: recorded, lease, attempt, isA
   return {
     attemptId, projectId, taskId: attempt?.taskId ?? null, taskRevision: attempt?.revision ?? null, number: attempt?.number ?? null, fence: attempt?.fence ?? null, status: attempt?.status ?? null, standing, fate, processes, path, branch,
     commit: attempt?.basis.commit ?? null, tree: recorded === "ready" && !tree.hasFolder ? "gone" : recorded, claimedAt: attempt?.claimedAt ?? null, startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null,
-    renewedAt: lease?.renewedAt ?? null, isOverdue: Boolean(lease?.expiresAt && lease.expiresAt < now()), isAsking, limits: attempt?.reservations ?? [],
+    renewedAt: lease?.renewedAt ?? null, isOverdue: Boolean(lease?.expiresAt && lease.expiresAt < now()), isAsking, isChecking: lease?.work === "check", limits: attempt?.reservations ?? [],
   };
 }
 
@@ -128,12 +131,14 @@ export interface ClaimOptions extends StepOptions {
   /** The one that the person has seen. Needed with `taskId`. */
   revision?: number;
   by: "human";
-  /** Any name that Git knows for it. Without it, the one that is checked out in the project. */
+  /** Any name that Git knows for it. Without it, the result with which the person wanted to go on, or else the commit that is checked out in the project. */
   commit?: string;
+  /** The person knows that the attempt begins without accepted work that the task depends on. */
+  unmerged?: boolean;
   apply?: boolean;
 }
-/** `nothingReady`: no task can be started. `room`: the attempts so far have used up the limits. `writer`: others have the project. `unknownTree`: work trees of attempts that the database does not know. */
-export type NoClaim = "nothingReady" | "notReady" | "room" | "writer" | "unknownTree";
+/** `nothingReady`: no task can be started. `room`: the attempts so far have used up the limits. `writer`: others have the project. `unknownTree`: work trees of attempts that the database does not know. `unmerged`: the commit does not have accepted work that the task depends on; see `standsOn` of the basis. */
+export type NoClaim = "nothingReady" | "notReady" | "room" | "writer" | "unknownTree" | "unmerged";
 export interface Claim {
   /** `failed`: it was claimed, but its work tree could not be made, so the attempt has ended before it began. `unfinished`: that is still to be done. */
   status: "claimed" | "refused" | "failed" | "unfinished";
@@ -153,7 +158,15 @@ export interface Claim {
   error?: StudioError;
 }
 
-interface Choice { task: CurrentTask | null; tasks: Tasks; share: Amounts | null; why: NoClaim | null; others: StudioId<"attempt">[] }
+interface Choice { task: CurrentTask | null; tasks: Tasks; share: Amounts | null; why: NoClaim | null; others: StudioId<"attempt">[]; goesOn: (NonNullable<Basis["goesOn"]> & { commit: string }) | null; standsOn: Omit<NonNullable<Basis["standsOn"]>[number], "isIn">[] }
+
+/** The result with which a person wanted the next attempt to go on. What they said later counts instead. */
+function goingOn(handle: ReadHandle, taskId: string): Choice["goesOn"] {
+  const last = decisionsOf(handle, taskId).at(-1);
+  if (last?.decision !== "sentBack" || !last.goesOn) return null;
+  const { commit, base, resultId } = resultsOf(handle, last.attemptId).find((one) => one.resultId === last.resultId)!;
+  return { commit, base, resultId, attemptNumber: attemptFor(handle, last.attemptId, null).attempt!.number };
+}
 
 /** Whether there may be another attempt, and at which task. Asked once to show it, and again in the transaction that writes it. */
 function choose(handle: ReadHandle, { projectId, taskId, revision }: Pick<ClaimOptions, "projectId" | "taskId" | "revision">, trees: readonly StudioId<"attempt">[]): Choice {
@@ -168,12 +181,13 @@ function choose(handle: ReadHandle, { projectId, taskId, revision }: Pick<ClaimO
     const ready = inOrder([...tasks.values()].filter(({ state }) => ["draft", "ready", "active", "review"].includes(state))).filter((one) => stateOf(one, tasks) === "ready");
     task = ready.find(shareFor) ?? ready[0] ?? null;
   }
-  if (!task) return { task, tasks, share: null, why: "nothingReady", others: [] };
+  if (!task) return { task, tasks, share: null, why: "nothingReady", others: [], goesOn: null, standsOn: [] };
   const share = shareFor(task);
   const writers = writersOf(handle, task.projectId);
   const unknown = trees.filter((id) => !handle.get("SELECT 1 FROM workspaces WHERE attempt_id = ?", id));
   const why = stateOf(task, tasks) !== "ready" ? "notReady" : !share ? "room" : writers.length >= WRITERS_PER_PROJECT ? "writer" : unknown.length > 0 ? "unknownTree" : null;
-  return { task, tasks, share, why, others: why === "writer" ? writers : why === "unknownTree" ? unknown : [] };
+  const standsOn = task.content.dependencies.flatMap(({ taskId: on }) => { const accepted = tasks.get(on)?.accepted; return accepted ? [{ taskId: on, resultId: accepted.resultId, commit: accepted.commit }] : []; });
+  return { task, tasks, share, why, others: why === "writer" ? writers : why === "unknownTree" ? unknown : [], goesOn: goingOn(handle, task.taskId), standsOn };
 }
 
 /** The attempts of a project whose work trees Git knows, also those that no database does. */
@@ -191,7 +205,7 @@ export async function treesOfProject(studioRoot: string, projectId: StudioId<"pr
  * work tree has to be made. That is done afterwards, and if it cannot be, the
  * attempt is taken back. Nothing is run in it.
  */
-export async function claimTask({ projectId, taskId, revision, by, commit, apply = false, ...options }: ClaimOptions): Promise<Claim> {
+export async function claimTask({ projectId, taskId, revision, by, commit, unmerged = false, apply = false, ...options }: ClaimOptions): Promise<Claim> {
   const { studioRoot } = options;
   assertPerson(by);
   if (taskId === undefined ? !isId("project", projectId) : revision === undefined) throw invalid([{ pointer: taskId === undefined ? "/projectId" : "/revision", rule: "claim.incomplete" }], "Claim");
@@ -204,16 +218,29 @@ export async function claimTask({ projectId, taskId, revision, by, commit, apply
   if (first.why) return { ...nothing, why: first.why, task: listed(first.task, first.tasks), others: first.others };
   const { projectId: owner } = first.task;
 
-  const { repository, basis } = await basisOf({ studioRoot, projectId: owner, commit });
+  const goesOn = commit === undefined ? first.goesOn : null;
+  const { repository, basis: found } = await basisOf({ studioRoot, projectId: owner, commit: commit ?? goesOn?.commit });
+  // Accepted is not merged: whoever builds on it has to have it.
+  const standsOn: NonNullable<Basis["standsOn"]> = [];
+  for (const one of first.standsOn) standsOn.push({ ...one, isIn: await isIn(repository.directory, one.commit, found.commit) });
+  const basis: Basis = { ...found, ...(goesOn ? { goesOn: { resultId: goesOn.resultId, attemptNumber: goesOn.attemptNumber, base: goesOn.base } } : {}), ...(standsOn.length > 0 ? { standsOn } : {}) };
+  const isLacking = !unmerged && standsOn.some((one) => !one.isIn);
   // Git first and the database after it: a tree that was made meanwhile has been written down before.
   const trees = (await treesOfProject(studioRoot, owner, repository.directory)).map(({ attemptId }) => attemptId);
   const answer = ({ task, tasks, share, why, others }: Choice, more: Partial<Claim> = {}): Claim =>
     ({ ...nothing, status: why ? "refused" : "claimed", why, task: task && listed(task, tasks), others, share, basis, place: repository.place, ...more });
-  if (!apply) return answer((await keptExecution.read(studioRoot, (handle) => choose(handle, asked, trees)))!);
+  const decide = (handle: ReadHandle): Choice => {
+    const choice = choose(handle, asked, trees);
+    if (choice.why) return choice;
+    // Something was accepted, or sent back, since it was looked at.
+    if (JSON.stringify([choice.goesOn, choice.standsOn]) !== JSON.stringify([first.goesOn, first.standsOn])) throw changedMeanwhile();
+    return isLacking ? { ...choice, why: "unmerged" } : choice;
+  };
+  if (!apply) return answer((await keptExecution.read(studioRoot, decide))!);
 
   const attemptId = createId("attempt");
   const claim = await keptExecution.change(studioRoot, (handle) => {
-    const choice = choose(handle, asked, trees);
+    const choice = decide(handle);
     const { task, tasks, share, why } = choice;
     if (why) return answer(choice);
     const next = { ...task!, state: stepFrom(task!.state, "claim"), stateVersion: task!.stateVersion + 1 };
@@ -324,7 +351,7 @@ export async function removeAttemptTree({ attemptId, by, discard = false, apply 
   const attempt = attemptOf((await observe([record]))[0]);
   if (record.tree === "removed") return { status: "unchanged", isWritten: false, attempt, work: null };
   if (record.lease) return { status: "refused", isWritten: false, attempt, work: null };
-  const looked = await workIn(record.place).catch((error: unknown) => {
+  const looked = await isHeld(studioRoot, record.place).then((held) => workIn(record.place, held)).catch((error: unknown) => {
     if (discard && error instanceof StudioError) return null;
     throw error;
   });
@@ -425,7 +452,7 @@ export async function renewLease(report: Report): Promise<Heard> {
 }
 
 export interface EndReport extends Report {
-  /** What became of the run. That its work is right is not among them: that is for the acceptance of ST-405 to judge. */
+  /** What became of the run. That its work is right is not among them: that is for the review. */
   outcome: RunOutcome;
   /** A short name for what was in the way. */
   reason?: string;

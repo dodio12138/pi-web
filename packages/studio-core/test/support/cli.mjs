@@ -2,12 +2,17 @@
 import assert from "node:assert/strict";
 import { main } from "../../scripts/studio-cli.mjs";
 
-/** Runs one command, which must end with this code, and returns its JSON or its text. */
-export async function studio(args, code = 0) {
+/** The text of one command, which must end with this code. It may name folders of this machine. */
+export async function printed(args, code = 0) {
   let written = "";
   const add = (text) => { written += text; };
   const status = await main(args, { out: add, err: add });
   assert.equal(status, code, `${args.slice(0, 2).join(" ")}: ${written}`);
+  return written;
+}
+/** Runs one command, which must end with this code, and returns its JSON or its text. */
+export async function studio(args, code = 0) {
+  const written = await printed(args, code);
   assert.doesNotMatch(written, /\n\s+at |studio-storage/, "a stack trace or a private path");
   return args.includes("--json") ? JSON.parse(written) : written;
 }

@@ -3,8 +3,8 @@
 // Exit codes: 0 it is done, or the draft is valid and publishing it would work
 // or change nothing, or the project resolves; 1 the draft is not valid, the
 // directory does not say enough to make one, the request conflicts with what is
-// there, a task is not complete, its file not valid or not to be claimed now, or
-// it is certain that the project does not resolve like this; 2 the command line is wrong; 3 there is no
+// there, a task is not complete, its file not valid or not to be claimed now, a
+// check has failed, a result cannot be accepted or merged as it is, or it is certain that the project does not resolve like this; 2 the command line is wrong; 3 there is no
 // answer, only a part of one, or no permission, and the output says why.
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,8 +20,8 @@ import {
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import {
-  COMMAND_POLICY, answerApproval, backupTasks, beginNewTaskLog, cancelTask, claimTask, createTask, deleteTask, giveUpAttempt, listApprovals, listAttempts, listTasks, marksOf, orderTasks, previewRun, readApproval, readAttempt, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
-  shownText, stopAttempt, takeBackApproval, taskFileOf, textOf, upgradeTasks, wordsOf,
+  COMMAND_POLICY, acceptResult, answerApproval, backupTasks, beginNewTaskLog, cancelTask, checkResult, claimTask, collectResult, createTask, deleteTask, giveUpAttempt, judgeCriterion, listApprovals, listAttempts, listTasks, marksOf, orderTasks, previewMerge, previewRun, readApproval, readAttempt, readChanges, readReview, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
+  sendBack, shownText, stopAttempt, takeBackApproval, takeUpResult, taskFileOf, textOf, upgradeTasks, wordsOf,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
@@ -135,10 +135,11 @@ const USAGE = `Usage:
   studio task list --studio <root> [--project <id>]
   studio task order --project <id> --studio <root>
       what could be started now, and what waits for what
-  studio task claim --project <id> --studio <root> [--commit <commit>] [--apply]
-  studio task claim <task> --revision <number> --studio <root> [--project <id>] [--commit <commit>] [--apply]
+  studio task claim --project <id> --studio <root> [--commit <commit>] [--unmerged] [--apply]
+  studio task claim <task> --revision <number> --studio <root> [--project <id>] [--commit <commit>] [--unmerged] [--apply]
       shows what an attempt at the first task that is ready, or at this one, would start from and which of your files it would not have; with --apply it gets a Git work tree and a branch of its own. To let an Agent work in it: studio task run
-      <commit>: without it, the one that is checked out in the project
+      <commit>: without it, the result with which you wanted to go on when you sent it back, or else the one that is checked out in the project
+      --unmerged: also when that does not have accepted work that the task depends on
   studio task run <attempt> --model <provider>/<model> --studio <root> [--project <id>] [--apply]
       shows everything that Pi would be told, its limits and what it may do; with --apply a Pi session begins to work in the attempt's work tree, and goes on when this command ends. That costs money with a paid model
       <model>: as Pi names it; none is taken when you name none. Pi uses its own credentials for it
@@ -155,6 +156,26 @@ const USAGE = `Usage:
       --yes: once; --yes-for-run: also when Pi wants to run exactly the same again in this run; --note: a sentence for Pi
   studio task take-back <operation> --studio <root> [--project <id>] [--apply]
       takes back a --yes-for-run. What has begun goes on; to end that: studio task stop
+  studio task collect <attempt> --studio <root> [--project <id>] [--apply]
+      after an attempt has ended: makes a commit of what stands in its work tree, which you can look at, check and accept. Your branch and files stay as they are
+  studio task changes <attempt> --studio <root> [--project <id>] [--file <path>]
+      what that changes, what you should look at first before all others; --file: all of this one
+  studio task review <attempt> --studio <root> [--project <id>] [--criterion <name>]
+      how far each criterion of the task has passed for it, and what is in the way of accepting it; --criterion: every receipt of this one, with what was printed
+  studio task check <attempt> --digest <digest> --studio <root> [--project <id>] [--criterion <name>]... [--apply]
+      shows which checks of the task Studio would run on the result, and with --apply runs them with all your rights, and waits for them
+      without --criterion, all that have not passed yet
+  studio task judge <attempt> --digest <digest> --criterion <name> (--passed | --failed) --studio <root> [--note <text>] [--project <id>] [--apply]
+      says how a criterion stands that only you can judge
+  studio task accept <attempt> --revision <number> --digest <digest> --studio <root> [--project <id>] [--apply]
+      only when every criterion has passed for this very result, and it changes nothing that the task does not allow. Merges nothing
+  studio task send-back <attempt> --revision <number> --note <text> --studio <root> [--digest <digest>] [--go-on] [--project <id>] [--apply]
+      gives the task back for another attempt, which is told what you write in the note
+      --go-on: the next attempt begins from this result; without it, from your own commit. --digest: needed when there is a result
+  studio task take-up <attempt> --revision <number> --digest <digest> --studio <root> [--project <id>] [--apply]
+      puts the result of the last attempt up for review again, for the task as it says now, instead of another attempt
+  studio task merge-preview <attempt> --studio <root> [--project <id>]
+      what merging its result into what you have checked out would give, and the Git command for it. Studio merges nothing itself
   studio task attempts --studio <root> [--project <id>]
       what is at work, what became of the others, and where their work trees are
   studio task attempt <attempt> --studio <root> [--project <id>]
@@ -747,6 +768,11 @@ const CRITERIA = {
   command: ({ run, directory, timeoutSeconds }) => [`    runs ${JSON.stringify(run)}`, `    in ${directory ? `${directory}/` : "the project's root"}, for at most ${count(timeoutSeconds, "second")}`],
   file: ({ path }) => [`    there is a file ${path}`], manual: () => ["    you say so"],
 };
+/** Text that is not Studio's, of files or programs, in which nothing that is there goes unseen. */
+const seen = (text) => text.replaceAll("\t", "⇥   ").replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}]/gu, (character) => (character === "\n" ? character : `⟦U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}⟧`));
+/** The name of a file, on one line: with a line break in it, it could look like words of Studio. */
+const seenName = (name) => seen(name).replaceAll("\n", "⟦U+000A⟧");
+const seenLines = (text) => (text === "" ? [] : quotedLines(seen(text)));
 /** All that a task says, and nothing shortened: a person agrees to it. */
 function taskLines({ title, priority, objective, inputs, allowedChanges, criteria, dependencies, limits }) {
   return [
@@ -798,6 +824,8 @@ function taskDeletionResult(deletion) {
   const lines = status === "unchanged" ? ["It was deleted before. Nothing changed."] : [
     `${isWritten ? "Deleted for good" : "This would delete for good"}: ${oneLine(task.title)}, with ${count(task.revisions, "revision")}, of ${task.projectId}.`, ...dependentLines(task.dependents),
     ...(task.trees > 0 ? [`${count(task.trees, "work tree")} of its attempts ${task.trees === 1 ? "stays" : "stay"}, with ${task.trees === 1 ? "its branch" : "their branches"}. To remove one: studio task remove-tree <attempt>. See: studio task attempts`] : []),
+    ...(task.commits.length > 0 ? [`Studio ${isWritten ? "keeps" : "would keep"} these commits no longer. Those that are on no branch or tag of yours are lost when Git next cleans up; until then \`git branch <name> <commit>\` saves one:`, ...task.commits.map(({ commit, attemptId, isElsewhere }) => `  ${commit}  of ${attemptId}${isElsewhere ? ", also on a branch or tag" : ", NOWHERE ELSE"}`)] : []),
+    ...(task.unseen.length > 0 ? listed("The repository of these attempts is not there, so nobody knows which commits it keeps for them", task.unseen) : []), ...(isWritten && !deletion.isLetGo ? ["The repository still has names for its results. To take them away: studio task reconcile --studio <root> --apply"] : []),
     ...(task.sessions > 0 ? [`${count(task.sessions, "Pi session")} of its runs ${task.sessions === 1 ? "stays" : "stay"}. What Pi was told is in there, and so are the task's words. Delete ${task.sessions === 1 ? "it" : "them"} in Pi. Where: studio task show-run <attempt>`] : []),
     "Backups you made before still hold it, but restoring one does not bring it back. A file that you wrote it from is not touched.", ...(isWritten ? [] : [PREVIEWED]),
   ];
@@ -820,7 +848,7 @@ function taskRestoringResult(restoring) {
 
 const STANDINGS = {
   preparing: () => "its work tree is not complete; reconcile goes on with it", waiting: () => "its work tree is ready, and nobody has begun. To let Pi work in it: studio task run <attempt> --model <provider>/<model>",
-  running: ({ isOverdue, renewedAt, fate }) => `at work${isOverdue ? `, but silent since ${renewedAt}` : ""}${fate === "cannotLook" ? ", as far as it said itself" : ""}`,
+  running: ({ isOverdue, renewedAt, fate, isChecking }) => `${isChecking ? "it has ended, and Studio runs the checks of its task there" : "at work"}${isOverdue ? `, but silent since ${renewedAt}` : ""}${fate === "cannotLook" ? ", as far as it said itself" : ""}`,
   quarantined: () => "QUARANTINED: nobody can say whether something still writes there", over: () => "over; reconcile writes that down", closed: () => "nothing writes there any more",
 };
 const FATES = {
@@ -849,6 +877,10 @@ const missingLines = ({ changed, untracked, ignored, submodules, isSparse, lfsPo
 const NO_CLAIMS = {
   nothingReady: () => ["No task can be started now. See: studio task order"], notReady: ({ task }) => [`${taskName(task)} cannot be started yet.`, ...openLines(task)], room: ({ task }) => [`${taskName(task)}: its attempts have used up its limits. Raise them with: studio task revise`],
   writer: ({ others }) => [...listed("One attempt at a time may write for a project, and there is", others), "See: studio task attempts"],
+  unmerged: ({ task, basis }) => [
+    `${taskName(task)} depends on accepted work that is not in commit ${basis.commit}${basis.goesOn ? `, with which you wanted to go on from attempt ${basis.goesOn.attemptNumber}` : ""}:`, ...basis.standsOn.filter(({ isIn }) => !isIn).map(({ taskId, commit }) => `  ${taskId}, accepted as ${commit}`),
+    "Accepted is not merged. Merge it first, or name a commit that has it with --commit. See: studio task merge-preview <attempt>", "To begin without it all the same: --unmerged",
+  ],
   unknownTree: ({ others }) => [...listed("There are work trees of attempts that the database does not know, as after an older backup. Something may be running there", others), "First: studio task reconcile --apply"],
 };
 function claimResult(claim) {
@@ -856,9 +888,10 @@ function claimResult(claim) {
   if (why) return { code: 1, json: { claim }, lines: [...NO_CLAIMS[why](claim), "Nothing changed."] };
   const { commit, branch } = basis;
   const lines = [
-    `${taskName(task)}  revision ${task.revision}`, `Starts from commit ${commit}${branch === null ? "" : `, with you on ${oneLine(branch)}`}`, ...missingLines(basis),
+    `${taskName(task)}  revision ${task.revision}`, basis.goesOn ? `Goes on from the result of attempt ${basis.goesOn.attemptNumber}, commit ${commit}` : `Starts from commit ${commit}${branch === null ? "" : `, with you on ${oneLine(branch)}`}`,
+    ...(basis.standsOn?.some(({ isIn }) => !isIn) ? listed("WITHOUT this accepted work, on which the task depends", basis.standsOn.filter(({ isIn }) => !isIn).map(({ taskId, commit: missing }) => `${taskId}, ${missing}`)) : []), ...missingLines(basis),
     `Set aside for this attempt: ${count(share.minutes, "minute")} and ${count(share.tokens, "token")}`,
-    ...(isWritten ? [] : [`Its work tree would be a new folder in ${oneLine(place)}, on a new branch below studio/. Your own folder, branch, index and stash stay as they are.`, `To do exactly this:`, `  studio task claim ${task.taskId} --revision ${task.revision} --commit ${commit} --studio <root> --apply`, "Preview only: nothing was written."]),
+    ...(isWritten ? [] : [`Its work tree would be a new folder in ${oneLine(place)}, on a new branch below studio/. Your own folder, branch, index and stash stay as they are.`, `To do exactly this:`, `  studio task claim ${task.taskId} --revision ${task.revision}${basis.goesOn ? "" : ` --commit ${commit}`}${basis.standsOn?.some(({ isIn }) => !isIn) ? " --unmerged" : ""} --studio <root> --apply`, "Preview only: nothing was written."]),
   ];
   if (status === "claimed") return { code: 0, json: { claim }, lines: [...lines, ...(attempt ? attemptLines(attempt) : [])] };
   const known = error?.toPublic();
@@ -935,7 +968,7 @@ function runStartResult(start) {
   return { code: status === "started" ? 0 : 3, json: { start: plainPreview(start) }, lines: [...attemptLines(attempt), ...last[status]()] };
 }
 const RUN_ENDS = {
-  finished: "It ended by itself. That proves nothing about its work: look at it.", failed: "It failed", cancelled: "It was cancelled.", limit: "It was stopped at a limit", interrupted: "It was interrupted, and may have left something half done",
+  finished: "It ended by itself. That proves nothing about its work. To look at it: studio task collect <attempt>", failed: "It failed", cancelled: "It was cancelled.", limit: "It was stopped at a limit", interrupted: "It was interrupted, and may have left something half done",
 };
 const RUN_REASONS = {
   noAnswer: "nobody answered a question in time", processes: "a command left something running that could not be ended", minutes: "its minutes were over", tokens: "the next request would have gone over its tokens", signal: "the system or somebody ended its process", crashed: "there was a fault in the runner", ledger: "Studio could not write down what happened", start: "the session could not be opened",
@@ -1011,7 +1044,7 @@ function stoppingResult({ status, isWritten, attempt, outcome }) {
 const ACTIONS_TAKEN = {
   repeated: () => "What was left undone outside of the database:", closed: (isWritten) => (isWritten ? "Now closed." : "Would be closed: it is known that nothing of it is running."), none: () => "Nothing to do.", person: () => "Only you can decide this.",
 };
-const TOPICS = { "tree.make": "make the work tree", "tree.remove": "remove the work tree", "tree.discard": "remove the work tree with all in it" };
+const TOPICS = { "tree.make": "make the work tree", "tree.remove": "remove the work tree", "tree.discard": "remove the work tree with all in it", "refs.drop": "let go of the results of a deleted task" };
 const OUTCOMES_OF_STEPS = { done: "done", waiting: "not done, still to do", refused: "not possible" };
 const withPublic = ({ error, ...rest }) => ({ ...rest, ...(error ? { error: error.toPublic() } : {}) });
 const stepLines = ({ attemptId, topic, status, error, work }) => [`  ${attemptId}  ${TOPICS[topic]}: ${OUTCOMES_OF_STEPS[status]}`, ...(error ? [`    ${errorText(error.toPublic())}`] : []), ...(work ? ["    There is work in it that is nowhere else, so it stays."] : [])];
@@ -1040,6 +1073,157 @@ function treeRemovalResult({ status, isWritten, attempt, work, error }) {
     changed: () => [work === null && !isWritten ? "Nobody can say what is in it." : "Its branch stays if it has commits that are nowhere else.", isWritten ? "Removed." : PREVIEWED],
   };
   return { code: status === "refused" ? 1 : status === "unfinished" ? 3 : 0, json: { removal: { status, isWritten, attempt, work, ...(known ? { error: known } : {}) } }, lines: [...attemptLines(attempt), ...(work ? workLines(work) : []), ...last[status]()] };
+}
+
+const PROBLEMS = {
+  repository: "a repository of its own is in there. Its files or commits would be missing", privateKey: "it holds a private key", tooLarge: "it is larger than 100 MB", linkOutside: "it is a link that leads out of the work tree, or may",
+  unreadable: "it, or its name, cannot be read", notReversible: "Git would change its bytes, as with line ends of two kinds, and not give the same back",
+};
+const NO_RESULTS = {
+  notOver: () => ["Not yet: it is not known that nothing writes there any more. See above, and: studio task reconcile"], neverBegan: () => ["Nobody has worked in it, so there is nothing to look at."],
+  noTree: () => ["Its work tree is not there, or its repository does not know it. If the project was moved: studio project register --root <dir>"], noTask: () => ["Its task was deleted."],
+  problems: ({ content }) => ["Refused, because the result would lack these without anybody seeing it:", ...content.problems.map(({ path, rule }) => `  ${seenName(path)}  ${PROBLEMS[rule]}`), "Remove them from the work tree, let Git ignore them, or send the attempt back."],
+  tooMany: () => ["Refused: more than 20000 files are different. Most likely Git should ignore a folder that a tool has made."],
+};
+const boundedNames = (title, names, most = 20) => (names.length > 0 ? [`${title}:`, ...names.slice(0, most).map((name) => `  ${seenName(name)}`), ...(names.length > most ? [`  and ${names.length - most} more; --json has all`] : [])] : []);
+const leftOutNow = ({ ignored, studio, studioGone, system, submodules, notHere }) => [
+  ...boundedNames("NOT in the result, because Git ignores it", ignored), ...boundedNames("Not in it, because it is a file of the system", system), ...boundedNames("Not in it, because Studio put it there for the project's resources", studio),
+  ...boundedNames("Studio put these there, and they were REMOVED", studioGone), ...boundedNames("Submodules with something in them. What was changed inside is NOT in the result", submodules), ...boundedNames("Left as in the commit, because your sparse checkout does not have them", notHere),
+];
+const resultHead = (result) => [
+  `Result ${result.resultId}, ${result.recordedAt}`, `  commit ${result.commit}, made by Studio on top of ${result.base}`, `  files  ${result.tree}`, `  digest ${result.digest}`,
+  ...(result.changes.length === 0 ? ["  It changes NOTHING"] : []),
+  ...(result.ownCommits > 0 ? [`  The agent made ${count(result.ownCommits, "commit")} itself. Studio keeps ${result.ownCommits === 1 ? "it" : "them"} under refs/studio/${result.attemptId}/, but the result has only the files as they are now.`] : []),
+];
+const KINDS_OF_CHANGE = { added: "new", deleted: "deleted", changed: "changed", type: "another kind" };
+const CHANGE_WORDS = {
+  outside: "NOT ALLOWED by the task", check: "a check of the task names it", link: "a link", module: "another repository", program: "can be run", settings: "tools read it by themselves", instructions: "tells Agents what to do", testGone: "a test that is gone", testLess: "a test from which lines were taken",
+};
+const fileChangeLine = ({ path, kind, added, removed, before, after, marks }) => `  ${KINDS_OF_CHANGE[kind].padEnd(8)}${seenName(path)}${added === null ? "" : `  +${added} -${removed}`}${before && after && before.mode !== after.mode ? `  ${before.mode} → ${after.mode}` : ""}${marks.length > 0 ? `  (${marks.map((mark) => CHANGE_WORDS[mark]).join("; ")})` : ""}`;
+function collectingResult(collecting) {
+  const { status, why, isWritten, attempt, result, content } = collecting;
+  const last = why ? [...NO_RESULTS[why](collecting), "Nothing changed."]
+    : status === "unchanged" ? [...resultHead(result), "It is what stands in the work tree now. Nothing changed."]
+      : [...(result ? resultHead(result) : boundedNames("Would be different from where the attempt began", content.different)), ...leftOutNow(content), ...(content.different.length === 0 ? ["Nothing is different from where the attempt began."] : []), ...(isWritten ? [`Next: studio task changes ${attempt.attemptId}, and studio task check ${attempt.attemptId} --digest ${result.digest}`] : [PREVIEWED])];
+  return { code: why ? 1 : 0, json: { collecting }, lines: [...attemptLines(attempt), ...last] };
+}
+const NOT_SHOWN = { binary: "Not shown: it is no text in UTF-8.", tooLarge: "Not shown: it is larger than a megabyte.", cut: "Only its beginning is shown. All of it: --file", notShown: "Not shown: this is too much at once. Look at it with --file" };
+function changesResult({ result, changes }) {
+  const isMarked = changes.some(({ marks }) => marks.length > 0);
+  return {
+    code: 0, json: { result, changes },
+    lines: [
+      ...resultHead(result), ...(changes.length === 0 ? [] : [`${count(changes.length, "file")} changed. ${isMarked ? "First what is not allowed, or what runs or decides later without anybody looking. This goes by names and kinds only: a file without a remark can do harm as well." : "None stands out by its name or kind, which says little."}`, ...changes.map(fileChangeLine)]),
+      ...leftOutNow(result.leftOut), ...changes.flatMap((change) => ["", `${fileChangeLine(change).trim()}`, ...seenLines((change.patch ?? "").replace(/\n$/, "")), ...(change.missing ? [`  ${NOT_SHOWN[change.missing]}`] : [])]),
+    ],
+  };
+}
+const STANDINGS_OF_CRITERIA = { passed: "passed", failed: "FAILED", couldNotRun: "COULD NOT BE RUN, so nothing is known", running: "being checked now", open: "not looked at yet" };
+const ENDS_OF_CHECKS = { itself: "", time: "its time was over", stopped: "it was stopped", notStarted: "there is no such program, or it cannot be run", noFolder: "its folder is not there", crash: "Studio itself was ended in between, so nobody saw what became of it" };
+const NO_NUMBERS = "An exit code of 0 says nothing about tests that were skipped or taken out. Look at what was printed: studio task review <attempt> --criterion <name>";
+function outcomeText({ state, outcome }) {
+  if (!outcome || state === "running") return "";
+  if ("isThere" in outcome) return outcome.isThere ? ", the file is in the result" : ", there is no such file in the result";
+  if ("note" in outcome) return ", as you said";
+  const { exitCode, signal, endedBy, milliseconds } = outcome;
+  return `${endedBy === "itself" ? signal ? `, ended by ${signal}` : `, ended with ${exitCode}` : `, ${ENDS_OF_CHECKS[endedBy]}`}${milliseconds === undefined ? "" : ` after ${(milliseconds / 1000).toFixed(1)} seconds`}`;
+}
+const criterionStandingLines = ({ criterion, state, receipt, failedBefore, outdated }) => [
+  `  ${criterion.criterionId}: ${STANDINGS_OF_CRITERIA[state]}${receipt ? outcomeText(receipt) : ""}${receipt?.endedAt ? `, ${receipt.endedAt}` : ""}`,
+  ...(receipt?.outcome?.changed?.count > 0 ? [`    While it ran, ${count(receipt.outcome.changed.count, "file")} changed. ${receipt.outcome.isAltered ? "Some of them are the result's, so it may have looked at something else, and ending with 0 is no pass" : "They are new ones, so it counts for the result"}`] : []), ...(receipt?.outcome && "changed" in receipt.outcome && receipt.outcome.changed === null ? ["    Whether it changed the files could not be seen"] : []),
+  ...(failedBefore > 0 ? [`    For the very same files it FAILED ${failedBefore === 1 ? "once" : `${failedBefore} times`} before`] : []), ...(state === "open" && outdated.length > 0 ? ["    What was seen before does not count any more, because the task says something else now"] : []),
+  ...(state === "open" && criterion.kind === "manual" ? ["    Only you can say"] : []),
+];
+const OBSTACLES = { criteria: "Not every criterion has passed.", outside: "It changes what the task does not allow." };
+const obstacleLines = ({ obstacles, outside }) => [...obstacles.map((name) => OBSTACLES[name]), ...boundedNames("Not allowed", outside.map(({ path }) => path)), ...(obstacles.length > 0 ? ["There is no way round this. Send it back, or let the task say something else with: studio task revise"] : [])];
+const hasRunCheck = (standings) => standings.some(({ criterion, state }) => criterion.kind === "command" && state === "passed");
+function receiptLines({ receiptId, state, beganAt, subject, outcome }) {
+  const { command, system } = subject;
+  return [
+    `${receiptId}  ${STANDINGS_OF_CRITERIA[state]}${outcomeText({ state, outcome })}, ${beganAt}, revision ${subject.taskRevision}`, `  For commit ${subject.commit}, files ${subject.tree}, lock ${subject.lockDigest ?? "none"}`,
+    `  ${system.platform} ${system.release} ${system.arch}, ${system.git === null ? "" : `git ${system.git}, `}node ${system.node}, rules ${subject.rules.receipt} and ${subject.rules.policy}`,
+    ...(command ? [
+      `  In ${oneLine(command.folder)}, with ${command.program ? `${oneLine(command.program.path)}, ${command.program.sizeBytes} bytes of ${command.program.modifiedAt}` : "a program that was not found"}`,
+      ...besideLines(command.beside).map((line) => `  ${line}`), ...(outcome && "output" in outcome ? [...resultLines({ result: outcome }).map((line) => `  ${line}`), ...boundedNames("  Changed while it ran", outcome.changed?.names ?? []), `  It printed ${count(outcome.outputBytes, "byte")}, kept as ${outcome.outputDigest}:`, ...seenLines(outcome.output)] : []),
+    ] : outcome && "note" in outcome && outcome.note ? quotedLines(outcome.note) : []),
+  ];
+}
+/** What the place of the checks leaves open. Said before and after. */
+const besideLines = (beside) => (beside && beside.ignored.count + beside.submodules.count + beside.studioGone.count > 0 ? [
+  "It runs in the attempt's own work tree. This is there, too, and not in the result, so the attempt may have changed it, and it can decide how a check ends:", ...[...beside.ignored.names, ...beside.submodules.names].slice(0, 20).map((name) => `  ${seenName(name)}`), ...(beside.ignored.count + beside.submodules.count > 20 ? [`  and ${beside.ignored.count + beside.submodules.count - 20} more`] : []),
+  ...(beside.studioGone.count > 0 ? [`  MISSING are ${count(beside.studioGone.count, "file")} that Studio had put there`] : []),
+] : []);
+const NO_CHECKS = {
+  ...NO_RESULTS, otherTree: ({ different }) => [`Refused: ${count(different.count, "file")} in the work tree ${different.count === 1 ? "is" : "are"} not as in the result any more:`, ...different.names.slice(0, 20).map((name) => `  ${seenName(name)}`), "To make a new result of what is there now: studio task collect <attempt> --apply"],
+  lock: () => ["Refused: the result has another project.lock.yaml than the one whose resources stand in the work tree, so a check would prove nothing about it."],
+};
+function checkingResult(checking) {
+  const { status, why, attempt, result, chosen, standings, different, beside } = checking;
+  const commands = standings.filter(({ criterion }) => chosen.includes(criterion.criterionId) && criterion.kind === "command").map(({ criterion }) => criterion);
+  const last = {
+    planned: () => [...(commands.length > 0 ? ["Would run, one after the other:", ...commands.flatMap((criterion) => [`  ${criterion.criterionId}`, ...CRITERIA.command(criterion), ...marksOf(wordsOf(criterion.run)).map((mark) => `    ${MARKED[mark]}`)]), CHECKS, "These run with all your rights. This is no sandbox."] : []), ...besideLines(beside), PREVIEWED],
+    done: () => [...besideLines(beside), ...(hasRunCheck(standings) ? [NO_NUMBERS] : [])], nothing: () => ["There is nothing left that Studio can check."], refused: () => [...NO_CHECKS[why](checking), "Nothing was run."],
+    stopped: () => ["Not all of them were run.", ...(different.count > 0 ? ["Files changed while the last one ran, so the next one would check something else:", ...different.names.slice(0, 20).map((name) => `  ${seenName(name)}`), `To have the result there again, for tracked files: git -C ${shellWord(attempt.path)} restore --source=${result.commit} --worktree -- .`] : [])],
+  };
+  const hasFailed = standings.some(({ criterion, state }) => chosen.includes(criterion.criterionId) && state !== "passed");
+  return { code: status === "refused" ? 1 : status === "stopped" ? 3 : status === "done" && hasFailed ? 1 : 0, json: { checking }, lines: [`Of the result ${result.resultId}, commit ${result.commit}:`, ...standings.flatMap(criterionStandingLines), ...last[status]()] };
+}
+function reviewResult(review, attemptId, name) {
+  const { task, result, standings, obstacles, decisions, hasRoom } = review;
+  const one = standings.find(({ criterion }) => criterion.criterionId === name);
+  if (name !== undefined && result && !one) return { code: 1, json: { review }, lines: [`The task has no criterion ${name}.`] };
+  return {
+    code: 0, json: { review }, lines: [
+      `${taskName(task)}  revision ${task.revision}, ${task.state}`,
+      ...(!result ? ["There is no result of this attempt yet. First: studio task collect"] : one ? [...resultHead(result), ...criterionStandingLines(one), ...[...one.outdated, ...(one.receipt ? [one.receipt] : [])].flatMap(receiptLines)] : [
+        ...resultHead(result), "Criteria:", ...standings.flatMap(criterionStandingLines), ...(hasRunCheck(standings) ? [NO_NUMBERS] : []), ...obstacleLines(review),
+        ...(obstacles.length === 0 && task.state === "review" ? ["To accept exactly this:", `  studio task accept ${attemptId} --revision ${task.revision} --digest ${result.digest} --studio <root> --apply`] : []),
+      ]),
+      ...(task.state === "review" && !hasRoom ? ["Its limits leave no room for another attempt, so sent back it has failed until you raise them."] : []),
+      ...(decisions.length > 0 ? ["Decided:", ...decisions.flatMap((decision) => [`  ${decision.decidedAt}  ${decision.decision === "accepted" ? "accepted" : `sent back${decision.goesOn ? ", to go on from there" : ""}`}, ${decision.attemptId}, revision ${decision.taskRevision}`, ...(decision.note ? quotedLines(decision.note).map((line) => `  ${line}`) : [])])] : []),
+    ],
+  };
+}
+function decidingResult(deciding, done) {
+  const { status, isWritten, task, previous, result, standings } = deciding;
+  return {
+    code: status === "refused" ? 1 : 0, json: { deciding },
+    lines: [
+      `${taskName(task)}  revision ${task.revision}, ${status === "refused" ? task.state : `${previous} → ${task.state}`}`, ...(result ? [...resultHead(result), ...standings.flatMap(criterionStandingLines)] : ["There is no result of this attempt."]),
+      ...(status === "refused" ? ["Refused.", ...obstacleLines(deciding), "Nothing changed."] : [...dependentLines(deciding.dependents), ...done(deciding), ...(isWritten ? [] : [PREVIEWED])]),
+    ],
+  };
+}
+const sentBackLines = (goesOn) => ({ task, outside, result }) => [
+  goesOn ? `The next attempt begins from this result, ${result.commit}.` : "The next attempt begins from your own commit, without any of this work. The result stays.",
+  ...(task.state === "failed" ? ["Its limits leave no room for another attempt, so it has failed. Raise them with: studio task revise, and then: studio task ready"] : []), ...(goesOn && outside.length > 0 ? boundedNames("It would begin with changes that the task does not allow, and only a command can take them back", outside.map(({ path }) => path)) : []),
+];
+function mergeResult(merge) {
+  const { status, result, isAccepted, into, conflicts, isResultTree, inTheWay, hasDrivers, command } = merge;
+  return {
+    code: status === "conflicts" ? 1 : 0, json: { merge }, lines: [
+      ...resultHead(result), ...(isAccepted ? [] : ["You have not accepted it."]), `Into ${into.branch === null ? "no branch" : oneLine(into.branch)}, at ${into.commit}:`,
+      ...(status === "merged" ? ["All of it is there already. There is nothing to merge."] : [
+        ...(status === "conflicts" ? [...boundedNames("CONFLICTS. Both changed these", conflicts, 200), "Git would ask you about them. Or send it back, and let the next attempt begin from your commit."] : [isResultTree ? "It fits, and gives exactly the files of the result." : "It fits. But together with your own changes since these are OTHER files than those of the result, so no check of Studio has seen them. Run the checks yourself after merging."]),
+        ...(hasDrivers ? ["Your settings name a program that merges some files. Studio does not run it, so Git may do better than this."] : []), ...boundedNames("Not committed in your folder and touched by this, so Git refuses until you commit or stash them", inTheWay, 200),
+        "To merge it yourself:", `  ${command.map(shellWord).join(" ")}`, "Studio changed nothing.",
+      ]),
+    ],
+  };
+}
+const isDecision = ([attempt], { revision }) => isId("attempt", attempt) && /^[1-9]\d{0,8}$/.test(revision);
+const decisionOptions = (attemptId, { studio, project = null, revision, digest, apply }) => ({ studioRoot: studio, projectId: project, attemptId, revision: Number(revision), digest, by: "human", apply });
+/** Ends a check in an orderly way when the person stops the command. */
+async function untilStopped(work) {
+  const ending = new AbortController();
+  const stop = () => ending.abort();
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, stop);
+  try {
+    return await work(ending.signal);
+  } finally {
+    for (const signal of signals) process.off(signal, stop);
+  }
 }
 
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
@@ -1431,9 +1615,48 @@ const COMMANDS = {
     },
   },
   "task claim": {
-    operands: 0, optional: 1, needs: ["studio"], may: ["project", "revision", "commit", "apply"],
+    operands: 0, optional: 1, needs: ["studio"], may: ["project", "revision", "commit", "unmerged", "apply"],
     check: ([task], { project, revision }) => (task === undefined ? project !== undefined && revision === undefined : revision !== undefined && isTaskChange([task], { revision })),
-    run: async ([taskId], { studio, project = null, revision, commit, apply }) => claimResult(await claimTask({ studioRoot: studio, store: openDiskStore(studio), projectId: project, taskId, revision: revision && Number(revision), by: "human", commit, apply })),
+    run: async ([taskId], { studio, project = null, revision, commit, unmerged, apply }) => claimResult(await claimTask({ studioRoot: studio, store: openDiskStore(studio), projectId: project, taskId, revision: revision && Number(revision), by: "human", commit, unmerged, apply })),
+  },
+  "task collect": {
+    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isAttempt,
+    run: async ([attemptId], { studio, project = null, apply }) => collectingResult(await collectResult({ studioRoot: studio, projectId: project, attemptId, by: "human", apply })),
+  },
+  "task changes": {
+    operands: 1, needs: ["studio"], may: ["project", "file"], check: isAttempt,
+    run: async ([attemptId], { studio, project = null, file }) => changesResult(await readChanges({ studioRoot: studio, projectId: project, attemptId, path: file })),
+  },
+  "task review": {
+    operands: 1, needs: ["studio"], may: ["project", "criterion"], check: (operands, { criterion = [] }) => isAttempt(operands) && criterion.length <= 1,
+    run: async ([attemptId], { studio, project = null, criterion: [name] = [] }) => reviewResult(await readReview({ studioRoot: studio, projectId: project, attemptId }), attemptId, name),
+  },
+  "task check": {
+    operands: 1, needs: ["digest", "studio"], may: ["project", "criterion", "apply"], check: isAttempt,
+    run: ([attemptId], { studio, project = null, digest, criterion, apply }) => untilStopped(async (signal) => checkingResult(await checkResult({ studioRoot: studio, projectId: project, attemptId, digest, criteria: criterion, by: "human", apply, signal }))),
+  },
+  "task judge": {
+    operands: 1, needs: ["digest", "criterion", "studio"], may: ["project", "passed", "failed", "note", "apply"], check: (operands, { criterion, passed = false, failed = false }) => isAttempt(operands) && criterion.length === 1 && passed !== failed,
+    async run([attemptId], { studio, project = null, digest, criterion: [criterionId], passed = false, note, apply }) {
+      const judging = await judgeCriterion({ studioRoot: studio, projectId: project, attemptId, digest, criterionId, isPassed: passed, note, by: "human", apply });
+      return { code: 0, json: { judging }, lines: [...resultHead(judging.result), ...judging.standings.flatMap(criterionStandingLines), judging.isWritten ? "Written down." : `You would say that ${criterionId} has ${passed ? "passed" : "failed"}. ${PREVIEWED}`] };
+    },
+  },
+  "task accept": {
+    operands: 1, needs: ["revision", "digest", "studio"], may: ["project", "apply"], check: isDecision,
+    run: async ([attemptId], options) => decidingResult(await acceptResult(decisionOptions(attemptId, options)), ({ isWritten, standings }) => [...(hasRunCheck(standings) ? [NO_NUMBERS] : []), `${isWritten ? "Accepted. " : ""}Your branch and files stay as they are. To see how it fits: studio task merge-preview ${attemptId}`]),
+  },
+  "task send-back": {
+    operands: 1, needs: ["revision", "note", "studio"], may: ["project", "digest", "go-on", "apply"], check: isDecision,
+    run: async ([attemptId], { note, "go-on": goesOn = false, ...options }) => decidingResult(await sendBack({ ...decisionOptions(attemptId, options), note, goesOn }), sentBackLines(goesOn)),
+  },
+  "task take-up": {
+    operands: 1, needs: ["revision", "digest", "studio"], may: ["project", "apply"], check: isDecision,
+    run: async ([attemptId], options) => decidingResult(await takeUpResult(decisionOptions(attemptId, options)), () => ["It is up for review, for the task as it says now."]),
+  },
+  "task merge-preview": {
+    operands: 1, needs: ["studio"], may: ["project"], check: isAttempt,
+    run: async ([attemptId], { studio, project = null }) => mergeResult(await previewMerge({ studioRoot: studio, projectId: project, attemptId })),
   },
   "task attempts": {
     operands: 0, needs: ["studio"], may: ["project"],
@@ -1538,9 +1761,9 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["feature", "target", "criterion", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {

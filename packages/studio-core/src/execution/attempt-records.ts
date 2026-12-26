@@ -14,7 +14,7 @@ import { damaged, taskFor, writeState } from "#execution/tasks.ts";
 import type { TreePlace } from "#execution/work-tree.ts";
 
 export type AttemptStatus = "claimed" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
-export type Topic = "tree.make" | "tree.remove" | "tree.discard";
+export type Topic = "tree.make" | "tree.remove" | "tree.discard" | "refs.drop";
 export type TreeRecord = "making" | "ready" | "removing" | "removed";
 
 export interface Reservation {
@@ -30,6 +30,8 @@ export interface Lease {
   process: ProcessIdentity | null;
   renewedAt: string | null;
   expiresAt: string | null;
+  /** `run`: for the attempt itself. `check`: Studio runs the checks of the task there, after the attempt has ended. */
+  work: "run" | "check";
 }
 
 /** One work tree with its attempt. That is null when the database does not know it, because the task was deleted or the database is older. */
@@ -41,7 +43,7 @@ export interface AttemptRecord {
   pending: Topic[];
   /** It waits for a person to say yes or no to a command. */
   isAsking: boolean;
-  /** Processes of commands that were let begin, and of which no end was written down. */
+  /** Processes of commands and checks that were let begin, and of which no end was written down. */
   commands: ProcessIdentity[];
   /** When the first of them began of which nobody could write down any more what process it is. */
   unnamedSince: string | null;
@@ -61,7 +63,7 @@ export interface AttemptRecord {
 
 interface Row {
   attempt_id: StudioId<"attempt">; project_id: StudioId<"project">; repository: string; path: string; prefix: string; branch: string; tree: TreeRecord;
-  has_lease: number; process: string | null; renewed_at: string | null; expires_at: string | null; pending: string | null; asking: number; commands: string; unnamed_since: string | null;
+  has_lease: number; process: string | null; renewed_at: string | null; expires_at: string | null; lease_work: Lease["work"]; pending: string | null; asking: number; commands: string; unnamed_since: string | null;
   task_id: StudioId<"task"> | null; revision: number; number: number; fence: number; status: AttemptStatus; claimed_at: string; started_at: string | null; ended_at: string | null; basis: string;
   reservations: string | null;
 }
@@ -73,22 +75,27 @@ const parsed = <T>(text: string): T => {
   }
 };
 
+/** Commands of an agent, and checks of Studio, that were let begin and of which no end was written down. */
+const BEGUN = `
+  SELECT operations.process, began_at FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'running'
+  UNION ALL SELECT receipts.process, began_at FROM receipts JOIN results USING (result_id) WHERE results.attempt_id = workspaces.attempt_id AND receipts.state = 'running'`;
+
 /** The attempts of a project, or with `null` of all; `more` narrows that down. The oldest first. */
 export function attemptRecords(handle: ReadHandle, projectId: StudioId<"project"> | null, more = "", ...params: string[]): AttemptRecord[] {
   const conditions = [...(projectId === null ? [] : ["workspaces.project_id = ?"]), ...(more ? [more] : [])];
   return handle.all<Row>(`
-    SELECT workspaces.attempt_id, workspaces.project_id, repository, path, prefix, branch, workspaces.state AS tree, leases.attempt_id IS NOT NULL AS has_lease, process, renewed_at, expires_at,
+    SELECT workspaces.attempt_id, workspaces.project_id, repository, path, prefix, branch, workspaces.state AS tree, leases.attempt_id IS NOT NULL AS has_lease, process, renewed_at, expires_at, leases.work AS lease_work,
       (SELECT group_concat(topic, ' ') FROM outbox WHERE outbox.attempt_id = workspaces.attempt_id AND done_at IS NULL) AS pending,
       EXISTS (SELECT 1 FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'waiting') AS asking,
-      (SELECT json_group_array(json(operations.process)) FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'running' AND operations.process IS NOT NULL) AS commands,
-      (SELECT min(began_at) FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'running' AND operations.process IS NULL) AS unnamed_since,
+      (SELECT json_group_array(json(process)) FROM (${BEGUN}) WHERE process IS NOT NULL) AS commands,
+      (SELECT min(began_at) FROM (${BEGUN}) WHERE process IS NULL) AS unnamed_since,
       task_id, revision, number, fence, status, claimed_at, started_at, ended_at, basis,
       (SELECT json_group_array(json_object('dimension', dimension, 'reserved', reserved, 'state', state, 'used', used)) FROM reservations WHERE reservations.attempt_id = workspaces.attempt_id) AS reservations
     FROM workspaces LEFT JOIN leases USING (attempt_id) LEFT JOIN attempts USING (attempt_id)
     ${conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY claimed_at, workspaces.attempt_id`, ...(projectId === null ? [] : [projectId]), ...params).map((row) => ({
     place: { attemptId: row.attempt_id, projectId: row.project_id, repository: row.repository, path: row.path, prefix: row.prefix, branch: row.branch },
     tree: row.tree,
-    lease: row.has_lease ? { process: row.process === null ? null : parsed<ProcessIdentity>(row.process), renewedAt: row.renewed_at, expiresAt: row.expires_at } : null,
+    lease: row.has_lease ? { process: row.process === null ? null : parsed<ProcessIdentity>(row.process), renewedAt: row.renewed_at, expiresAt: row.expires_at, work: row.lease_work } : null,
     pending: (row.pending?.split(" ") ?? []) as Topic[],
     isAsking: row.asking === 1,
     commands: parsed<ProcessIdentity[]>(row.commands),
@@ -124,8 +131,11 @@ export function raiseFence(handle: WriteHandle, projectId: string, above?: numbe
   projectId, above ?? 1)!.last_fence;
 }
 
-/** Nobody writes there any more, or a person has said so. */
-export const release = (handle: WriteHandle, attemptId: string) => handle.run("DELETE FROM leases WHERE attempt_id = ?", attemptId);
+/** Nobody writes there any more, or a person has said so. A check whose end nobody has written down could not be run. */
+export function release(handle: WriteHandle, attemptId: string): void {
+  handle.run("DELETE FROM leases WHERE attempt_id = ?", attemptId);
+  handle.run("UPDATE receipts SET state = 'couldNotRun', ended_at = ?, content = ? WHERE state = 'running' AND result_id IN (SELECT result_id FROM results WHERE attempt_id = ?)", now(), JSON.stringify({ endedBy: "crash" }), attemptId);
+}
 
 /** What was used, as far as anybody knows it. */
 export type Usage = Record<Exclude<Dimension, "attempts">, number | null>;
@@ -202,5 +212,5 @@ export function writePlace(handle: WriteHandle, { attemptId, projectId, reposito
   handle.run("INSERT INTO leases (attempt_id, project_id, process, renewed_at, expires_at) VALUES (?, ?, ?, ?, ?)", attemptId, projectId, process && JSON.stringify(process), time, time);
 }
 
-/** The attempts that keep another one of the project from being claimed. */
-export const writersOf = (handle: ReadHandle, projectId: string): StudioId<"attempt">[] => handle.all<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM leases WHERE project_id = ? ORDER BY attempt_id", projectId).map(({ attempt_id: id }) => id);
+/** The attempts that keep another one of the project from being claimed. The checks of one that has ended do not. */
+export const writersOf = (handle: ReadHandle, projectId: string): StudioId<"attempt">[] => handle.all<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM leases WHERE project_id = ? AND work = 'run' ORDER BY attempt_id", projectId).map(({ attempt_id: id }) => id);

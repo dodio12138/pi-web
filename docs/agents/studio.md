@@ -112,6 +112,17 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - `listApprovals()` is for asking again and again: no process, file or Git in it. Whoever shows a command uses `shownText()`; `--json` and the API give the raw text.
 - `assertPerson()` refuses whatever carries `STUDIO_ATTEMPT`. A program can drop that, so it is no protection.
 
+## Results, checks and decisions
+- What an attempt has made is a commit of Studio's own ([ADR 0059](../architecture/m4/adr/0059-results.md)), read by `readContent()` file by file and never by the attempt's index. A new way to hide something from Git goes into the first test of `test/results.test.mjs`. Every Git command with that temporary index needs the settings that take filters away, also those that only seem to read.
+- What Git would leave out silently is either named in `leftOut` or refuses the result. No result may lack a file without a word.
+- A ref below `refs/studio/<attempt>/` is written before the row that speaks of it, and nothing in the repository holds a word of the task.
+- Only `checks.ts` writes a receipt for a command ([ADR 0060](../architecture/m4/adr/0060-checks-and-receipts.md)), after proving that the work tree is the result, and `passes()` alone says what a pass is. Whether a receipt counts is said by `standingsOf()` alone; do not look for "a pass" anywhere else.
+- While checks run, the attempt has a lease with `work = 'check'`. Whatever changes a closed attempt's tree has to look for a lease, and `release()` is the only way to take one away: it also ends the receipt that nobody saw end.
+- The marks of `change-rules.ts` move a change to the front and prove nothing ([ADR 0061](../architecture/m4/adr/0061-what-to-look-at.md)). Only `outside` keeps a result from being accepted, by the gate's own rule.
+- A decision goes through `decide()` in `review.ts`, which proves everything again in the transaction that writes it ([ADR 0062](../architecture/m4/adr/0062-deciding.md)). There is no way to accept over a failed check, and none may be added.
+- Accepted is not merged. `claimTask()` looks whether the commit has the work that the task depends on; keep that where a new way to begin an attempt is added.
+- Studio never merges ([ADR 0063](../architecture/m4/adr/0063-merge-preview.md)). `merged()` in `git.ts` writes objects only and runs no merge driver.
+
 ## Tests
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.
 - `app/api/studio/__fixtures__/studio-routes.mjs` calls the routes with an agent directory of their own. jiti keeps the first `node:fs/promises` function it was asked for, so faults injected with `patchFs()` do not reach code that jiti loaded: use the package natively for those.

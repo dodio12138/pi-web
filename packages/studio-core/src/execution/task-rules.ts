@@ -4,16 +4,18 @@
 import { compareCodeUnits } from "#protocol/canonical.ts";
 import { StudioError } from "#protocol/errors.ts";
 import type { StudioId } from "#protocol/ids.ts";
-import { TASK_PRIORITIES, type TaskDependency } from "#protocol/task.ts";
+import { type ARTIFACT_KINDS, TASK_PRIORITIES, type TaskDependency } from "#protocol/task.ts";
 import { type Amounts, roomOf, shareOf } from "#execution/attempt-rules.ts";
 import { type TaskContent, isSameContract } from "#execution/task-content.ts";
 
 /**
  * What the database keeps. `ready`: a person has released the task. `active`:
  * one attempt has it. `review`: a run has ended by itself, and nobody has looked
- * at its work. Nothing leads to `accepted` yet: that takes ST-405.
+ * at its work. `accepted`: a person has, for one result, all of whose criteria
+ * had passed (M4-ADR-0062).
  */
 export type StoredState = "draft" | "ready" | "active" | "review" | "accepted" | "failed" | "cancelled";
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 /** `blocked`: released, but it waits for something. */
 export type TaskState = StoredState | "blocked";
 
@@ -34,8 +36,16 @@ const STEPS = {
   interrupt: { from: ["active"], to: "ready" },
   /** Instead of the two before, when the limits leave no room for another attempt. */
   exhaust: { from: ["active"], to: "failed" },
-  /** By the attempt itself, whose run has ended without a fault. Whether the work is right is for ST-405. */
+  /** By the attempt itself, whose run has ended without a fault. Whether the work is right is for the review. */
   finish: { from: ["active"], to: "review" },
+  /** By a person, for one result. */
+  accept: { from: ["review"], to: "accepted" },
+  /** By a person, who says what is missing. */
+  sendBack: { from: ["review"], to: "ready" },
+  /** Instead of that, when the limits leave no room for another attempt. */
+  sendBackLast: { from: ["review"], to: "failed" },
+  /** By a person: the last attempt has made something already that may do for the task as it says now, so nobody has to try again. */
+  takeUp: { from: ["ready", "failed"], to: "review" },
 } as const satisfies Record<string, { from: readonly StoredState[]; to: StoredState | null }>;
 export type TaskStep = keyof typeof STEPS;
 
@@ -76,6 +86,8 @@ export interface CurrentTask {
   content: TaskContent;
   /** What counts against its limits so far, of all its attempts. */
   spent: Amounts;
+  /** Of an accepted one: the result, and what of it another task can ask for. */
+  accepted: { resultId: StudioId<"artifact">; commit: string; artifacts: ArtifactKind[] } | null;
 }
 /** The tasks of a project by their ID. */
 export type Tasks = ReadonlyMap<string, CurrentTask>;
@@ -83,7 +95,7 @@ export type Tasks = ReadonlyMap<string, CurrentTask>;
 export interface Wait extends TaskDependency {
   /** Null when it was deleted. */
   title: string | null;
-  /** `noArtifact`: accepted, but without the artifact. Until ST-405 there are none. A cancelled or deleted one never comes, so a person has to revise the task that waits. */
+  /** `noArtifact`: accepted, but without the artifact: see `artifactsOf`. A cancelled or deleted one never comes, so a person has to revise the task that waits. */
   reason: "notAccepted" | "noArtifact" | "failed" | "cancelled" | "deleted";
 }
 
@@ -91,7 +103,7 @@ export interface Wait extends TaskDependency {
 export function waitsOf({ content }: CurrentTask, tasks: Tasks): Wait[] {
   return content.dependencies.flatMap((dependency) => {
     const on = tasks.get(dependency.taskId);
-    const reason = !on ? "deleted" : on.state === "failed" || on.state === "cancelled" ? on.state : on.state !== "accepted" ? "notAccepted" : dependency.type === "consumes" ? "noArtifact" : null;
+    const reason = !on ? "deleted" : on.state === "failed" || on.state === "cancelled" ? on.state : on.state !== "accepted" ? "notAccepted" : dependency.type === "consumes" && !on.accepted?.artifacts.includes(dependency.artifactKind!) ? "noArtifact" : null;
     return reason === null ? [] : [{ ...dependency, title: on?.content.title ?? null, reason }];
   });
 }

@@ -27,27 +27,27 @@ const SETTINGS = [
   "filter.lfs.smudge=", "filter.lfs.clean=", "filter.lfs.process=", "filter.lfs.required=false",
 ].flatMap((setting) => ["-c", setting]);
 
-/** Not what a Git around this process said about another repository, but where the person's settings are. */
+/** Not what a Git around this process said about another repository, but where the person's settings are. Nor what the repository shows in the place of a commit, or as its parents: a command can plant that. */
 function environment(): NodeJS.ProcessEnv {
   const kept = Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") || ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"].includes(name));
-  return { ...Object.fromEntries(kept), LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" } as unknown as NodeJS.ProcessEnv;
+  return { ...Object.fromEntries(kept), LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } as unknown as NodeJS.ProcessEnv;
 }
 
 /** Runs Git, whatever it ends with. */
-const tryGit = (cwd: string, args: readonly string[], input?: string, timeoutMs = LOOKING_MS, more: Record<string, string> = {}): Promise<ProgramResult> => run("git", [...SETTINGS, ...args], { cwd, env: { ...environment(), ...more }, input, timeoutMs });
+export const tryGit = (cwd: string, args: readonly string[], input?: string, timeoutMs = LOOKING_MS, more: Record<string, string> = {}): Promise<ProgramResult> => run("git", [...SETTINGS, ...args], { cwd, env: { ...environment(), ...more }, input, timeoutMs });
 
 /** Runs Git and gives what it printed. A failure's own words are for local logs only: they name paths. */
 export async function git(cwd: string, args: readonly string[], input?: string, timeoutMs?: number, more?: Record<string, string>): Promise<string> {
   const { code, stdout, stderr } = await tryGit(cwd, args, input, timeoutMs, more);
   if (code === 0) return stdout;
   const reason = /No space left on device/.test(stderr) ? "storageFull" : "unreachable";
-  throw new StudioError("SOURCE_UNAVAILABLE", { reason }, { message: `Git could not do its part${code === null ? " in time" : ""} (git ${args[args[0] === "-C" ? 2 : 0]}).`, cause: new Error(`${code}: ${stderr}`) });
+  throw new StudioError("SOURCE_UNAVAILABLE", { reason }, { message: `Git could not do its part${code === null ? " in time" : ""} (git ${args.find((arg, at) => !arg.startsWith("-") && !/^-[Cc]$/.test(args[at - 1] ?? ""))}).`, cause: new Error(`${code}: ${stderr}`) });
 }
 /** For what may take as long as writing all files of a project. Its command line names the folder, so that it can be found if it goes on alone. */
 export const gitThatWrites = (folder: string, args: readonly string[]) => git(folder, ["-C", folder, ...args], undefined, MAKING_MS);
 
-const line = (text: string) => text.replace(/\n$/, "");
-const inParts = (text: string) => text.split("\0").filter((part) => part !== "");
+export const line = (text: string) => text.replace(/\n$/, "");
+export const inParts = (text: string) => text.split("\0").filter((part) => part !== "");
 
 /** What keeps an attempt from having a work tree here, in words. */
 const REFUSALS = {
@@ -63,7 +63,8 @@ const REFUSALS = {
 } as const;
 export const refusal = (rule: keyof typeof REFUSALS, cause?: unknown) => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule }] }, { message: REFUSALS[rule], cause });
 
-async function assertVersion(root: string): Promise<string> {
+/** The version of Git, when it is new enough. */
+export async function assertVersion(root: string): Promise<string> {
   const [, version, ...numbers] = /^git version ((\d+)\.(\d+)\S*)/.exec(await git(root, ["version"])) ?? [];
   const [major, minor] = numbers.map(Number);
   if (!version || major < OLDEST_GIT[0] || (major === OLDEST_GIT[0] && minor < OLDEST_GIT[1])) {
@@ -82,12 +83,14 @@ export interface Changes {
 /** For Git in the work tree of an attempt: whose it is, whatever stands in its `.git` by now. */
 export const treeEnvironment = ({ path, own, common }: { path: string; own: string; common: string }): Record<string, string> => ({ GIT_DIR: own, GIT_WORK_TREE: path, GIT_COMMON_DIR: common });
 
-/** Git compares a changed file by way of the filters that the settings name. Without their programs it compares the bytes themselves. */
-async function withoutFilters(folder: string, env: Record<string, string>): Promise<Record<string, string>> {
-  const { stdout } = await tryGit(folder, ["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"], undefined, undefined, env);
-  const names = [...new Set(inParts(stdout))];
-  return Object.fromEntries([["GIT_CONFIG_COUNT", String(names.length)], ...names.flatMap((name, at) => [[`GIT_CONFIG_KEY_${at}`, name], [`GIT_CONFIG_VALUE_${at}`, name.endsWith(".required") ? "false" : ""]])]);
+/** Git compares a changed file by way of the filters that the settings name. Without their programs it compares the bytes themselves. `more`: other settings for the same command. */
+export async function withoutFilters(folder: string, env: Record<string, string>, more: readonly (readonly [string, string])[] = []): Promise<Record<string, string>> {
+  const { stdout } = await tryGit(folder, ["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"], undefined, undefined, env);
+  const settings = [...[...new Set(inParts(stdout))].map((name) => [name, name.endsWith(".required") ? "false" : ""] as const), ...more];
+  return withSettings(settings);
 }
+export const withSettings = (settings: readonly (readonly [string, string])[]): Record<string, string> =>
+  Object.fromEntries([["GIT_CONFIG_COUNT", String(settings.length)], ...settings.flatMap(([name, value], at) => [[`GIT_CONFIG_KEY_${at}`, name], [`GIT_CONFIG_VALUE_${at}`, value]])]);
 /** Every file by its name. `all`: those below an ignored folder, too, instead of the folder. Git would ask a Git of its own about what is changed inside of a submodule, with the filters that are named there, so that is not looked at. */
 export async function changesIn(folder: string, all = false, env: Record<string, string> = {}): Promise<Changes> {
   const found: Changes = { changed: [], untracked: [], ignored: [] };
@@ -101,6 +104,8 @@ export async function changesIn(folder: string, all = false, env: Record<string,
 export interface Repository {
   /** Git's own directory, which all work trees of the repository share. */
   directory: string;
+  /** The work tree that the project is in. */
+  top: string;
   /** Where in a work tree the project is, with a "/" at the end, or empty. */
   prefix: string;
   /** The folder below which Studio makes its work trees. */
@@ -116,7 +121,7 @@ export async function repositoryOf(root: string): Promise<Repository> {
   if (more.length !== 1) throw refusal("repository.lineBreak");
   // Beside the main one, also when the project is in another work tree. A submodule's directory is not in its folder.
   const main = basename(directory) === ".git" ? dirname(directory) : top;
-  return { directory, prefix, place: `${main}-worktrees` };
+  return { directory, top, prefix, place: `${main}-worktrees` };
 }
 
 /** What an attempt would start from, and what of the person's folder is not in it. */
@@ -135,6 +140,10 @@ export interface Basis extends Changes {
   /** Hooks of the repository that a checkout would run, and that Studio does not. */
   hooks: string[];
   git: string;
+  /** `commit` is the result of an earlier attempt, that a person has sent back to be gone on with. `base`: the person's own commit, with which all of it is compared. */
+  goesOn?: { resultId: StudioId<"artifact">; attemptNumber: number; base: string };
+  /** What the task depends on and has been accepted: the commit of each, and whether the attempt has that work. */
+  standsOn?: { taskId: StudioId<"task">; resultId: StudioId<"artifact">; commit: string; isIn: boolean }[];
 }
 
 const HOOKS = ["post-checkout", "reference-transaction", "post-index-change"];
@@ -196,7 +205,7 @@ export async function basisOf(options: { studioRoot: string; projectId: StudioId
     },
   };
 }
-const commitTree = async (root: string, commit: string) => line(await git(root, ["rev-parse", "--verify", `${commit}^{tree}`]));
+export const commitTree = async (root: string, commit: string) => line(await git(root, ["rev-parse", "--verify", `${commit}^{tree}`]));
 
 export interface ListedTree {
   path: string;
@@ -218,19 +227,39 @@ export async function treesOf(directory: string): Promise<ListedTree[]> {
 }
 
 /** Whether Git has this name for something, as a commit. */
-export async function commitOf(folder: string, name: string): Promise<string | null> {
-  const { code, stdout } = await tryGit(folder, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`]);
+export async function commitOf(folder: string, name: string, env?: Record<string, string>): Promise<string | null> {
+  const { code, stdout } = await tryGit(folder, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`], undefined, undefined, env);
   return code === 0 ? line(stdout) : null;
 }
 
 /** Each work tree has its own of these, and they go with it. */
-const OWN_REFS = ["refs/worktree/*", "refs/bisect/*", "refs/rewritten/*"];
+export const OWN_REFS = ["refs/worktree/*", "refs/bisect/*", "refs/rewritten/*"];
 const SHARED_REFS = [...OWN_REFS.map((names) => `--exclude=${names}`), "--glob=refs/*"];
 const count = async (folder: string, args: readonly string[], env?: Record<string, string>) => Number(await git(folder, ["rev-list", "--count", ...args, ...SHARED_REFS, "--"], undefined, undefined, env));
 /** How many commits would be lost with this branch. */
 export const commitsOnlyInBranch = (directory: string, ref: string) => count(directory, [ref, "--not", `--exclude=${ref}`]);
 /** How many commits would be lost with a work tree: what is checked out there and what only it has a name for, but no branch, tag or other name of the repository. */
 export const commitsOnlyInTree = (folder: string, env: Record<string, string>) => count(folder, ["HEAD", ...OWN_REFS.map((names) => `--glob=${names}`), "--not"], env);
+
+/** Whether all of a commit's work is in another one: by its history, or because merging it would change nothing, as after a squash. */
+export async function isIn(folder: string, commit: string, other: string): Promise<boolean> {
+  if (!await commitOf(folder, commit)) return false;
+  if ((await tryGit(folder, ["merge-base", "--is-ancestor", commit, other])).code === 0) return true;
+  const { tree } = await merged(folder, other, commit);
+  return tree === await commitTree(folder, other);
+}
+
+/** The settings name programs that merge some files. They are not run, so these files are conflicts here. */
+const DRIVERS = "^merge\\..*\\.driver$";
+/** What Git makes of two commits, without touching a branch, an index or a file. `tree` is null when there are conflicts. */
+export async function merged(folder: string, ours: string, theirs: string): Promise<{ tree: string | null; conflicts: string[]; hasDrivers: boolean }> {
+  const drivers = inParts((await tryGit(folder, ["config", "-z", "--name-only", "--get-regexp", DRIVERS])).stdout);
+  const env = await withoutFilters(folder, {}, drivers.map((name) => [name, "false"] as const));
+  const { code, stdout, stderr } = await tryGit(folder, ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs], undefined, undefined, env);
+  if (code !== 0 && code !== 1) throw new StudioError("SOURCE_UNAVAILABLE", { reason: "unreachable" }, { message: "Git could not work out what merging this would give.", cause: new Error(stderr) });
+  const [tree, ...conflicts] = inParts(stdout);
+  return { tree: code === 0 ? tree : null, conflicts: [...new Set(conflicts)], hasDrivers: drivers.length > 0 };
+}
 
 /** One file as it is, without waiting for what is none. */
 async function fingerprint(path: string): Promise<string | null> {

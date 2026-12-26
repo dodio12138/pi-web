@@ -201,11 +201,11 @@ test("ST-403, O01, C08: attempts of the version before go on after an upgrade, a
   const old = join(place, "old.sqlite");
   await migrateDatabase({ path: old, definition: defineDatabase({ ...executionDatabase, migrations: executionDatabase.migrations.slice(0, 2) }), create: true });
   const db = new DatabaseSync(old);
-  db.exec(`PRAGMA foreign_keys = OFF; ATTACH '${database}' AS newer; ${tables.map((name) => `INSERT INTO ${name} SELECT * FROM newer.${name};`).join(" ")}`);
+  db.exec(`PRAGMA foreign_keys = OFF; ATTACH '${database}' AS newer; ${tables.map((name) => `INSERT INTO ${name} SELECT ${name === "leases" ? "attempt_id, project_id, process, renewed_at, expires_at" : "*"} FROM newer.${name};`).join(" ")}`);
   db.close();
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${database}${suffix}`, { force: true });
   copyFileSync(old, database);
-  assert.deepEqual(await upgradeTasks({ studioRoot, to: place, apply: true }).then(({ from, to }) => [from, to]), [2, 4]);
+  assert.deepEqual(await upgradeTasks({ studioRoot, to: place, apply: true }).then(({ from, to }) => [from, to]), [2, 5]);
   assert.deepEqual(rows(), before);
   assert.equal((await readOne(attempt.attemptId)).standing, "waiting");
   assert.equal((await runHere(attempt, [["ask"]])).outcome, "finished");

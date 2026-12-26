@@ -5,7 +5,10 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSy
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { answerApproval, claimTask, endAttempt, giveUpAttempt, listApprovals, listAttempts, readAttempt, readRun, reconcileAttempts, removeAttemptTree, renewLease, runAttempt, startAttempt, startRun, stopAttempt } from "../../src/execution/index.ts";
+import {
+  acceptResult, answerApproval, checkResult, claimTask, collectResult, endAttempt, giveUpAttempt, judgeCriterion, listApprovals, listAttempts, previewMerge, readAttempt, readChanges, readReview, readRun, reconcileAttempts, removeAttemptTree, renewLease,
+  runAttempt, sendBack, startAttempt, startRun, stopAttempt, takeUpResult,
+} from "../../src/execution/index.ts";
 import { COMMAND_POLICY_DIGEST, commandEnvironment, decide, operationDigest, operationOf } from "../../src/execution/command-rules.ts";
 import { askForOperation } from "../../src/execution/operations.ts";
 import { beginRun } from "../../src/execution/runs.ts";
@@ -65,6 +68,14 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
     }
   };
   const markOf = (attemptId, top = root) => join(top, ".git/worktrees", attemptId, "studio-run.json");
+  const claim = (taskId, options) => claimTask({ ...at, projectId: projects.a, by: "human", apply: true, ...(taskId ? { taskId, revision: 1 } : {}), ...options });
+  const close = (attemptId) => sql("DELETE FROM leases WHERE attempt_id = ?", attemptId);
+  /** As if the computer had been started anew since: the process that was let in ran before that. */
+  const restarted = (attemptId, top) => {
+    const other = (text) => JSON.stringify({ ...JSON.parse(text), boot: "another start" });
+    if (existsSync(markOf(attemptId, top))) writeFileSync(markOf(attemptId, top), other(readFileSync(markOf(attemptId, top), "utf8")));
+    for (const { process } of sql("SELECT process FROM leases WHERE attempt_id = ? AND process IS NOT NULL", attemptId)) sql("UPDATE leases SET process = ? WHERE attempt_id = ?", other(process), attemptId);
+  };
   const ofAttempt = (attemptId) => ({ ...at, projectId: null, attemptId, by: "human", apply: true });
   return {
     ...setting, store, root, git, trees: `${root}-worktrees`,
@@ -75,7 +86,7 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
       await setting.release(taskId);
       return taskId;
     },
-    claim: (taskId, options) => claimTask({ ...at, projectId: projects.a, by: "human", apply: true, ...(taskId ? { taskId, revision: 1 } : {}), ...options }),
+    claim,
     attempts: (projectId = null) => listAttempts({ studioRoot, projectId }),
     attempt: (attemptId) => readAttempt({ studioRoot, projectId: null, attemptId }),
     giveUp: (attemptId, options) => giveUpAttempt({ ...ofAttempt(attemptId), ...options }),
@@ -84,6 +95,29 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
     start: ({ attemptId, fence }, pid) => startAttempt({ studioRoot, attemptId, fence, pid }),
     renew: ({ attemptId, fence }) => renewLease({ studioRoot, attemptId, fence }),
     end: ({ attemptId, fence }, outcome = "failed", used = { minutes: 1, tokens: 10 }) => endAttempt({ studioRoot, attemptId, fence, outcome, used }),
+    /** An attempt that has ended by itself, after `work` was done in its folder: files by their path, or a function that is given it. Nobody writes there any more. */
+    async worked(taskId, work = {}, { outcome = "finished", ...options } = {}) {
+      const { attempt } = await claim(taskId, options);
+      const at = { studioRoot, attemptId: attempt.attemptId, fence: attempt.fence };
+      await startAttempt(at);
+      if (typeof work === "function") await work(attempt.path);
+      else put(attempt.path, work);
+      await endAttempt({ ...at, outcome, used: { minutes: 1, tokens: 10 } });
+      restarted(attempt.attemptId);
+      close(attempt.attemptId);
+      return attempt;
+    },
+    /** This process stands for its runner and goes on, so nobody could say that it is over. */
+    close,
+    collect: (attemptId, options) => collectResult({ ...ofAttempt(attemptId), ...options }),
+    changes: (attemptId, path) => readChanges({ studioRoot, projectId: null, attemptId, path }),
+    review: (attemptId) => readReview({ studioRoot, projectId: null, attemptId }),
+    check: (attemptId, digest, options) => checkResult({ ...ofAttempt(attemptId), digest, ...options }),
+    judge: (attemptId, digest, criterionId, isPassed = true, options = {}) => judgeCriterion({ ...ofAttempt(attemptId), digest, criterionId, isPassed, ...options }),
+    accept: (attemptId, digest, options) => acceptResult({ ...ofAttempt(attemptId), revision: 1, digest, ...options }),
+    sendBack: (attemptId, digest, options) => sendBack({ ...ofAttempt(attemptId), revision: 1, digest, note: "Once more.", goesOn: false, ...options }),
+    takeUp: (attemptId, digest, options) => takeUpResult({ ...ofAttempt(attemptId), revision: 1, digest, ...options }),
+    merge: (attemptId) => previewMerge({ studioRoot, projectId: null, attemptId }),
     /** What is known of a run. */
     run: (attemptId) => readRun({ studioRoot, projectId: null, attemptId }),
     /** Runs it in this process, with an agent that does what `steps` say. It never counts as over: this process goes on. */
@@ -134,12 +168,7 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
     stop: (attemptId, options) => stopAttempt({ ...ofAttempt(attemptId), ...options }),
     sql,
     markOf,
-    /** As if the computer had been started anew since: the process that was let in ran before that. */
-    restarted(attemptId, top) {
-      const other = (text) => JSON.stringify({ ...JSON.parse(text), boot: "another start" });
-      if (existsSync(markOf(attemptId, top))) writeFileSync(markOf(attemptId, top), other(readFileSync(markOf(attemptId, top), "utf8")));
-      for (const { process } of sql("SELECT process FROM leases WHERE attempt_id = ? AND process IS NOT NULL", attemptId)) sql("UPDATE leases SET process = ? WHERE attempt_id = ?", other(process), attemptId);
-    },
+    restarted,
     /** Attempts, reservations and leases as the database has them, in few words. */
     ledger: () => ({
       attempts: sql("SELECT number, status FROM attempts ORDER BY claimed_at, number").map(({ number, status }) => `${number} ${status}`), leases: sql("SELECT count(*) AS count FROM leases")[0].count,

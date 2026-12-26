@@ -43,6 +43,65 @@ export interface Commands {
   settled(): Promise<void>;
 }
 
+/** Ends what a command has left behind, and looks until nothing of it is seen. */
+async function sweep(attemptId: string, command: ProcessIdentity): Promise<Pick<OperationResult, "left" | "remaining" | "others">> {
+  const found = new Set<number>();
+  let seen: ReturnType<typeof leftBy> | null = null;
+  for (let tries = 0; tries < TRIES; tries += 1) {
+    const machine = await lookAround();
+    seen = machine && leftBy(machine, attemptId, { ...command, boot: machine.boot });
+    if (seen?.left.length === 0) break;
+    for (const { pid } of seen?.left ?? []) {
+      found.add(pid);
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It has ended meanwhile, or belongs to somebody else. The next look says which.
+      }
+    }
+    await delay(50);
+  }
+  return { left: found.size, remaining: seen && seen.left.length, others: seen?.others.length ?? 0 };
+}
+
+export interface WatchOptions {
+  attemptId: string;
+  timeoutSeconds: number;
+  /** Aborted when it is to end. */
+  signal: AbortSignal;
+  /** Told which process it is, so that it can be found when nobody watches any more. */
+  onProcess(process: ProcessIdentity): Promise<void>;
+}
+/** Stays with a command until it and all that it started have ended: by itself, because its time is over, or because it is stopped. */
+export async function watchCommand(child: StartedCommand, { attemptId, timeoutSeconds, signal, onProcess }: WatchOptions): Promise<Omit<OperationResult, "repository"> & { output: string }> {
+  const startedAt = performance.now();
+  // One that is over already is known by its number and the time.
+  const unnamed = (): ProcessIdentity => ({ boot: "", pid: child.pid!, startedAt: new Date().toUTCString().replace(" GMT", "") });
+  const known = child.pid === null ? null : identityOf(child.pid).catch(unnamed);
+  const noted = known?.then((process) => (process.boot === "" ? undefined : onProcess(process)));
+  noted?.catch(() => {});
+  const over = new AbortController();
+  const until = <T>(ms: number | null, value: T) => new Promise<T>((resolve) => {
+    if (ms === null) {
+      if (signal.aborted) resolve(value);
+      signal.addEventListener("abort", () => resolve(value), { signal: over.signal });
+    } else delay(ms, undefined, { signal: over.signal }).then(() => resolve(value), () => {});
+  });
+  const why = await Promise.race([child.ended.then(() => "itself" as const), until(timeoutSeconds * 1000, "time" as const), until(null, "stopped" as const)]);
+  if (why !== "itself") {
+    child.signalGroup("SIGTERM");
+    await Promise.race([child.ended, until(GRACE_MS, null)]);
+    child.signalGroup("SIGKILL");
+  }
+  over.abort();
+  const { exitCode, signal: endedWith, isStarted } = await child.ended;
+  const milliseconds = Math.round(performance.now() - startedAt);
+  const found = known === null ? { left: 0, remaining: 0, others: 0 } : await sweep(attemptId, await known);
+  const { text, bytes } = await child.close();
+  await noted?.catch(() => {});
+  return { exitCode, signal: endedWith, endedBy: isStarted ? why : "notStarted", milliseconds, outputBytes: bytes, ...found, output: holdsPrivateKey(Buffer.from(text)) ? "[The output holds a private key, so it is not shown.]" : text };
+}
+
 export function openCommands({ report, place, signal, lookMs, onWaiting, onRemaining, onLost, ...facts }: CommandsOptions): Commands {
   const { attemptId, fence } = report;
 
@@ -72,27 +131,6 @@ export function openCommands({ report, place, signal, lookMs, onWaiting, onRemai
     throw new Refusal("gate.closed");
   }
 
-  /** Ends what a command has left behind, and looks until nothing of it is seen. */
-  async function sweep(command: ProcessIdentity): Promise<Pick<OperationResult, "left" | "remaining" | "others">> {
-    const found = new Set<number>();
-    let seen: ReturnType<typeof leftBy> | null = null;
-    for (let tries = 0; tries < TRIES; tries += 1) {
-      const machine = await lookAround();
-      seen = machine && leftBy(machine, attemptId, { ...command, boot: machine.boot });
-      if (seen?.left.length === 0) break;
-      for (const { pid } of seen?.left ?? []) {
-        found.add(pid);
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // It has ended meanwhile, or belongs to somebody else. The next look says which.
-        }
-      }
-      await delay(50);
-    }
-    return { left: found.size, remaining: seen && seen.left.length, others: seen?.others.length ?? 0 };
-  }
-
   async function carryOut(wanted: Wanted, asked: Awaited<ReturnType<typeof ask>> | null, allowedBy: StudioId<"operation"> | null, locate: () => Promise<CommandPlace>): Promise<CommandEnd> {
     const dropped = async (rule: "gate.closed" | "command.changed", operationId = asked?.operationId) => {
       if (operationId) await dropOperation({ ...report, operationId });
@@ -120,43 +158,19 @@ export function openCommands({ report, place, signal, lookMs, onWaiting, onRemai
 
   /** From its start to the last word about it. */
   async function attend(child: StartedCommand, operationId: StudioId<"operation">, operation: Operation, before: Awaited<ReturnType<typeof repositoryState>>, note: string | null): Promise<CommandEnd> {
-    const startedAt = performance.now();
-    // One that is over already is known by its number and the time.
-    const unnamed = (): ProcessIdentity => ({ boot: "", pid: child.pid!, startedAt: new Date().toUTCString().replace(" GMT", "") });
-    const known = child.pid === null ? null : identityOf(child.pid).catch(unnamed);
-    const noted = known?.then((process) => (process.boot === "" ? undefined : noteProcess({ ...report, operationId, process })));
-    noted?.catch(() => {});
-    const over = new AbortController();
-    const until = <T>(ms: number | null, value: T) => new Promise<T>((resolve) => {
-      if (ms === null) {
-        if (signal.aborted) resolve(value);
-        signal.addEventListener("abort", () => resolve(value), { signal: over.signal });
-      } else delay(ms, undefined, { signal: over.signal }).then(() => resolve(value), () => {});
-    });
-    const why = await Promise.race([child.ended.then(() => "itself" as const), until(operation.timeoutSeconds * 1000, "time" as const), until(null, "stopped" as const)]);
-    if (why !== "itself") {
-      child.signalGroup("SIGTERM");
-      await Promise.race([child.ended, until(GRACE_MS, null)]);
-      child.signalGroup("SIGKILL");
-    }
-    over.abort();
-    const { exitCode, signal: endedWith, isStarted } = await child.ended;
-    const milliseconds = Math.round(performance.now() - startedAt);
-    const found = known === null ? { left: 0, remaining: 0, others: 0 } : await sweep(await known);
-    const { text, bytes } = await child.close();
-    await noted?.catch(() => {});
-    if (found.remaining !== 0) onRemaining();
-    const endedBy = isStarted ? why : "notStarted";
+    const { output, ...end } = await watchCommand(child, { attemptId, timeoutSeconds: operation.timeoutSeconds, signal, onProcess: (process) => noteProcess({ ...report, operationId, process }) });
+    const { exitCode, signal: endedWith, endedBy, left, remaining } = end;
+    if (remaining !== 0) onRemaining();
     const repository = changedNames(before, await repositoryState(place.repository, place.branch));
-    await endOperation({ ...report, operationId, result: { exitCode, signal: endedWith, endedBy, milliseconds, outputBytes: bytes, ...found, repository } });
+    await endOperation({ ...report, operationId, result: { ...end, repository } });
     return {
       exitCode,
-      output: holdsPrivateKey(Buffer.from(text)) ? "[The output holds a private key, so it is not shown.]" : text,
+      output,
       notes: [
         ...(endedBy === "notStarted" ? ["It could not be started: there is no such program, or it cannot be run."] : []),
         ...(endedBy === "time" ? [`It was ended after ${operation.timeoutSeconds} seconds, because its time was over.`] : []), ...(endedBy === "stopped" ? ["It was ended, because the run is being stopped."] : []),
         ...(endedBy === "itself" && endedWith ? [`It was ended by the signal ${endedWith}.`] : []),
-        ...(found.left > 0 ? ["It left something running, which was ended: nothing goes on after its command."] : []),
+        ...(left > 0 ? ["It left something running, which was ended: nothing goes on after its command."] : []),
         ...(note ? [`The person who allowed this says: ${note}`] : []),
       ],
     };

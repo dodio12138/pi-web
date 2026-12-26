@@ -3,10 +3,11 @@
 //   .studio/db/execution.sqlite
 //
 // It is the only copy of what a person wrote down about the tasks, and of what
-// became of them: attempts, and later runs, approvals and receipts, each in a
-// migration of the task that needs it. How it is opened, changed and kept in
+// became of them: attempts, runs, approvals, results and receipts, each in a
+// migration of the task that needed it. How it is opened, changed and kept in
 // line with the log of the deleted tasks is in storage/kept-database.ts.
 
+import { createId } from "#protocol/ids.ts";
 import { beginDeletions, readDeletions, type Deletions } from "#execution/deletions.ts";
 import { DATABASE_DIRECTORY, type ReadHandle, type WriteHandle, defineDatabase, keptDatabase } from "#storage/index.ts";
 
@@ -247,6 +248,78 @@ export const executionDatabase = defineDatabase({
           OR (OLD.state = 'approved' AND NEW.state IN ('running', 'dropped')) OR (OLD.state = 'running' AND NEW.state IN ('ended', 'unknown', 'dropped')))
         BEGIN SELECT RAISE(ABORT, 'a command begins once'); END;
     `,
+  }, {
+    version: 5,
+    name: "results, receipts, and what a person decided about them",
+    sql: `
+      -- 'check': Studio runs the checks of the task in the work tree of an attempt that has ended.
+      ALTER TABLE leases ADD COLUMN work TEXT NOT NULL DEFAULT 'run' CHECK (work IN ('run', 'check'));
+
+      -- The same table with one more topic.
+      CREATE TABLE outbox_5 (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        topic TEXT NOT NULL CHECK (topic IN ('tree.make', 'tree.remove', 'tree.discard', 'refs.drop')),
+        attempt_id TEXT NOT NULL REFERENCES workspaces(attempt_id),
+        created_at TEXT NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0,
+        done_at TEXT
+      ) STRICT;
+      INSERT INTO outbox_5 SELECT seq, event_id, topic, attempt_id, created_at, tries, done_at FROM outbox;
+      DROP TABLE outbox;
+      ALTER TABLE outbox_5 RENAME TO outbox;
+      CREATE INDEX outbox_pending ON outbox(seq) WHERE done_at IS NULL;
+
+      -- What exactly an attempt has made: a commit that Studio made, and what it changes. The same files give the same commit.
+      CREATE TABLE results (
+        result_id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+        commit_id TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        content TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX results_of_attempt ON results(attempt_id);
+      CREATE TRIGGER result_stays BEFORE UPDATE ON results BEGIN SELECT RAISE(ABORT, 'a result never changes'); END;
+
+      -- One look at one criterion of the task, for one result. Written before it begins, and once more when it has ended.
+      CREATE TABLE receipts (
+        receipt_id TEXT PRIMARY KEY,
+        result_id TEXT NOT NULL REFERENCES results(result_id),
+        criterion_id TEXT NOT NULL,
+        -- JSON: what was checked, against what, by which rules, and where.
+        subject TEXT NOT NULL,
+        began_at TEXT NOT NULL,
+        -- JSON: the process that was started, so that it is found again.
+        process TEXT,
+        state TEXT NOT NULL CHECK (state IN ('running', 'passed', 'failed', 'couldNotRun')),
+        ended_at TEXT CHECK ((ended_at IS NULL) = (state = 'running')),
+        content TEXT CHECK ((content IS NULL) = (state = 'running'))
+      ) STRICT;
+      CREATE INDEX receipts_of_result ON receipts(result_id);
+      CREATE TRIGGER receipt_stays BEFORE UPDATE ON receipts
+        WHEN OLD.state <> 'running' OR NEW.receipt_id <> OLD.receipt_id OR NEW.result_id <> OLD.result_id OR NEW.criterion_id <> OLD.criterion_id OR NEW.subject <> OLD.subject OR NEW.began_at <> OLD.began_at
+        BEGIN SELECT RAISE(ABORT, 'a receipt never changes'); END;
+
+      -- What a person decided about the work of an attempt, in this order.
+      CREATE TABLE decisions (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+        -- Null when it was sent back without anybody having made a result of it.
+        result_id TEXT REFERENCES results(result_id),
+        decision TEXT NOT NULL CHECK (decision IN ('accepted', 'sentBack')),
+        author TEXT NOT NULL CHECK (author = 'human'),
+        decided_at TEXT NOT NULL,
+        -- JSON. Accepted: the receipts that counted. Sent back: the person's words, and whether the next attempt goes on from there.
+        content TEXT NOT NULL,
+        CHECK (result_id IS NOT NULL OR decision = 'sentBack'),
+        FOREIGN KEY (task_id, revision) REFERENCES task_revisions(task_id, revision)
+      ) STRICT;
+      CREATE INDEX decisions_of_task ON decisions(task_id);
+      CREATE TRIGGER decision_stays BEFORE UPDATE ON decisions BEGIN SELECT RAISE(ABORT, 'a decision never changes'); END;
+    `,
   }],
 });
 
@@ -265,8 +338,14 @@ export const keptExecution = keptDatabase({
   // The work tree of an attempt stays, and with it what says who may be writing there.
   settle: (db, deleted) => db.remove((handle) => {
     for (const id of deletedTasks(handle, deleted)) {
+      // What kept its results in the repositories goes, too: see steps.ts.
+      for (const { attempt_id: attemptId } of handle.all<{ attempt_id: string }>("SELECT attempt_id FROM attempts WHERE task_id = ? AND started_at IS NOT NULL", id)) {
+        handle.run("INSERT INTO outbox (event_id, topic, attempt_id, created_at) VALUES (?, 'refs.drop', ?, ?)", createId("event"), attemptId, new Date().toISOString());
+      }
+      handle.run("DELETE FROM decisions WHERE task_id = ?", id);
+      handle.run("DELETE FROM receipts WHERE result_id IN (SELECT result_id FROM results JOIN attempts USING (attempt_id) WHERE task_id = ?)", id);
       for (const table of ["operations", "run_events"]) handle.run(`DELETE FROM ${table} WHERE run_id IN (SELECT run_id FROM runs JOIN attempts USING (attempt_id) WHERE task_id = ?)`, id);
-      for (const table of ["runs", "stop_requests", "reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
+      for (const table of ["results", "runs", "stop_requests", "reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
       for (const table of ["attempts", "task_edges", "task_revisions", "tasks"]) handle.run(`DELETE FROM ${table} WHERE task_id = ?`, id);
     }
   }),

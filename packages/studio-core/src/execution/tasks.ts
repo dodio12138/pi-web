@@ -6,12 +6,11 @@
 // A task's text is the person's own and may hold anything, so no error repeats it.
 
 import { type ReadHandle, type WriteHandle, keptExecution } from "#execution/database.ts";
-import { noteDeletion } from "#execution/deletions.ts";
 import { type Amounts, NOTHING } from "#execution/attempt-rules.ts";
 import { ATTEMPT_VARIABLE } from "#execution/processes.ts";
 import { type TaskContent, isSame, isSameContract, taskContent } from "#execution/task-content.ts";
 import {
-  type CurrentTask, type Lack, type StoredState, type TaskState, type Tasks, type Wait, cycleOf, dependentsOf, inOrder, lacksNow, stateAfterRevision, stateOf, stepFrom, waitsOf,
+  type ArtifactKind, type CurrentTask, type Lack, type StoredState, type TaskState, type Tasks, type Wait, cycleOf, dependentsOf, inOrder, lacksNow, stateAfterRevision, stateOf, stepFrom, waitsOf,
 } from "#execution/task-rules.ts";
 import { MAX_ISSUES, StudioError, invalid } from "#protocol/errors.ts";
 import { createId, isId, type StudioId } from "#protocol/ids.ts";
@@ -66,10 +65,17 @@ export function currentTasks(handle: ReadHandle, projectId: StudioId<"project"> 
     SELECT task_id, dimension, sum(coalesce(used, reserved)) AS counted FROM reservations JOIN attempts USING (attempt_id)${where} GROUP BY task_id, dimension`, ...params)) {
     spent.set(id, { ...spent.get(id) ?? NOTHING, [dimension]: counted });
   }
+  const accepted = new Map<string, NonNullable<CurrentTask["accepted"]>>();
+  // A task can be accepted, changed and accepted again. The last time counts.
+  for (const { task_id: id, result_id: resultId, content } of handle.all<{ task_id: string; result_id: StudioId<"artifact">; content: string }>(`
+    SELECT decisions.task_id, result_id, content FROM decisions JOIN tasks USING (task_id) WHERE decision = 'accepted' AND state = 'accepted' ${projectId === null ? "" : "AND project_id = ?"} ORDER BY seq`, ...params)) {
+    const { commit, artifacts } = JSON.parse(content) as { commit: string; artifacts: ArtifactKind[] };
+    accepted.set(id, { resultId, commit, artifacts });
+  }
   return new Map(rows.map((row) => {
     if (row.revision === null) throw damaged();
     const { revision } = row;
-    return [row.task_id, { taskId: row.task_id, projectId: row.project_id, createdAt: row.created_at, state: row.state, stateVersion: row.state_version, revision, content: contentOf({ ...row, revision }), spent: spent.get(row.task_id) ?? NOTHING }];
+    return [row.task_id, { taskId: row.task_id, projectId: row.project_id, createdAt: row.created_at, state: row.state, stateVersion: row.state_version, revision, content: contentOf({ ...row, revision }), spent: spent.get(row.task_id) ?? NOTHING, accepted: accepted.get(row.task_id) ?? null }];
   }));
 }
 
@@ -107,7 +113,7 @@ export interface Dependent {
   after: TaskState;
 }
 
-function dependentsAfter(tasks: Tasks, taskId: string, next: CurrentTask | null): Dependent[] {
+export function dependentsAfter(tasks: Tasks, taskId: string, next: CurrentTask | null): Dependent[] {
   const after = new Map(tasks);
   if (next) after.set(taskId, next);
   else after.delete(taskId);
@@ -188,7 +194,7 @@ export async function createTask({ studioRoot, projectId, by, task, apply = fals
   if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");
   const content = taskContent(task);
   await assertReader(studioRoot, projectId);
-  const next: CurrentTask = { taskId: createId("task"), projectId, createdAt: new Date().toISOString(), state: "draft", stateVersion: 1, revision: 1, content, spent: NOTHING };
+  const next: CurrentTask = { taskId: createId("task"), projectId, createdAt: new Date().toISOString(), state: "draft", stateVersion: 1, revision: 1, content, spent: NOTHING, accepted: null };
   const decide = (tasks: Tasks): TaskChange => {
     assertDependencies(tasks, content);
     return answer("changed", tasks, null, next);
@@ -268,36 +274,6 @@ export const releaseTask = (options: ChangeTaskOptions): Promise<TaskChange> => 
 
 /** Gives a task up. It stays readable, and nothing leads back from there. */
 export const cancelTask = (options: ChangeTaskOptions): Promise<TaskChange> => moveTask(options, "cancel", "cancelled");
-
-export interface TaskDeletion {
-  /** `unchanged`: it was deleted before. */
-  status: "changed" | "unchanged";
-  isWritten: boolean;
-  /** What goes, or null when it is gone. */
-  task: { projectId: StudioId<"project">; title: string; revisions: number; dependents: Dependent[]; /** Work trees of its attempts, which stay until they are removed. */ trees: number; /** Sessions of its runs. Their files are the host's, hold what the agent was told, and stay. */ sessions: number } | null;
-}
-
-/**
- * Deletes a task with all its revisions for good, for the Studio's owner: it
- * does not come back from an older backup (M3-ADR-0039). Tasks that depend on
- * it go on naming it, and wait until a person revises them.
- */
-export async function deleteTask({ studioRoot, taskId, by, revision, apply = false }: Omit<ChangeTaskOptions, "projectId">): Promise<TaskDeletion> {
-  assertPerson(by);
-  const found = await keptExecution.read(studioRoot, (handle, deleted) => {
-    if (deleted.has(taskId)) return { task: null };
-    const { task, tasks } = taskFor(handle, taskId, null);
-    // Counts up, and none goes by itself. The log has a lock of its own, so a revision of this very moment goes, too.
-    if (task.revision !== revision) throw changedMeanwhile();
-    stepFrom(task.state, "delete");
-    return { task: { projectId: task.projectId, title: task.content.title, revisions: task.revision, dependents: dependentsAfter(tasks, taskId, null), trees: handle.get<{ count: number }>("SELECT count(*) AS count FROM attempts JOIN workspaces USING (attempt_id) WHERE task_id = ? AND workspaces.state <> 'removed'", taskId)!.count, sessions: handle.get<{ count: number }>("SELECT count(*) AS count FROM runs JOIN attempts USING (attempt_id) WHERE task_id = ? AND session_id IS NOT NULL", taskId)!.count } };
-  });
-  if (!found) throw hidden();
-  // The log comes first. From then on every other command does the rest, too, if this one is stopped.
-  const isWritten = apply && await noteDeletion(studioRoot, taskId);
-  if (apply) await keptExecution.erase(studioRoot);
-  return { status: found.task === null || (apply && !isWritten) ? "unchanged" : "changed", isWritten, task: found.task };
-}
 
 export interface ListedTask {
   taskId: StudioId<"task">;

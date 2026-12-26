@@ -30,6 +30,7 @@ export const ID_PREFIXES = {
   snapshot: "snap",
   generation: "gen",
   operation: "op",
+  verification: "ver",
 } as const;
 export type IdKind = keyof typeof ID_PREFIXES;
 export type StudioId<K extends IdKind> = Brand<`id:${K}`>;

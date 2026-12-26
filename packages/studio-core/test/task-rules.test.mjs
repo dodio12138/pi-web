@@ -9,7 +9,7 @@ import { SEED, seededRandom } from "./support/random.mjs";
 import { criterion, requires, task } from "./support/tasks.mjs";
 
 const STATES = ["draft", "ready", "active", "review", "accepted", "failed", "cancelled"];
-const current = (more = {}, content = {}) => ({ taskId: createId("task"), projectId: "p", createdAt: "2026-01-01T00:00:00.000Z", state: "draft", stateVersion: 1, revision: 1, content: taskContent(task(content)), ...more });
+const current = (more = {}, content = {}) => ({ taskId: createId("task"), projectId: "p", createdAt: "2026-01-01T00:00:00.000Z", state: "draft", stateVersion: 1, revision: 1, content: taskContent(task(content)), accepted: null, ...more });
 const mapOf = (...tasks) => new Map(tasks.map((one) => [one.taskId, one]));
 
 test("ST-401: every step from every state goes where the table says, or nowhere", () => {
@@ -23,6 +23,10 @@ test("ST-401: every step from every state goes where the table says, or nowhere"
     interrupt: { active: "ready" },
     exhaust: { active: "failed" },
     finish: { active: "review" },
+    accept: { review: "accepted" },
+    sendBack: { review: "ready" },
+    sendBackLast: { review: "failed" },
+    takeUp: { ready: "review", failed: "review" },
   };
   const reached = new Set();
   for (const [step, table] of Object.entries(allowed)) {
@@ -33,8 +37,7 @@ test("ST-401: every step from every state goes where the table says, or nowhere"
       } else assertCode(() => stepFrom(state, step), "DIRTY_CONFLICT", "task.stepNotAllowed");
     }
   }
-  // Only later versions get to the others.
-  assert.deepEqual([...reached].filter(Boolean).sort(), ["active", "cancelled", "draft", "failed", "ready", "review"]);
+  assert.deepEqual([...reached].filter(Boolean).sort(), [...STATES].sort());
 });
 
 test("ST-401: another objective, input, scope, criterion or dependency is another contract; a title, priority or limits are not", () => {
@@ -74,6 +77,10 @@ test("ST-401, T01: a released task is blocked until everything it needs is accep
       for (const own of STATES.filter((one) => one !== "ready")) assert.equal(stateOf({ ...wait, state: own }, mapOf(on, wait)), own);
     }
   }
+  // An accepted result has some kinds, and no others.
+  const made = current({ state: "accepted", accepted: { resultId: "r", commit: "c", artifacts: ["patch", "fileTree"] } });
+  const reasonsFor = (...kinds) => { const wait = current({ state: "ready" }, { dependencies: kinds.map((artifactKind) => ({ taskId: made.taskId, type: "consumes", artifactKind })) }); return waitsOf(wait, mapOf(made, wait)).map(({ reason, artifactKind }) => `${reason} ${artifactKind}`); };
+  assert.deepEqual([reasonsFor("patch", "fileTree"), reasonsFor("patch", "testReport", "document")], [[], ["noArtifact document", "noArtifact testReport"]]);
   const alone = current({ state: "ready" }, { dependencies: requires(createId("task")) });
   assert.deepEqual(waitsOf(alone, mapOf(alone)).map(({ title, reason }) => [title, reason]), [[null, "deleted"]]);
 });

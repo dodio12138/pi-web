@@ -12,7 +12,8 @@
 // registry, and storage's database (M4-ADR-0047); for the work trees of the
 // attempts also how a project is applied and locked, and one file of it starts
 // Git and the runner (M4-ADR-0049, 0052). The run of an attempt also knows which
-// Skills are applied, and is handed its host.
+// Skills are applied, and is handed its host. What makes a result reads the
+// project's lock, and holds the Studio's while it does (M4-ADR-0059).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -41,8 +42,9 @@ function isAllowed(specifier, from) {
     || (from.startsWith("context/") && ["#storage/files.ts", "#storage/search-text.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
     || (from.startsWith("execution/") && ["#storage/files.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
     || (["execution/git.ts", "execution/work-tree.ts", "execution/steps.ts"].includes(from) && ["#project/apply.ts", "#project/files.ts", "#project/records.ts"].includes(specifier))
+    || (from === "execution/results.ts" && specifier === "#project/files.ts")
     || (from === "execution/runs.ts" && specifier === "#project/applied-skills.ts")
-    || (["execution/attempts.ts", "execution/reconcile.ts"].includes(from) && specifier === "#project/write-lock.ts")
+    || (["execution/attempts.ts", "execution/reconcile.ts", "execution/results.ts", "execution/checks.ts", "execution/task-deletion.ts"].includes(from) && specifier === "#project/write-lock.ts")
     || (from.startsWith("project/") && (specifier.startsWith("#registry/") || specifier === "#storage/files.ts" || (specifier.startsWith("#resolver/") && !["#resolver/process.ts", "#resolver/index.ts"].includes(specifier))));
   if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.

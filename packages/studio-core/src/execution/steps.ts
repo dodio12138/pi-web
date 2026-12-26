@@ -12,6 +12,7 @@ import { ATTEMPT_RULES } from "#execution/attempt-rules.ts";
 import { type AttemptRecord, type Topic, attemptRecords, endAttemptRecord, enqueue, finish, isLive, now, release, setTree } from "#execution/attempt-records.ts";
 import { type WriteHandle, keptExecution } from "#execution/database.ts";
 import type { Basis } from "#execution/git.ts";
+import { dropResults, isHeld } from "#execution/result-records.ts";
 import { type MadeTree, type Work, makeTree, readMark, removeTree } from "#execution/work-tree.ts";
 
 export type StepOptions = Pick<PreviewApplyOptions, "studioRoot" | "store">;
@@ -103,11 +104,23 @@ async function remove({ studioRoot }: StepOptions, { place, attempt }: AttemptRe
   const { attemptId } = place;
   try {
     const wasMade = !attempt || await readMark(place) !== null || await keptExecution.read(studioRoot, (handle) => handle.get("SELECT 1 FROM snapshots WHERE attempt_id = ?", attemptId) !== undefined);
-    const work = await removeTree(place, { isDiscarded: topic === "tree.discard", wasNeverMade: !wasMade });
+    const work = await removeTree(place, { isDiscarded: topic === "tree.discard", wasNeverMade: !wasMade, isHeld: () => isHeld(studioRoot, place) });
     await keptExecution.change(studioRoot, (handle) => { if (finish(handle, topic, attemptId)) setTree(handle, attemptId, work ? "ready" : "removed"); });
     return { attemptId, topic, ...(work ? { status: "refused", work } : { status: "done" }) };
   } catch (reason) {
     return { attemptId, topic, status: "waiting", error: toStudioError(reason) };
+  }
+}
+
+/** Takes away what kept the results of an attempt whose task was deleted. Only inside of `withStudioLock`. The commits themselves go when Git next cleans up. */
+export async function letGo(studioRoot: string, { place }: Pick<AttemptRecord, "place">): Promise<StepResult> {
+  const { attemptId } = place;
+  try {
+    await dropResults(studioRoot, place);
+    await keptExecution.change(studioRoot, (handle) => finish(handle, "refs.drop", attemptId));
+    return { attemptId, topic: "refs.drop", status: "done" };
+  } catch (reason) {
+    return { attemptId, topic: "refs.drop", status: "waiting", error: toStudioError(reason) };
   }
 }
 
@@ -122,6 +135,6 @@ export async function carryOut(options: StepOptions, attemptId?: StudioId<"attem
     const { record, tries } = await keptExecution.change(options.studioRoot, (handle) => ({
       tries: handle.get<{ tries: number }>("UPDATE outbox SET tries = tries + 1 WHERE seq = ? RETURNING tries", next.seq)!.tries, record: attemptRecords(handle, null, "workspaces.attempt_id = ?", next.attempt_id)[0],
     }));
-    results.push(await (next.topic === "tree.make" ? make(options, record, tries === 1) : remove(options, record, next.topic)));
+    results.push(await (next.topic === "tree.make" ? make(options, record, tries === 1) : next.topic === "refs.drop" ? letGo(options.studioRoot, record) : remove(options, record, next.topic)));
   }
 }

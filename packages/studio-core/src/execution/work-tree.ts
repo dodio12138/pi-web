@@ -22,6 +22,7 @@ import { readProjectFiles } from "#project/files.ts";
 import { projectionFile } from "#project/records.ts";
 import { codeOf, disk, publishFile, statOrNull, temporaryPath } from "#storage/files.ts";
 import { type Changes, type ListedTree, changesIn, commitOf, commitsOnlyInBranch, commitsOnlyInTree, git, gitThatWrites, refusal, treeEnvironment, treesOf } from "#execution/git.ts";
+import { digestsOf } from "#execution/content.ts";
 import { type ProcessIdentity, ProcessIdentitySchema, isGit, lookAround, sightingOf } from "#execution/processes.ts";
 
 /** Where the work tree of an attempt is, as the database has it. */
@@ -37,7 +38,8 @@ export interface TreePlace {
 
 export const branchFor = (attemptId: string) => `studio/${attemptId}`;
 const ownDirectory = ({ repository, attemptId }: Pick<TreePlace, "repository" | "attemptId">) => join(repository, "worktrees", attemptId);
-const inTree = (place: Pick<TreePlace, "repository" | "attemptId" | "path">) => treeEnvironment({ path: place.path, own: ownDirectory(place), common: place.repository });
+/** For Git in this work tree. */
+export const inTree = (place: Pick<TreePlace, "repository" | "attemptId" | "path">) => treeEnvironment({ path: place.path, own: ownDirectory(place), common: place.repository });
 /** On the way out it has this name, so that half of it is never taken for the whole. */
 const leaving = ({ path }: Pick<TreePlace, "path">) => `${path}.removing`;
 
@@ -154,6 +156,8 @@ export interface MadeTree {
   generationId: StudioId<"generation"> | null;
   /** What is there and not in the commit, but for ignored files: what the project's resources brought, and what Git itself writes differently here. */
   beyondCommit: string[];
+  /** The digests of these files as they were then, but for deleted ones: whoever finds the same bytes later knows that nobody has changed them. Not in snapshots of an older Studio. */
+  beyondDigests?: Record<string, string>;
 }
 
 /** Makes the work tree, or what is missing of it. One that is complete is never written anew: somebody may have worked in it. */
@@ -174,14 +178,15 @@ export async function makeTree({ place, owner, commit, projectRoot, isFirst, ...
   }
   const applied = await applyResources({ ...options, projectId: place.projectId, at: join(place.path, place.prefix) }, projectRoot);
   const { changed, untracked } = await changesIn(place.path, false, inTree(place));
-  return { ...applied, beyondCommit: [...changed, ...untracked] };
+  const beyondCommit = [...changed, ...untracked];
+  return { ...applied, beyondCommit, beyondDigests: await digestsOf(place.path, beyondCommit) };
 }
 
 /** Frozen takes the lock as it is, and never asks. */
 const NO_SOLVER = { solve: () => Promise.reject(new TypeError("frozen needs no solver")) };
 
 /** The resources of the lock that the commit holds, as `apply --mode frozen` puts them there (M2-ADR-0034). */
-async function applyResources(place: Pick<PreviewApplyOptions, "studioRoot" | "store" | "projectId"> & { at: string }, projectRoot: string): Promise<Omit<MadeTree, "beyondCommit">> {
+async function applyResources(place: Pick<PreviewApplyOptions, "studioRoot" | "store" | "projectId"> & { at: string }, projectRoot: string): Promise<Omit<MadeTree, "beyondCommit" | "beyondDigests">> {
   const { lock } = await readProjectFiles(place.studioRoot, place.projectId, place.at);
   if (!lock) return { lockDigest: null, generationId: null };
   await recoverProject(place);
@@ -220,8 +225,8 @@ async function repositoriesIn(root: string, folder = ""): Promise<string[]> {
   return found;
 }
 
-/** Everything in a work tree that is nowhere else. What Studio itself put there, and nobody changed, is not work. When Git cannot say, that is an error and not nothing. */
-export async function workIn(place: TreePlace): Promise<Work> {
+/** Everything in a work tree that is nowhere else. What Studio itself put there, and nobody changed, is not work. When Git cannot say, that is an error and not nothing. `isHeld`: a result holds all files that Git does not ignore. */
+export async function workIn(place: TreePlace, isHeld = false): Promise<Work> {
   const { hasFolder, isKnown } = await stateOfTree(place);
   if (!hasFolder) return isKnown ? { ...NO_WORK, commits: await commitsOnlyInTree(place.repository, { GIT_DIR: ownDirectory(place), GIT_COMMON_DIR: place.repository }) } : NO_WORK;
   if (!isKnown) throw notKnown();
@@ -246,7 +251,7 @@ export async function workIn(place: TreePlace): Promise<Work> {
     // Git looks at nothing below it, also when there is no repository.
     if (entry.startsWith("160000 ", 2) && (await disk(readdir(join(place.path, path)).catch((error: unknown) => { if (["ENOENT", "ENOTDIR"].includes(codeOf(error))) return []; throw error; }))).length > 0) repositories.push(path);
   }
-  return { changed: await left([...new Set([...changed, ...hidden])]), untracked: await left(untracked), ignored: await left(ignored), commits: await commitsOnlyInTree(place.path, env), repositories: [...new Set(repositories)] };
+  return { changed: isHeld ? [] : await left([...new Set([...changed, ...hidden])]), untracked: isHeld ? [] : await left(untracked), ignored: await left(ignored), commits: await commitsOnlyInTree(place.path, env), repositories: [...new Set(repositories)] };
 }
 
 /**
@@ -255,10 +260,10 @@ export async function workIn(place: TreePlace): Promise<Work> {
  * which. `wasNeverMade`: it may be the half of one, in which nobody was ever let.
  * What was looked at is moved aside in one step, and only then deleted.
  */
-export async function removeTree(place: TreePlace, { isDiscarded, wasNeverMade }: { isDiscarded: boolean; wasNeverMade: boolean }): Promise<Work | null> {
+export async function removeTree(place: TreePlace, { isDiscarded, wasNeverMade, isHeld }: { isDiscarded: boolean; wasNeverMade: boolean; isHeld: () => Promise<boolean> }): Promise<Work | null> {
   await assertNoGit(place);
   if (!isDiscarded && !(wasNeverMade && !(await stateOfTree(place)).isComplete)) {
-    const work = await workIn(place);
+    const work = await workIn(place, await isHeld());
     if (hasWork(work)) return work;
   }
   await clear(place);

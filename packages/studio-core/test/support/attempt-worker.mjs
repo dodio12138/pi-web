@@ -30,7 +30,7 @@ DatabaseSync.prototype.exec = function (sql) {
 };
 const { execFile } = childProcess;
 childProcess.execFile = (program, args, options, done) => {
-  const command = program === "git" ? /\b(worktree (add|remove)|reset|branch)\b/.exec(args.join(" "))?.[0] : null;
+  const command = program === "git" ? /\b(worktree (add|remove)|reset|branch|write-tree|commit-tree|update-ref)\b/.exec(args.join(" "))?.[0] : null;
   return execFile(program, args, options, (...result) => { if (command) step(`after git ${command}`); done(...result); });
 };
 syncBuiltinESMExports();

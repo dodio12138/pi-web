@@ -1,4 +1,4 @@
-// ST-401 to ST-404, RT04: who gets what of a task, of its attempts and of their commands. One table of everything that is asked
+// ST-401 to ST-405, RT04: who gets what of a task, of its attempts and of their commands. One table of everything that is asked
 // for somebody; whatever is not in it has to say that only the owner uses it.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
@@ -31,8 +31,15 @@ const COMMANDS = {
 const ATTEMPT_READERS = {
   readAttempt: (of) => execution.readAttempt(of), giveUpAttempt: (of) => execution.giveUpAttempt(of), "giveUpAttempt, a preview": (of) => execution.giveUpAttempt({ ...of, apply: false }), "giveUpAttempt, by its word": (of) => execution.giveUpAttempt({ ...of, processesGone: true }),
   readRun: (of) => execution.readRun(of), previewRun: (of) => execution.previewRun({ ...of, host: fakeHost([]), model: "one" }), startRun: (of) => execution.startRun({ ...of, host: fakeHost([]), model: "one", runner: "/none" }), stopAttempt: (of) => execution.stopAttempt(of), "stopAttempt, a preview": (of) => execution.stopAttempt({ ...of, apply: false }),
+  collectResult: (of) => execution.collectResult(of), "collectResult, a preview": (of) => execution.collectResult({ ...of, apply: false }), readChanges: (of) => execution.readChanges(of), "readChanges, one file": (of) => execution.readChanges({ ...of, path: "project.yaml" }),
+  readReview: (of) => execution.readReview(of), previewMerge: (of) => execution.previewMerge(of), checkResult: (of) => execution.checkResult({ ...of, digest: "x" }), "checkResult, a preview": (of) => execution.checkResult({ ...of, digest: "x", apply: false }),
+  judgeCriterion: (of) => execution.judgeCriterion({ ...of, digest: "x", criterionId: "tests", isPassed: true }), acceptResult: (of) => execution.acceptResult({ ...of, digest: "x", revision: 1 }), "acceptResult, a preview": (of) => execution.acceptResult({ ...of, digest: "x", revision: 1, apply: false }),
+  sendBack: (of) => execution.sendBack({ ...of, digest: "x", revision: 1, note: "n", goesOn: true }), takeUpResult: (of) => execution.takeUpResult({ ...of, digest: "x", revision: 1 }),
 };
-const ATTEMPT_COMMANDS = { attempt: (id) => [id], "give-up": (id) => [id, "--apply"], "show-run": (id) => [id], stop: (id) => [id, "--apply"], run: (id) => [id, "--model", "stub/one", "--apply"] };
+const ATTEMPT_COMMANDS = { attempt: (id) => [id], "give-up": (id) => [id, "--apply"], "show-run": (id) => [id], stop: (id) => [id, "--apply"], run: (id) => [id, "--model", "stub/one", "--apply"],
+  collect: (id) => [id, "--apply"], changes: (id) => [id], review: (id) => [id], "merge-preview": (id) => [id], check: (id) => [id, "--digest", "x", "--apply"], judge: (id) => [id, "--digest", "x", "--criterion", "tests", "--passed", "--apply"],
+  accept: (id) => [id, "--digest", "x", "--revision", "1", "--apply"], "send-back": (id) => [id, "--digest", "x", "--revision", "1", "--note", "n", "--apply"], "take-up": (id) => [id, "--digest", "x", "--revision", "1", "--apply"],
+};
 /** The same of the command `operationId`. */
 const OPERATION_READERS = {
   readApproval: (of) => execution.readApproval(of), answerApproval: (of) => execution.answerApproval({ ...of, digest: "x", answer: "once" }), "answerApproval, a preview": (of) => execution.answerApproval({ ...of, digest: "x", answer: "no", apply: false }), takeBackApproval: (of) => execution.takeBackApproval(of),
@@ -138,7 +145,7 @@ test("ST-402, RT04: whoever may not see an attempt gets one answer, and a fence 
   assert.deepEqual([(await attempts(projects.other)).length, (await attempts(projects.granted)).length, (await attempts(projects.a)).length], [0, 0, 1]);
   await assert.rejects(attempts(createId("project")), { code: "NOT_FOUND_OR_DENIED" });
   for (const projectId of [undefined, "", 0]) for (const ask of [...Object.values(ATTEMPT_READERS), execution.listAttempts]) await assert.rejects(ask({ studioRoot, store, projectId, attemptId: mine, by: "human", apply: true }), { code: "INVALID_SCHEMA" });
-  for (const by of [undefined, "agent"]) for (const ask of [execution.giveUpAttempt, execution.removeAttemptTree, execution.stopAttempt, ATTEMPT_READERS.previewRun, ATTEMPT_READERS.startRun]) await assert.rejects(ask({ studioRoot, store, projectId: null, attemptId: mine, by, apply: true }), { code: "PERMISSION_DENIED" });
+  for (const by of [undefined, "agent"]) for (const ask of [execution.giveUpAttempt, execution.removeAttemptTree, execution.stopAttempt, ATTEMPT_READERS.previewRun, ATTEMPT_READERS.startRun, ...["collectResult", "checkResult", "judgeCriterion", "acceptResult", "sendBack", "takeUpResult"].map((name) => ATTEMPT_READERS[name])]) await assert.rejects(ask({ studioRoot, store, projectId: null, attemptId: mine, by, apply: true }), { code: "PERMISSION_DENIED" });
   // Whoever has a right number but not the attempt, or the attempt but not its number.
   for (const report of [{ attemptId: unknown, fence }, { attemptId: mine, fence: fence + 1 }]) {
     assert.deepEqual([(await execution.startAttempt({ studioRoot, ...report })).heard, await execution.renewLease({ studioRoot, ...report }), await execution.endAttempt({ studioRoot, ...report, outcome: "failed", used: { minutes: 1, tokens: 1 } })], ["late", "late", "late"]);

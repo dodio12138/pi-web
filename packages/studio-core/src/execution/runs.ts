@@ -20,10 +20,12 @@ import { type ReadHandle, keptExecution } from "#execution/database.ts";
 import { type EarlierAttempt, type Handoff, handoffOf } from "#execution/handoff.ts";
 import { ATTEMPT_VARIABLE, signalAttempt } from "#execution/processes.ts";
 import { startAlone } from "#execution/programs.ts";
+import { standingsOf } from "#execution/receipts.ts";
+import { decisionsOf, resultsOf } from "#execution/result-records.ts";
 import type { Snapshot, StepOptions } from "#execution/steps.ts";
 import type { TaskContent } from "#execution/task-content.ts";
 import { type CommandRecord, commandRecords } from "#execution/operations.ts";
-import { assertPerson, damaged, revisionOf } from "#execution/tasks.ts";
+import { assertPerson, damaged, revisionOf, taskFor } from "#execution/tasks.ts";
 import type { TreePlace } from "#execution/work-tree.ts";
 
 /** Which host, model and rules a run was made with. */
@@ -129,10 +131,16 @@ export async function prepareRun({ studioRoot, store, attemptId }: StepOptions &
       const usedOf = (name: string) => one.reservations.find(({ dimension }) => dimension === name)?.used ?? null;
       return [{ number: one.number, taskRevision: one.revision, ended: run?.outcome ?? one.status, reason: run?.reason ?? null, used: { minutes: usedOf("minutes"), tokens: usedOf("tokens") }, branch }];
     });
-    return { place, attempt, snapshot: JSON.parse(snapshot.content) as Snapshot, earlier: earlier.sort((a, b) => a.number - b.number), task: revisionOf(handle, attempt.taskId, attempt.revision) };
+    const { task } = taskFor(handle, attempt.taskId, null);
+    const last = decisionsOf(handle, attempt.taskId).at(-1);
+    const result = last?.resultId ? resultsOf(handle, last.attemptId).find(({ resultId }) => resultId === last.resultId) : undefined;
+    const sentBack = last?.decision === "sentBack" && last.note !== null ? {
+      attempt: attemptFor(handle, last.attemptId, null).attempt!.number, note: last.note, checks: result ? standingsOf(handle, result, task).flatMap(({ criterion: { criterionId }, state }) => (state === "open" ? [] : [{ criterionId, state }])) : [],
+    } : null;
+    return { place, attempt, sentBack, snapshot: JSON.parse(snapshot.content) as Snapshot, earlier: earlier.sort((a, b) => a.number - b.number), task: revisionOf(handle, attempt.taskId, attempt.revision) };
   });
   if (!found) throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "attempt.notReady" }] }, { message: "The work tree of this attempt is not complete, or its task is gone, so there is nothing to begin with. See: studio task reconcile" });
-  const { place, attempt, snapshot, earlier, task } = found;
+  const { place, attempt, snapshot, earlier, task, sentBack } = found;
   const folder = resolve(place.path, place.prefix);
   const skills = await readAppliedSkills({ studioRoot, store, projectId: place.projectId, directory: folder });
   const notes: string[] = [];
@@ -141,7 +149,7 @@ export async function prepareRun({ studioRoot, store, attemptId }: StepOptions &
   const limits = { minutes: reserved("minutes"), tokens: reserved("tokens") };
   return {
     folder, title: task.title, task, taskRevision: attempt.revision, place, limits, skills,
-    handoff: handoffOf({ taskId: attempt.taskId, taskRevision: attempt.revision, task, attemptNumber: attempt.number, limits, snapshot, skills: skills.directories.map(nameOf), notes, earlier }),
+    handoff: handoffOf({ taskId: attempt.taskId, taskRevision: attempt.revision, task, attemptNumber: attempt.number, limits, snapshot, skills: skills.directories.map(nameOf), notes, earlier, sentBack, goesOnFrom: attempt.basis.goesOn?.attemptNumber ?? null, lacking: attempt.basis.standsOn?.flatMap(({ taskId, isIn }) => (isIn ? [] : [taskId])) ?? [] }),
   };
 }
 
@@ -312,8 +320,10 @@ export async function stopAttempt({ projectId, attemptId, by, apply = false, wai
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     if (seen.observed.processes.length === 0) break;
     const { processes, unnamedSince } = await known();
-    if (await signalAttempt(attemptId, processes, signal, unnamedSince) === 0) break;
-    seen = await settle(graceMs, true);
+    // Nobody was there any more to be told: what was seen before has ended by itself since.
+    const isTold = await signalAttempt(attemptId, processes, signal, unnamedSince) > 0;
+    seen = isTold ? await settle(graceMs, true) : await look();
+    if (!isTold) break;
   }
   if (seen.observed.standing === "closed") return answer(seen, "stopped", true);
   if (seen.observed.standing !== "over") return answer(seen, "unconfirmed", true);
