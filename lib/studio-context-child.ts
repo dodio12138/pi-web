@@ -18,6 +18,8 @@ import {
 } from "../packages/studio-core/src/context/index.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { piSessions } from "../packages/studio-adapter-pi/src/sessions.ts";
+// @ts-expect-error TS5097: Node needs the extension.
+import { logOf } from "./studio-child-log.ts";
 
 /** A whole entry, or with `node` one of its parts. */
 export interface Target { entry: string; node?: string }
@@ -332,15 +334,6 @@ async function writeNote(request: Chat & NoteRequest): Promise<NoteAnswer | Note
   if (!apply || request.view === undefined) return answer;
   // It is written, whatever becomes of the rest.
   return { ...answer, view: await view({ studioRoot, projectId, hostSessionId, path, action: "view", ...request.view }).catch((error: unknown) => { logOf(error); return null; }) };
-}
-
-/** For the server's log only. An error that was not foreseen may repeat the words of a note, so of that only its name and place are kept. */
-function logOf(error: unknown): void {
-  if (!(error instanceof Error)) return console.error("Unknown error");
-  const { stack = "", message } = error;
-  const frames = stack.slice(stack.indexOf(message) + message.length).split("\n").filter((text) => /^\s+at /.test(text));
-  console.error([error instanceof StudioError ? `${error.code}: ${message}` : error.name, ...frames].join("\n"));
-  if (error.cause !== undefined) logOf(error.cause);
 }
 
 function work(request: ContextRequest): Promise<object> {

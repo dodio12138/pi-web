@@ -35,10 +35,15 @@ const nextConfig: NextConfig = {
     },
   },
   webpack(config, { nextRuntime }) {
-    // A program that Studio starts beside the server (fork only, lib/studio-context.ts). `next dev` runs its source.
+    // The programs that Studio starts beside the server (fork only, lib/studio-context.ts and lib/studio-tasks.ts). `next dev` runs their source.
     if (nextRuntime === "nodejs") {
       const { entry } = config;
-      config.entry = async () => ({ ...await entry(), "studio-context": join(configDir, "lib/studio-context-child.ts") });
+      const programs = {
+        "studio-context": "lib/studio-context-child.ts", "studio-tasks": "lib/studio-tasks-child.ts",
+        // These two outlive whoever started them (M4-ADR-0052, 0066).
+        "studio-workflow": "packages/studio-core/scripts/studio-workflow.mjs", "studio-run": "packages/studio-core/scripts/studio-run.mjs",
+      };
+      config.entry = async () => ({ ...await entry(), ...Object.fromEntries(Object.entries(programs).map(([name, file]) => [name, join(configDir, file)])) });
     }
     config.module.rules.push({
       test: /[\\/]mdast-util-gfm-autolink-literal[\\/]lib[\\/]index\.js$/,

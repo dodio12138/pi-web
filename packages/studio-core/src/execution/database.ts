@@ -7,6 +7,7 @@
 // migration of the task that needed it. How it is opened, changed and kept in
 // line with the log of the deleted tasks is in storage/kept-database.ts.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createId } from "#protocol/ids.ts";
 import { beginDeletions, readDeletions, type Deletions } from "#execution/deletions.ts";
 import { DATABASE_DIRECTORY, type ReadHandle, type WriteHandle, defineDatabase, keptDatabase } from "#storage/index.ts";
@@ -368,6 +369,19 @@ export const executionDatabase = defineDatabase({
         PRIMARY KEY (workflow_id, step_id)
       ) STRICT;
     `,
+  }, {
+    version: 7,
+    name: "what a page has asked for, so that it is done once",
+    sql: `
+      -- Written with the first change that it makes. No words, only the digest of them.
+      CREATE TABLE requests (
+        request_id TEXT PRIMARY KEY,
+        digest TEXT NOT NULL,
+        -- Which of those who brought the same request has done it.
+        token TEXT NOT NULL,
+        asked_at TEXT NOT NULL
+      ) STRICT;
+    `,
   }],
 });
 
@@ -375,7 +389,7 @@ export const executionDatabase = defineDatabase({
 export const deletedTasks = (handle: ReadHandle, deleted: Deletions): string[] =>
   handle.all<{ task_id: string }>("SELECT task_id FROM tasks").flatMap(({ task_id: id }) => (deleted.has(id) ? [id] : []));
 
-export const keptExecution = keptDatabase({
+const kept = keptDatabase({
   definition: executionDatabase,
   file: EXECUTION_FILE,
   upgradeCommand: "studio task upgrade",
@@ -398,3 +412,13 @@ export const keptExecution = keptDatabase({
     }
   }),
 });
+
+/** Runs at the start of every transaction that changes something for a request: see requests.ts. */
+export const requested = new AsyncLocalStorage<(handle: WriteHandle) => void>();
+export const keptExecution: typeof kept = {
+  ...kept,
+  change(studioRoot, work, after) {
+    const note = requested.getStore();
+    return kept.change(studioRoot, note ? (handle, log) => { note(handle); return work(handle, log); } : work, after);
+  },
+};

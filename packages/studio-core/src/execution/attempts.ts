@@ -135,6 +135,8 @@ export interface ClaimOptions extends StepOptions {
   commit?: string;
   /** The person knows that the attempt begins without accepted work that the task depends on. */
   unmerged?: boolean;
+  /** Only for a preview: as if the task had been released, which is about to be decided. */
+  asReleased?: boolean;
   apply?: boolean;
   /** A part of the transaction that claims it. When it throws, nothing is claimed. */
   onClaim?(handle: WriteHandle, attemptId: StudioId<"attempt">): void;
@@ -171,12 +173,13 @@ function goingOn(handle: ReadHandle, taskId: string): Choice["goesOn"] {
 }
 
 /** Whether there may be another attempt, and at which task. Asked once to show it, and again in the transaction that writes it. */
-function choose(handle: ReadHandle, { projectId, taskId, revision }: Pick<ClaimOptions, "projectId" | "taskId" | "revision">, trees: readonly StudioId<"attempt">[]): Choice {
+function choose(handle: ReadHandle, { projectId, taskId, revision, asReleased = false }: Pick<ClaimOptions, "projectId" | "taskId" | "revision" | "asReleased">, trees: readonly StudioId<"attempt">[]): Choice {
   const shareFor = ({ content: { limits }, spent }: CurrentTask) => (limits ? shareOf(roomOf(limits, spent)) : null);
   let [task, tasks]: [CurrentTask | null, Tasks] = [null, new Map()];
   if (taskId !== undefined) {
     ({ task, tasks } = taskFor(handle, taskId, projectId));
     if (task.revision !== revision) throw changedMeanwhile();
+    if (asReleased && task.state !== "ready") task = { ...task, state: stepFrom(task.state, "release") };
     stepFrom(task.state, "claim");
   } else {
     tasks = currentTasks(handle, projectId);
@@ -207,12 +210,12 @@ export async function treesOfProject(studioRoot: string, projectId: StudioId<"pr
  * work tree has to be made. That is done afterwards, and if it cannot be, the
  * attempt is taken back. Nothing is run in it.
  */
-export async function claimTask({ projectId, taskId, revision, by, commit, unmerged = false, apply = false, onClaim, ...options }: ClaimOptions): Promise<Claim> {
+export async function claimTask({ projectId, taskId, revision, by, commit, unmerged = false, asReleased = false, apply = false, onClaim, ...options }: ClaimOptions): Promise<Claim> {
   const { studioRoot } = options;
   assertPerson(by);
   if (taskId === undefined ? !isId("project", projectId) : revision === undefined) throw invalid([{ pointer: taskId === undefined ? "/projectId" : "/revision", rule: "claim.incomplete" }], "Claim");
   await assertReader(studioRoot, projectId);
-  const asked = { projectId, taskId, revision };
+  const asked = { projectId, taskId, revision, asReleased: asReleased && !apply };
   const nothing: Claim = { status: "refused", isWritten: false, why: "nothingReady", task: null, others: [], share: null, basis: null, place: null, attempt: null };
   const first = await keptExecution.read(studioRoot, (handle) => choose(handle, asked, []));
   if (!first && taskId !== undefined) throw hidden();

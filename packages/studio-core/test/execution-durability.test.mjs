@@ -130,10 +130,10 @@ test("ST-401, O01: restoring says what is lost, and an older version is upgraded
   assert.deepEqual(await restore(old).then(({ missing, older, replaced: kind }) => [missing, older, kind]), [null, null, "damagedFiles"]);
   assert.equal((await read(same)).content.title, "same");
 
-  const LATER = defineDatabase({ ...executionDatabase, migrations: [...executionDatabase.migrations, { version: 7, name: "later", sql: "ALTER TABLE tasks ADD COLUMN note TEXT NOT NULL DEFAULT 'new';" }] });
+  const LATER = defineDatabase({ ...executionDatabase, migrations: [...executionDatabase.migrations, { version: 8, name: "later", sql: "ALTER TABLE tasks ADD COLUMN note TEXT NOT NULL DEFAULT 'new';" }] });
   const upgrade = (options) => upgradeTasks({ studioRoot, to: place, definition: LATER, ...options });
   assert.equal((await upgradeTasks({ studioRoot, to: place, apply: true })).status, "unchanged");
-  assert.deepEqual(await upgrade(), { status: "changed", isWritten: false, from: 6, to: 7, backup: null });
+  assert.deepEqual(await upgrade(), { status: "changed", isWritten: false, from: 7, to: 8, backup: null });
   const done = await upgrade({ apply: true });
   assert.ok(done.isWritten && existsSync(done.backup));
   assert.match((await assertCodeAsync(list(), "UNSUPPORTED_VERSION")).message, /^\.studio\/db\/execution\.sqlite: .*newer build/);
@@ -144,7 +144,7 @@ test("ST-401, O01: restoring says what is lost, and an older version is upgraded
   // One that has no task yet is upgraded like any other.
   const empty = await taskSetting(t, ["a"]);
   await empty.erase(await empty.create());
-  assert.deepEqual(await upgradeTasks({ studioRoot: empty.studioRoot, to: empty.place, definition: LATER, apply: true }).then(({ from, to, isWritten }) => [from, to, isWritten]), [6, 7, true]);
+  assert.deepEqual(await upgradeTasks({ studioRoot: empty.studioRoot, to: empty.place, definition: LATER, apply: true }).then(({ from, to, isWritten }) => [from, to, isWritten]), [7, 8, true]);
 });
 
 test("ST-402, O01: tasks of the version before are opened only after the person has upgraded them, and then can be claimed", async (t) => {
@@ -162,7 +162,7 @@ test("ST-402, O01: tasks of the version before are opened only after the person 
   assert.match((await assertCodeAsync(list(), "UNSUPPORTED_VERSION")).message, /Upgrade it with: studio task upgrade$/);
   await assertCodeAsync(backup(), "UNSUPPORTED_VERSION");
   const { from, to, backup: saved } = await upgradeTasks({ studioRoot, to: place, apply: true });
-  assert.deepEqual([from, to, await list()], [1, 6, now]);
+  assert.deepEqual([from, to, await list()], [1, 7, now]);
   const [{ taskId }] = now;
   await release(taskId);
   await restore(saved, { replaced: fresh() });
@@ -177,7 +177,7 @@ test("ST-401: damage is named and never taken for nothing, and a lost log is not
   const sql = (statements) => { const db = new DatabaseSync(database); try { db.exec(statements); } finally { db.close(); } };
   const damages = {
     "not a database": [() => writeFileSync(database, "garbage ".repeat(2000)), "INTEGRITY_FAILED"], empty: [() => truncateSync(database, 0), "RECOVERY_REQUIRED"],
-    newer: [() => sql("INSERT INTO studio_migrations VALUES (7, 'later', 'x', 'x'); PRAGMA user_version = 7"), "UNSUPPORTED_VERSION"],
+    newer: [() => sql("INSERT INTO studio_migrations VALUES (8, 'later', 'x', 'x'); PRAGMA user_version = 8"), "UNSUPPORTED_VERSION"],
     "text that is not JSON": [() => sql(`UPDATE task_revisions SET content = '{"${MARK}'`), "INTEGRITY_FAILED"], "a task that says nothing": [() => sql("PRAGMA foreign_keys = OFF; DELETE FROM task_revisions"), "INTEGRITY_FAILED"],
   };
   for (const [name, [damage, code]] of Object.entries(damages)) {

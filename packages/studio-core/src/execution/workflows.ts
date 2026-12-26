@@ -25,8 +25,8 @@ import { startAlone } from "#execution/programs.ts";
 import { type StopOptions, stopAttempt } from "#execution/runs.ts";
 import type { StepOptions } from "#execution/steps.ts";
 import { type TaskContent, withoutWords } from "#execution/task-content.ts";
-import { type CurrentTask, inOrder } from "#execution/task-rules.ts";
-import { type ListedTask, assertPerson, listed } from "#execution/tasks.ts";
+import { type CurrentTask, inOrder, lacksNow, stepFrom } from "#execution/task-rules.ts";
+import { type ListedTask, assertPerson, listed, writeState } from "#execution/tasks.ts";
 import { type WorkflowRecord, isSilent, lookerIn, startedAttempts, workflowChanged, workflowFor, workflowRecords } from "#execution/workflow-records.ts";
 import { type AgreedTask, type StepStanding, type StepWhy, type WorkflowContent, type WorkflowState, isOver, mostOf, placeOf, usualSteps } from "#execution/workflow-rules.ts";
 
@@ -47,8 +47,8 @@ export interface Workflow extends Pick<WorkflowRecord, "workflowId" | "projectId
   /** The process that drives it, as far as it is written down. `isSilent`: for so long that it may be gone. Only `readWorkflow` looks whether it is there. */
   driver: { heardAt: string; isSilent: boolean } | null;
 }
-type Looker = ReturnType<typeof lookerIn>;
-function workflowIn(looker: Looker, record: WorkflowRecord): Workflow {
+export type Looker = ReturnType<typeof lookerIn>;
+export function workflowIn(looker: Looker, record: WorkflowRecord): Workflow {
   const { workflowId, projectId, startedAt, pausedAt, cancelRequestedAt, cancelledAt, content: { tasks, model, retries }, driver, heardAt } = record;
   const titles = looker.tasksOf(projectId);
   return {
@@ -102,6 +102,8 @@ export interface StartWorkflowOptions extends StepOptions {
   model: string;
   /** How often to try again by itself, for each task, after a fault of the model or its server. */
   retries?: number;
+  /** Also releases those of the tasks that are not yet: whoever agrees to the start agrees to that. */
+  release?: boolean;
   /** The script that drives it. */
   driver: string;
   /** Of the preview that the person has seen. Needed with `apply`. */
@@ -141,12 +143,13 @@ async function startDriver(studioRoot: string, workflowId: string, script: strin
   return status === "driving" || status === "driven" ? { status: "driving" } : { status: "failed", ...(error ? { error } : {}) };
 }
 
-interface Plan { why: NoWorkflow | null; content: WorkflowContent | null; chosen: { name: string; task: CurrentTask; most: Amounts }[]; others: WorkflowStart["others"] }
+interface Plan { why: NoWorkflow | null; content: WorkflowContent | null; chosen: { name: string; task: CurrentTask; most: Amounts }[]; others: WorkflowStart["others"]; released: CurrentTask[] }
 /** What a start would be. Asked once to show it, and again in the transaction that writes it. */
-function planIn(handle: ReadHandle, looker: Looker, { projectId, model, retries, given, definition }: { projectId: StudioId<"project">; model: string; retries: number; given: StartWorkflowOptions["tasks"]; definition: WorkflowDocument | null }): Plan {
-  const no = (why: NoWorkflow, others: WorkflowStart["others"] = []): Plan => ({ why, content: null, chosen: [], others });
+function planIn(handle: ReadHandle, looker: Looker, { projectId, model, retries, release, given, definition }: { projectId: StudioId<"project">; model: string; retries: number; release: boolean; given: StartWorkflowOptions["tasks"]; definition: WorkflowDocument | null }): Plan {
+  const no = (why: NoWorkflow, others: WorkflowStart["others"] = []): Plan => ({ why, content: null, chosen: [], others, released: [] });
   const tasks = looker.tasksOf(projectId);
-  const wanted = given ? given.map(({ taskId }) => { const task = tasks.get(taskId); if (!task) throw hidden(); return task; }) : [...tasks.values()].filter(({ state }) => state === "ready");
+  const canRelease = (task: CurrentTask) => release && ["draft", "failed"].includes(task.state) && lacksNow(task).length === 0;
+  const wanted = given ? given.map(({ taskId }) => { const task = tasks.get(taskId); if (!task) throw hidden(); return canRelease(task) ? { ...task, state: stepFrom(task.state, "release") } : task; }) : [...tasks.values()].filter(({ state }) => state === "ready");
   if (wanted.length === 0) return no("nothing");
   const taken = new Map(workflowRecords(handle, projectId).filter((record) => !isOver(looker.lookAt(record).state)).flatMap(({ workflowId, content }) => content.tasks.map(({ taskId }) => [taskId as string, workflowId] as const)));
   const about = (some: CurrentTask[]) => some.map(({ taskId }) => ({ taskId, workflowId: taken.get(taskId) ?? null }));
@@ -174,7 +177,7 @@ function planIn(handle: ReadHandle, looker: Looker, { projectId, model, retries,
     return { name: nameOf.get(task.taskId)!, task, after: isWorked ? last - 1 : last, most: mostOf(task.content.limits!, task.spent, isWorked ? 0 : 1 + retries) };
   });
   const content: WorkflowContent = { schemaVersion: 1, definition: steps, tasks: chosen.map(({ name, task: { taskId, revision }, after, most }) => ({ name, taskId, revision, after, most })), model, retries };
-  return { why: null, content, chosen, others: [] };
+  return { why: null, content, chosen, others: [], released: wanted.flatMap(({ taskId, state }) => { const before = tasks.get(taskId)!; return before.state === state ? [] : [before]; }) };
 }
 
 /** The definition and the tasks as they were given, once they fit each other. */
@@ -201,7 +204,7 @@ function givenOf({ definition, tasks }: Pick<StartWorkflowOptions, "definition" 
  * model, and the most that it can use. With `apply` it is written down with its
  * own copy of all that, and a process of its own begins to drive it.
  */
-export async function startWorkflow({ projectId, by, host, model: name, retries = 0, driver, digest: seen, apply = false, ...options }: StartWorkflowOptions): Promise<WorkflowStart> {
+export async function startWorkflow({ projectId, by, host, model: name, retries = 0, release = false, driver, digest: seen, apply = false, ...options }: StartWorkflowOptions): Promise<WorkflowStart> {
   const { studioRoot, store } = options;
   assertPerson(by);
   if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");
@@ -217,24 +220,27 @@ export async function startWorkflow({ projectId, by, host, model: name, retries 
   const record = (content: WorkflowContent): WorkflowRecord => ({ workflowId, projectId, startedAt: now(), content, digest: digestOf(canonicalBytes({ projectId, ...content })), pausedAt: null, cancelRequestedAt: null, cancelledAt: null, driver: null, heardAt: null });
   const look = (handle: ReadHandle) => {
     const looker = lookerIn(handle, started);
-    const plan = planIn(handle, looker, { projectId, model: name, retries, ...given });
-    if (!plan.content) return { answer: { ...nothing, model, why: plan.why, others: plan.others }, next: null, begin: null };
+    const plan = planIn(handle, looker, { projectId, model: name, retries, release, ...given });
+    if (!plan.content) return { answer: { ...nothing, model, why: plan.why, others: plan.others }, next: null, begin: null, released: [] };
+    // From here on as they will be then.
+    for (const task of plan.released) (looker.tasksOf(projectId) as Map<string, CurrentTask>).set(task.taskId, { ...task, state: "ready" });
     const next = record(plan.content);
     const begin = looker.lookAt(next).steps.find(({ action }) => action?.kind === "claim") ?? null;
     const tasks = plan.chosen.map(({ name: own, task, most }) => ({ name: own, task: listed(task, looker.tasksOf(projectId)), content: task.content, most }));
-    return { answer: { ...nothing, status: "planned" as const, why: null, digest: next.digest, content: next.content, tasks, model }, next, begin };
+    return { answer: { ...nothing, status: "planned" as const, why: null, digest: next.digest, content: next.content, tasks, model }, next, begin, released: plan.released };
   };
   const plan = await keptExecution.read(studioRoot, look);
   if (!plan) return { ...nothing, model };
   if (!plan.next) return plan.answer;
   if (!apply) {
     const agreed = plan.begin && plan.next.content.tasks.find(({ taskId }) => taskId === plan.begin!.taskId)!;
-    return { ...plan.answer, first: agreed && await claimTask({ studioRoot, store, projectId, taskId: agreed.taskId, revision: agreed.revision, by }) };
+    return { ...plan.answer, first: agreed && await claimTask({ studioRoot, store, projectId, taskId: agreed.taskId, revision: agreed.revision, asReleased: release, by }) };
   }
   const written = await keptExecution.change(studioRoot, (handle) => {
-    const { answer, next } = look(handle);
+    const { answer, next, released } = look(handle);
     if (!next) return answer;
     if (next.digest !== seen) throw workflowChanged();
+    for (const task of released) writeState(handle, task, { ...task, state: stepFrom(task.state, "release"), stateVersion: task.stateVersion + 1 });
     handle.run("INSERT INTO workflows (workflow_id, project_id, started_at, content, digest) VALUES (?, ?, ?, ?, ?)", workflowId, projectId, next.startedAt, JSON.stringify(next.content), next.digest);
     return { ...answer, status: "started" as const, isWritten: true };
   });
@@ -245,8 +251,8 @@ export async function startWorkflow({ projectId, by, host, model: name, retries 
 
 interface ChangeOptions extends WorkflowRequest { by: "human"; apply?: boolean }
 export interface ContinueOptions extends ChangeOptions {
-  /** Tasks of it at which the person wants one more attempt, after they sent the work back, or an end after which nothing is tried again by itself. Each costs up to `share`. */
-  again?: readonly string[];
+  /** Tasks of it at which the person wants one more attempt, after they sent the work back, or an end after which nothing is tried again by itself. Each costs up to `share`. `after`: the last attempt that the person has seen; with another one by now it is refused. */
+  again?: readonly (string | { taskId: string; after: string | null })[];
   driver: string;
 }
 export interface Continuing {
@@ -273,9 +279,11 @@ export async function continueWorkflow({ by, again = [], driver, apply = false, 
     const record = workflowFor(handle, workflowId, projectId);
     const workflow = workflowIn(looker, record);
     const { steps } = looker.lookAt(record, { withoutHalts: true });
-    const chosen = again.map((taskId) => {
-      const step = steps.find((one) => one.taskId === taskId && one.kind === "agentTask");
+    const chosen = again.map((one) => {
+      const { taskId, after } = typeof one === "string" ? { taskId: one, after: undefined } : one;
+      const step = steps.find((other) => other.taskId === taskId && other.kind === "agentTask");
       if (!step) throw hidden();
+      if (after !== undefined && after !== step.attemptId) throw workflowChanged();
       const isGiven = step.action?.kind === "claim" && step.action.as === "again";
       if (!isGiven && !AGAIN.includes(step.why)) throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "workflow.notAgain" }] }, { message: "Another attempt at this task cannot be asked for as it stands now. See: studio workflow show" });
       const { content: { limits }, spent } = looker.tasksOf(record.projectId).get(taskId)!;

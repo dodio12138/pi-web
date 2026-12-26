@@ -17,7 +17,8 @@ const detailsOf = ({ details }: ClientError) => (details ?? {}) as { reason?: st
 export type StudioText = { text: string; /** Studio's own words, where they say more than `text`. */ detail?: string };
 
 /** Codes whose text says all there is to say. The others also show Studio's message, which names versions, files or places. */
-const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "range.notNodeSemver", "bindings.handWritten", "CANCELLED", "session.changed", "note.changed", "note.cycle", "note.tooLong"]);
+const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "range.notNodeSemver", "bindings.handWritten", "CANCELLED", "session.changed", "note.changed", "note.cycle", "note.tooLong",
+  "project.elsewhere", "task.changed", "task.notInReview", "result.another", "workflow.changed", "workflow.notAgain", "approval.anotherOperation", "approval.late", "approval.refused", "repository.none", "repository.noCommit", "repository.projectNotCommitted", "start.elsewhere", "start.model", "start.credentials", "start.room"]);
 const ERROR_KEYS: Record<string, MessageKey> = {
   NETWORK: "studio.error.network",
   HTTP: "studio.error.http",
@@ -46,6 +47,14 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   path: "studio.error.path",
   "range.notNodeSemver": "studio.error.range",
   "bindings.handWritten": "studio.error.handWritten",
+  "project.elsewhere": "studio.task.elsewhere",
+  duplicateId: "studio.task.error.refused",
+  "task.changed": "studio.task.changedElsewhere", "task.notInReview": "studio.error.stale", "result.another": "studio.error.stale", "workflow.changed": "studio.error.stale", "workflow.notAgain": "studio.error.stale",
+  "approval.anotherOperation": "studio.error.stale", "approval.late": "studio.task.error.late", "approval.refused": "studio.task.error.onlyOnce",
+  "repository.none": "studio.task.error.noRepository", "repository.noCommit": "studio.task.error.noCommit", "repository.projectNotCommitted": "studio.task.error.projectNotCommitted",
+  "start.elsewhere": "studio.task.error.begun", "start.model": "studio.task.stuck.model", "start.credentials": "studio.task.stuck.credentials", "start.room": "studio.task.is.noRoom",
+  // Any other thing that cannot be done now; Studio's own words say which.
+  ...Object.fromEntries(["task", "result", "workflow", "approval", "attempt", "repository", "start", "check", "branch", "place"].map((name) => [name, "studio.task.error.refused" as const])),
 };
 
 /** An error in the reader's words: by its rule or reason first, then by its code, else as Studio says it. */

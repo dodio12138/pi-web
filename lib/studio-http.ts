@@ -71,6 +71,16 @@ function failure(error: unknown): StudioAnswer {
 }
 
 /**
+ * Refuses whatever does not say that it comes from a page of Pi Web. A browser
+ * puts the origin on every POST and lets no page change it, so this keeps out
+ * other sites, previews, and a program that did not think of it. It proves
+ * nothing: whoever wants to can write the same header (M4-ADR-0068).
+ */
+export function assertFromPage(request: Request): void {
+  if (!request.headers.get("origin") || (request.headers.get("sec-fetch-site") ?? "same-origin") !== "same-origin") throw new StudioRequestError(403, "PERMISSION_DENIED", "Only Pi Web's own page may ask for this.", { reason: "policy" });
+}
+
+/**
  * One request: the checks of every route that changes files, then `work`, and
  * its result or error as JSON. `before` comes ahead of the body: it says whether
  * Studio is on, and what `work` gets first.

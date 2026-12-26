@@ -24,6 +24,8 @@ export { type CriterionStanding, type Receipt, type ReceiptState } from "#execut
 export { type Change, type Decision, type KeptCommit, type RecordedResult } from "#execution/result-records.ts";
 export { type Collecting, type NoResult, type ShownChange, collectResult, readChanges } from "#execution/results.ts";
 export { type DecideOptions, type Deciding, type NotAcceptable, type Review, type SendBackOptions, acceptResult, readReview, sendBack, takeUpResult } from "#execution/review.ts";
+export { type Overview, type TaskStanding, readOverview } from "#execution/overview.ts";
+export { type AskedOnce, doOnce } from "#execution/requests.ts";
 export { type RunEnd, type RunnerOptions, runAttempt } from "#execution/runner.ts";
 export { type NoRun, type Run, type RunEvent, type RunPreview, type RunRequest, type RunStart, type StopOptions, type Stopping, previewRun, readRun, startRun, stopAttempt } from "#execution/runs.ts";
 export { type Snapshot, type StepOptions, type StepResult } from "#execution/steps.ts";

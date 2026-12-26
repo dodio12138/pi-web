@@ -41,8 +41,8 @@ export interface Review {
   hasRoom: boolean;
   decisions: Decision[];
 }
-const outsideOf = (result: RecordedResult, { content }: CurrentTask) => markedChanges(result, content).filter(({ marks }) => marks.includes("outside"));
-const obstaclesOf = (standings: readonly CriterionStanding[], outside: readonly MarkedChange[], { content }: CurrentTask): NotAcceptable[] =>
+export const outsideOf = (result: RecordedResult, { content }: CurrentTask) => markedChanges(result, content).filter(({ marks }) => marks.includes("outside"));
+export const obstaclesOf = (standings: readonly CriterionStanding[], outside: readonly MarkedChange[], { content }: CurrentTask): NotAcceptable[] =>
   [...(standings.every(({ state }) => state === "passed") && lacksOf(content).length === 0 ? [] : ["criteria" as const]), ...(outside.length > 0 ? ["outside" as const] : [])];
 const hasRoom = ({ content: { limits }, spent }: CurrentTask) => Boolean(limits) && shareOf(roomOf(limits!, spent)) !== null;
 

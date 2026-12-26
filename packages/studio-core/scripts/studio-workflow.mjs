@@ -2,13 +2,14 @@
 // `continue` start it; it is given {studioRoot, workflowId} as JSON, and says on
 // its descriptor 3 in one line that it drives it, or why not. It ends by itself
 // as soon as all that is left waits for a person.
-import { fileURLToPath } from "node:url";
+import { dirname, extname, join } from "node:path";
 import { driveWorkflow, startRun } from "../src/execution/index.ts";
 import { openDiskStore } from "../src/registry/index.ts";
 import { toStudioError } from "../src/index.ts";
 import { ending, say } from "./alone.mjs";
 
-const RUNNER = fileURLToPath(new URL("./studio-run.mjs", import.meta.url));
+// Beside this one, also where a build has made one file of each (next.config.ts).
+const RUNNER = join(dirname(process.argv[1]), `studio-run${extname(process.argv[1])}`);
 try {
   const { studioRoot, workflowId } = JSON.parse(process.argv[2]);
   const store = openDiskStore(studioRoot);

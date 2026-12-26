@@ -99,12 +99,13 @@ export function Notice({ tone = "plain", action, onClose, children }: { tone?: "
 }
 
 /** The row under the header that says where one is, and leads back. */
-export function BackRow({ title, dir = "auto", onBack }: { title: string; dir?: "auto" | "rtl" | "ltr"; onBack: () => void }) {
+export function BackRow({ title, dir = "auto", onBack, children }: { title: string; dir?: "auto" | "rtl" | "ltr"; onBack: () => void; children?: ReactNode }) {
   const { t } = useI18n();
   return (
     <div className="studio-back-row">
       <button type="button" className="studio-icon-button" data-studio-focus="back" title={t("studio.back")} aria-label={t("studio.back")} onClick={onBack}><BackIcon /></button>
       <h3 dir={dir}>{title}</h3>
+      {children}
     </div>
   );
 }

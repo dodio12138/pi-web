@@ -92,7 +92,7 @@ export function commandRecords(handle: ReadHandle, condition: string, ...params:
 }
 
 /** Whether its run still goes on, and nobody has asked to stop it. */
-const isOpen = (handle: ReadHandle, { attemptId }: CommandRecord) => isLive(attemptFor(handle, attemptId, null)) && !handle.get("SELECT 1 FROM stop_requests WHERE attempt_id = ?", attemptId);
+export const isOpen = (handle: ReadHandle, { attemptId }: CommandRecord) => isLive(attemptFor(handle, attemptId, null)) && !handle.get("SELECT 1 FROM stop_requests WHERE attempt_id = ?", attemptId);
 
 export interface ApprovalRequest {
   studioRoot: string;
@@ -108,10 +108,11 @@ function commandFor(handle: ReadHandle, { operationId, projectId }: Omit<Approva
   return found;
 }
 
+export const waitingCommands = (handle: ReadHandle, projectId: StudioId<"project"> | null) => commandRecords(handle, "operations.state = 'waiting' AND (? = '' OR attempts.project_id = ?)", projectId ?? "", projectId ?? "");
 /** What waits for a person, the oldest first. Reads the database and nothing else, so it can be asked for again and again. */
 export async function listApprovals({ studioRoot, projectId }: Omit<ApprovalRequest, "operationId">): Promise<CommandRecord[]> {
   await assertReader(studioRoot, projectId);
-  return await keptExecution.read(studioRoot, (handle) => commandRecords(handle, "operations.state = 'waiting' AND (? = '' OR attempts.project_id = ?)", projectId ?? "", projectId ?? "").filter((one) => isOpen(handle, one))) ?? [];
+  return await keptExecution.read(studioRoot, (handle) => waitingCommands(handle, projectId).filter((one) => isOpen(handle, one))) ?? [];
 }
 export async function readApproval({ studioRoot, ...request }: ApprovalRequest): Promise<CommandRecord> {
   await assertReader(studioRoot, request.projectId);

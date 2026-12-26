@@ -30,7 +30,7 @@ import { AgentSessionPanel, sessionTitle } from "./AgentSessionPanel";
 import { DebugPanelBoundary } from "./DebugPanelBoundary";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { AtlasPanel } from "./atlas/AtlasPanel";
-import { STUDIO_TAB_ID, useStudioTab } from "./studio/studio-tab";
+import { STUDIO_TAB_ID, useStudioTab, useWaitingTasks } from "./studio/studio-tab";
 import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
 import { useTheme } from "@/hooks/useTheme";
@@ -1984,6 +1984,8 @@ export function AppShell() {
   ) : null;
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
+  // How many of the project's tasks wait for the person (fork only).
+  const studioWaiting = useWaitingTasks(projectTrustCwd, { isOn: studio.isOn, isShown: rightPanelOpen && activeFileTabId === STUDIO_TAB_ID });
   const hasRecentProjects = useMemo(
     () => sessionCatalog.some((session) => Boolean(session.projectRoot ?? session.cwd)),
     [sessionCatalog],
@@ -2570,8 +2572,8 @@ export function AppShell() {
             type="button"
             data-studio-button
             onClick={handleOpenStudio}
-            title={translate("studio.label")}
-            aria-label={translate("studio.label")}
+            title={studioWaiting > 0 ? translate("studio.tasksWaiting", { count: studioWaiting }) : translate("studio.label")}
+            aria-label={studioWaiting > 0 ? translate("studio.tasksWaiting", { count: studioWaiting }) : translate("studio.label")}
             aria-pressed={studioOpen && rightPanelOpen && activeFileTabId === STUDIO_TAB_ID}
             style={{
               display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
@@ -2590,6 +2592,7 @@ export function AppShell() {
             <svg width={mobile ? 16 : 12} height={mobile ? 16 : 12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: studioOpen ? "var(--accent)" : "var(--text-dim)", flexShrink: 0 }} aria-hidden="true">
               <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" />
             </svg>
+            {studioWaiting > 0 && <span className="studio-waiting" aria-hidden="true">{studioWaiting}</span>}
             {!mobile && <span className="top-bar-label">{translate("studio.label")}</span>}
           </button>
         )}
@@ -3018,7 +3021,7 @@ export function AppShell() {
                   type="button"
                   onClick={handleMobileToolbarMoreToggle}
                   title={moreControlsLabel}
-                  aria-label={moreControlsLabel}
+                  aria-label={studioWaiting > 0 && !mobileToolbarMoreOpen ? `${moreControlsLabel}. ${translate("studio.tasksWaiting", { count: studioWaiting })}` : moreControlsLabel}
                   aria-controls="mobile-toolbar-actions"
                   aria-expanded={mobileToolbarMoreOpen}
                   data-mobile-toolbar-more="true"
@@ -3042,6 +3045,8 @@ export function AppShell() {
                       <circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" />
                     </svg>
                   )}
+                  {/* Studio's own button is behind this one until it is opened (fork only). */}
+                  {studioWaiting > 0 && !mobileToolbarMoreOpen && <span className="studio-waiting" aria-hidden="true">{studioWaiting}</span>}
                 </button>
               )}
               {!isNarrowMobile && renderChatToolbarActions(true)}

@@ -22,7 +22,7 @@ export const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() },
 const load = (path) => jiti.import(`../${path}/route.ts`);
 export const ROUTES = {
   settings: await load("settings"), project: await load("project"), resources: await load("resources"), release: await load("resources/[library]/[resource]/[version]"),
-  bind: await load("bind"), unbind: await load("unbind"), preview: await load("preview"), apply: await load("apply"), session: await load("session"),
+  bind: await load("bind"), unbind: await load("unbind"), preview: await load("preview"), apply: await load("apply"), session: await load("session"), tasks: await load("tasks"),
 };
 
 /** The folders that Pi Web may work in, instead of those of its sessions. */
@@ -34,7 +34,7 @@ export function allowFolders(...roots) {
 export async function send(name, { method = "GET", query = {}, body, params, headers = {} } = {}) {
   const url = `http://localhost/api/studio/${name}?${new URLSearchParams(query)}`;
   const request = new Request(url, {
-    method, headers: { host: "localhost", ...(method === "GET" ? {} : { "content-type": "application/json" }), ...headers },
+    method, headers: { host: "localhost", ...(method === "GET" ? {} : { "content-type": "application/json", origin: "http://localhost" }), ...headers },
     ...(method === "GET" ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
   });
   const response = await ROUTES[name][method](request, { params: Promise.resolve(params ?? {}) });
@@ -66,6 +66,7 @@ export const requestsFor = (cwd) => {
     ["session", write({ session: "none", action: "entry", leaf: "a", entry: "a", isPartly: false, window: 1000, lock: [], exclude: [] })],
     ["session", write({ session: "none", action: "addNote", apply: true, note: "note_x", on: { entry: "a" }, change: {} })],
     ["session", write({ session: "none", action: "reviseNote", apply: true, note: "note_x", expected: 1, change: {} })], ["session", write({ session: "none", action: "deleteNote", apply: true, note: "note_x", expected: 1 })],
+    ["tasks", write({ action: "list" })], ["tasks", write({ action: "upgrade", apply: true })], ["tasks", write({ action: "write", request: "0123456789abcdef", task: "task_x", revision: null, content: {} })],
     ["preview", write({ mode: "install" })], ["apply", write({ digest: `sha256:${"0".repeat(64)}` })],
   ];
 };

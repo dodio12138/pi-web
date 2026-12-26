@@ -3,16 +3,19 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton } from "../SettingsUi";
-import { CheckIcon, SpinnerIcon } from "../SidebarIcons";
+import { CheckIcon, PlusIcon, SpinnerIcon } from "../SidebarIcons";
 import { StudioContext, type OpenChat } from "./StudioContext";
 import { StudioLibrary } from "./StudioLibrary";
 import { Busy, ErrorText, Scroller, StateMessage, WarningIcon } from "./StudioParts";
 import { StudioPreviewView } from "./StudioPreview";
 import { StudioProjectList } from "./StudioProjectList";
 import { StudioResource } from "./StudioResource";
+import { NEW_TASK, StudioTasks, TASK_LIST, type TaskPlace } from "./StudioTasks";
 import { asClientError, studioApi, type ClientError, type PlanIntent } from "./studio-client";
 import { forgetRun, resumeApply, startApply, useApplyRun } from "./studio-runs";
 import { folderName, gateOf, keyOf, waitingCount, type Gate } from "./studio-view";
+import { refreshTasks, useTasks } from "./studio-watch";
+import { waitingKey } from "./task-view";
 import { isReady, useStudioProject } from "./useStudioProject";
 import "./studio.css";
 
@@ -20,8 +23,25 @@ import "./studio.css";
 // project has from the person's own collection, that collection, and what the
 // chat itself is made of.
 
-type View = "project" | "library" | "context";
-const VIEWS = { project: "studio.project", library: "studio.library", context: "studio.context" } as const;
+const VIEWS = { project: "studio.project", library: "studio.library", context: "studio.context", tasks: "studio.tasks" } as const;
+type View = keyof typeof VIEWS;
+
+/** The tasks are where a person comes back to in the middle of something, also after a reload. */
+const PLACE_KEY = "pi-web:studio-tasks";
+function savedPlace(cwd: string): TaskPlace | null {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(PLACE_KEY) ?? "null") as { cwd: string; place: TaskPlace } | null;
+    return saved?.cwd === cwd ? saved.place : null;
+  } catch {
+    return null;
+  }
+}
+function savePlace(cwd: string, place: TaskPlace | null) {
+  try {
+    if (place) window.sessionStorage.setItem(PLACE_KEY, JSON.stringify({ cwd, place }));
+    else window.sessionStorage.removeItem(PLACE_KEY);
+  } catch { /* storage is optional */ }
+}
 /** A resource whose details are open, instead of the list it was picked from. */
 export interface OpenedResource { key: string; version: string }
 
@@ -38,7 +58,7 @@ interface Props {
 
 /** Each folder has a state of its own, so nothing of one project can be shown for another, or done to it. */
 export function StudioPanel(props: Props) {
-  const [view, setView] = useState<View>("project");
+  const [view, setView] = useState<View>(() => (savedPlace(props.cwd ?? "") ? "tasks" : "project"));
   return <StudioFolder key={props.cwd ?? ""} {...props} view={view} onView={setView} />;
 }
 
@@ -48,7 +68,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
   const isApplying = run?.state === "running";
   const { project, error, preview, previewError, isLoading, reload } = useStudioProject(cwd, { active, isApplying });
   const [intent, setIntent] = useState<PlanIntent | null>(null);
-  const [opened, setOpened] = useState<Record<View, OpenedResource | null>>({ project: null, library: null, context: null });
+  const [opened, setOpened] = useState<Record<View, OpenedResource | null>>({ project: null, library: null, context: null, tasks: null });
   const [wasLibraryShown, setLibraryShown] = useState(view === "library");
   const [learnt, setLearnt] = useState<ReadonlyMap<string, string>>(new Map());
   const [announcement, setAnnouncement] = useState("");
@@ -98,6 +118,24 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     if (next === "library") setLibraryShown(true);
     onView(next);
   };
+
+  // Whoever opens the tab while something waits for them comes to the tasks, once for each thing.
+  const { view: tasks } = useTasks(cwd);
+  const [place, setPlace] = useState<TaskPlace>(() => savedPlace(cwd ?? "") ?? TASK_LIST);
+  const waits = tasks?.waits ?? 0;
+  // The folder has just become a project, and the page had asked before.
+  const isProject = ready !== null;
+  useEffect(() => { if (isProject && cwd) void refreshTasks(cwd); }, [isProject, cwd]);
+  const waitingNow = waitingKey(tasks);
+  const seen = useRef("");
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (active && view === "tasks") seen.current = waitingNow;
+    else if (active && !wasActive.current && waits > 0 && seen.current !== waitingNow) onView("tasks");
+    // Before the first answer nobody knows, and then the tab still counts as just opened.
+    wasActive.current = active && tasks !== null;
+  }, [active, view, waits, waitingNow, tasks, onView]);
+  useEffect(() => { if (cwd && active) savePlace(cwd, view === "tasks" ? place : null); }, [cwd, active, view, place]);
   const open = (resource: OpenedResource | null) => {
     focusOn(resource ? "back" : opened[view] ? `row:${opened[view].key}` : null);
     setOpened((before) => ({ ...before, [view]: resource }));
@@ -125,11 +163,11 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
       <header className="studio-header">
         <div className="studio-width">
           <div role="group" aria-label={t("studio.view")} className="studio-segments">
-            {(["project", "library", "context"] as const).map((name) => {
-              // In the project's own view the main button says it.
-              const badge = name === "project" && view !== "project" && waiting > 0 ? waiting : null;
+            {(["project", "library", "context", "tasks"] as const).map((name) => {
+              // In the project's own view the main button says it, and in that of the tasks the list does.
+              const badge = name === "project" && view !== "project" && waiting > 0 ? waiting : name === "tasks" && view !== "tasks" && waits > 0 ? waits : null;
               return (
-                <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)} aria-label={badge === null ? undefined : t("studio.projectWaiting", { count: badge })}>
+                <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)} aria-label={badge === null ? undefined : name === "tasks" ? `${t("studio.tasks")}: ${badge}` : t("studio.projectWaiting", { count: badge })}>
                   {t(VIEWS[name])}
                   {badge !== null && <span className="studio-badge" aria-hidden="true">{badge}</span>}
                 </button>
@@ -138,6 +176,9 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           </div>
           {view === "project" && canPreview && !isPreviewShown && (
             <MainButton waiting={waiting} isApplying={isApplying} isKnown={preview !== null || previewError !== null} isLoading={isLoading} isFailed={previewError !== null} onPreview={() => openPreview({ mode: "install" })} />
+          )}
+          {view === "tasks" && ready && place.task === null && tasks !== null && tasks.rows.length > 0 && (
+            <ConfigButton className="studio-main" data-studio-focus="new-task" title={t("studio.task.new")} aria-label={t("studio.task.new")} onClick={() => setPlace(NEW_TASK)}><PlusIcon /><span className="studio-main-label">{t("studio.task.new")}</span></ConfigButton>
           )}
         </div>
       </header>
@@ -173,6 +214,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
             />
           )}
           {/* What is tried out belongs to one chat, and ends with it. */}
+          <StudioTasks cwd={cwd} place={place} isShown={active && view === "tasks"} onPlace={setPlace} onFocus={focusOn} onAnnounce={setAnnouncement} />
           {sessionId === null
             ? <Scroller isShown={active && view === "context"}><StateMessage>{t("studio.context.empty")}</StateMessage></Scroller>
             : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && view === "context"} onAnnounce={setAnnouncement} />}

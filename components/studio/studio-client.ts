@@ -2,6 +2,7 @@ import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, Lo
 import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from "@/packages/studio-core/src/index";
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
+import type { TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
 import type { ContextAnswer, ContextEntry, NoteAnswer, NoteFarewell, NoteRequest, Trial, ViewOf } from "@/lib/studio-context-child";
 import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 
@@ -9,6 +10,8 @@ import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 // Types only from studio-core: its code belongs to the server.
 
 export type { ViewOf };
+export type { TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
+export type TaskContent = TaskDetail["content"];
 export type { BindingOverview, FileOperation, FoundResource, ProjectOverview, ProjectPlan, SearchReport };
 
 export interface StudioSettingsView {
@@ -139,6 +142,19 @@ export const studioApi = {
   reviseNote: (body: Of<"reviseNote">) => post<NoteAnswer>("session", { ...body, action: "reviseNote", apply: true }),
   /** Without `apply` it only says what would go. */
   deleteNote: (body: Of<"deleteNote", never>) => post<NoteFarewell>("session", { ...body, action: "deleteNote" }),
+};
+
+const tasks = <T>(cwd: string, query: TaskQuery, signal?: AbortSignal) => post<T>("tasks", { cwd, ...query }, signal);
+/** What a person decides about tasks goes through `sendOrder()` in studio-orders.ts. */
+export const taskApi = {
+  list: (cwd: string) => tasks<TasksView>(cwd, { action: "list" }),
+  task: (cwd: string, task: string) => tasks<TaskDetail>(cwd, { action: "task", task }),
+  changes: (cwd: string, attempt: string, path?: string) => tasks<{ digest: string; files: TaskFile[] }>(cwd, { action: "changes", attempt, ...(path === undefined ? {} : { path }) }),
+  output: (cwd: string, attempt: string, criterion: string) => tasks<{ text: string }>(cwd, { action: "output", attempt, criterion }),
+  merge: (cwd: string, attempt: string) => tasks<TaskMerge>(cwd, { action: "merge", attempt }),
+  plan: (cwd: string, plan: { task: string; revision: number; model: string }, signal: AbortSignal) => tasks<TaskPlan>(cwd, { action: "plan", ...plan }, signal),
+  upgrade: (cwd: string) => tasks<TaskUpgrade>(cwd, { action: "upgrade", apply: true }),
+  order: (cwd: string, order: TaskOrder) => post<TaskDone>("tasks", { cwd, ...order }),
 };
 
 const choicesBody = (choices: Choices): { choices?: ConflictChoices } => {

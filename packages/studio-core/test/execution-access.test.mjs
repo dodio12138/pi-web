@@ -58,7 +58,7 @@ const RUNNERS = ["driveWorkflow", "endAttempt", "renewLease", "runAttempt", "sta
 const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
 const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree", "restore", "upgrade"];
 /** Of a whole project, or of no Studio at all. */
-const OTHERS = ["createTask", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "orderTasks", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];
+const OTHERS = ["createTask", "doOnce", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "orderTasks", "readOverview", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];
 /** Know nothing of any Studio. */
 const PURE = ["marksOf", "shownText", "textOf", "waitsForPerson", "wordsOf"];
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));

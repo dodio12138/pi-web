@@ -9,6 +9,8 @@ import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
 import { readSessionHeader, resolveSessionPath } from "./session-reader";
 import { runContext } from "./studio-context";
+import { askStudioTasks, endStudioTasks } from "./studio-tasks";
+import type { TaskOrder, TaskQuery } from "./studio-tasks-child";
 import { StudioRequestError, studioErrorStatus, type StudioAnswer } from "./studio-http";
 import { isStudioSolverFound, readStudioSettings, studioSolver, writeStudioSettings, type StudioSettings } from "./studio-settings";
 import { normalizeWorkspacePath } from "./workspace-settings";
@@ -70,6 +72,12 @@ const Words = strict({
   followUp: Type.Optional(Type.Boolean()), supersedes: Relinking, contradicts: Relinking,
 });
 const Expected = Type.Integer({ minimum: 1 });
+const Digest = Type.String({ pattern: "^sha256:[0-9a-f]{64}$" });
+const Id = Type.String({ minLength: 1, maxLength: 64 });
+const Said = Type.Optional(Type.String({ minLength: 1, maxLength: 4000 }));
+const task = <Action extends TaskQuery["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, action: Type.Literal(action), ...properties });
+/** What a person decides about a task. `request` is an ID for just this, so that sending it again does it once. */
+const order = <Action extends TaskOrder["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, request: Type.String({ pattern: "^[\\w-]{16,64}$" }), action: Type.Literal(action), ...properties });
 const REQUESTS = {
   settings: Compile(strict({
     enabled: Type.Optional(Type.Boolean()),
@@ -98,7 +106,18 @@ const REQUESTS = {
     strict({ cwd: Text, session: HostId, action: Type.Literal("reviseNote"), ...NOTE, expected: Expected, change: Words }),
     strict({ cwd: Text, session: HostId, action: Type.Literal("deleteNote"), ...NOTE, expected: Expected }),
   ])),
-  apply: Compile(strict({ ...PLAN, digest: Type.String({ pattern: "^sha256:[0-9a-f]{64}$" }) })),
+  apply: Compile(strict({ ...PLAN, digest: Digest })),
+  tasks: Compile(Type.Union([
+    task("list", {}), task("task", { task: Id }), task("changes", { attempt: Id, path: Type.Optional(Text) }), task("output", { attempt: Id, criterion: Id }), task("merge", { attempt: Id }),
+    task("plan", { task: Id, revision: Expected, model: Text }), task("upgrade", { apply: Type.Boolean() }),
+    order("write", { task: Id, revision: Type.Union([Expected, Type.Null()]), content: Type.Unsafe<Extract<TaskOrder, { action: "write" }>["content"]>(Type.Record(Type.String({ maxLength: 32 }), Type.Unknown())) }),
+    order("start", { task: Id, revision: Expected, model: Text, digest: Digest }),
+    order("answer", { question: Id, digest: Digest, answer: Type.Union([Type.Literal("once"), Type.Literal("run"), Type.Literal("no")]), note: Said }),
+    order("judge", { attempt: Id, digest: Digest, criterion: Id, isPassed: Type.Boolean(), note: Said }),
+    order("check", { attempt: Id, digest: Digest, revision: Expected, criterion: Id }), order("stopCheck", { attempt: Id }), order("accept", { attempt: Id, digest: Digest, revision: Expected }),
+    order("sendBack", { attempt: Id, digest: Type.Optional(Digest), revision: Expected, note: Type.String({ minLength: 1, maxLength: 4000 }), goesOn: Type.Boolean() }),
+    order("goOn", { workflow: Id, again: Type.Optional(strict({ task: Id, after: Type.Union([Id, Type.Null()]) })) }), order("pause", { workflow: Id }), order("cancel", { workflow: Id }), order("giveUp", { task: Id, revision: Expected }),
+  ])),
 };
 
 function badRequest(message: string, pointer = "", rule = "request.invalid"): StudioRequestError {
@@ -145,7 +164,7 @@ async function openProject(settings: StudioSettings, cwd: string | null | undefi
     throw new core.StudioError("NOT_FOUND_OR_DENIED", {}, { message: located.state === "none" ? "This folder is not a project." : "This project is not registered in this Studio." });
   }
   // Always the folder that was asked for: the registered one may be another, which nobody allowed here.
-  return { core, place: { ...catalog, projectId: located.projectId, at: directory } };
+  return { core, state: located.state, place: { ...catalog, projectId: located.projectId, at: directory } };
 }
 
 // Settings
@@ -191,6 +210,7 @@ export async function changeStudioSettings(body: unknown) {
   else if (changes.studioRoot || (request.enabled && !before?.enabled)) await (await loadCore()).readStudio(studioRoot);
   // Read again: another request may have changed the rest meanwhile.
   writeStudioSettings({ enabled: false, studioRoot, ...readStudioSettings(), ...changes });
+  if (request.enabled === false || changes.studioRoot) endStudioTasks();
   return studioSettingsView();
 }
 
@@ -348,6 +368,20 @@ export async function studioSession(settings: StudioSettings, body: unknown, sig
   const { place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
   const path = await sessionFile(hostSessionId, at);
   return { body: await runContext({ ...request, studioRoot, projectId, hostSessionId, path }, request.action === "view" || request.action === "entry" ? signal : undefined) };
+}
+
+// Tasks
+
+/**
+ * The tasks of the project in this folder, and what a person decides about
+ * them. All of it is done in a process of its own (`lib/studio-tasks.ts`).
+ */
+export async function studioTasks(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {
+  const { cwd, ...request } = parse(REQUESTS.tasks, body);
+  const { state, place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
+  // An attempt begins from the folder where the project is registered, and nobody may have allowed that one here.
+  if (state === "elsewhere") throw new StudioRequestError(409, "DIRTY_CONFLICT", "The tasks of this project belong to the folder in which it is registered.", { issues: [{ pointer: "", rule: "project.elsewhere" }] });
+  return { body: await askStudioTasks({ ...request, studioRoot, projectId, root: at }) };
 }
 
 // Skills

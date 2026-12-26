@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { getBrowserStorage } from "@/lib/browser-storage";
 import type { ContextAnswer, ContextMark, ContextNote, NoteSays, NoteWords, Relinking, Target } from "@/lib/studio-context-child";
 import { NOTE_ORDER, keyOfTarget } from "./context-view";
+import { newId } from "./new-id";
 import { asClientError, studioApi, type ClientError, type ViewOf } from "./studio-client";
 
 // What a person is writing about a chat (UI-ADR-0045). It is kept outside the
@@ -77,14 +78,7 @@ export const draftOf = ({ id, target, revision, ...note }: ContextNote, entry: s
 /** A new note says that the thing is decided: that is what the person has just said by pressing the flag. */
 export const newDraft = (target: Target, words: Words = { ...NOTHING, state: "confirmed" }): NoteDraft => ({ id: newNoteId(), entry: target.entry, target, base: 0, from: NOTHING, now: words, sent: [], isSaving: false, error: null });
 
-function newNoteId(): NoteId {
-  if (typeof crypto.randomUUID === "function") return `note_${crypto.randomUUID()}` as NoteId;
-  // Without HTTPS there is only this.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  return `note_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-")}` as NoteId;
-}
+const newNoteId = () => `note_${newId()}` as NoteId;
 
 /** What stands on one place: a note, one that is on its way there, or both. `says` is null as long as Studio has nothing of it. */
 export interface Held { id: NoteId; says: NoteSays | null; isLater: boolean; draft: NoteDraft | null }

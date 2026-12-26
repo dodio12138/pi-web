@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createStudio, longChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
+import { emptyFolder, tasksModel, tasksPath } from "./studio-tasks.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -23,6 +24,7 @@ mkdirSync(artifacts, { recursive: true });
 const place = realpathSync(mkdtempSync(join(tmpdir(), "pi-web-studio-e2e-")));
 const [agentDir, studioRoot, game, other] = ["agent", "studio", "game", "other"].map((name) => join(place, name));
 
+const atEnd = [];
 let server;
 let browser;
 let page;
@@ -32,6 +34,9 @@ try {
     mkdirSync(cwd);
     writeSession(agentDir, id, cwd);
   }
+  const requests = await tasksModel(place, agentDir, (work) => atEnd.push(work));
+  const work = emptyFolder(place);
+  writeSession(agentDir, "work", work);
   const chatFile = writeSession(agentDir, "long", game, longChat());
   const chatBytes = readFileSync(chatFile);
   const { at, hero } = await createStudio(studioRoot);
@@ -193,7 +198,7 @@ try {
   await page.getByText("Done. The ships keep their distance").first().waitFor();
   await toggle("project").waitFor();
   const views = await panel.locator(".studio-segments button").evaluateAll((buttons) => buttons.map((one) => one.textContent));
-  assert.deepEqual(views.map((name) => name.replace(/\d+$/, "")), ["Project", "Library", "Chat"]);
+  assert.deepEqual(views.map((name) => name.replace(/\d+$/, "")), ["Project", "Library", "Chat", "Tasks"]);
   await panel.locator(".studio-segments button").nth(2).focus();
   await page.keyboard.press("Enter");
   await button("Put this chat into the project").waitFor();
@@ -347,6 +352,10 @@ try {
   await onEntry("e0", /^Confirmed/).waitFor();
   assert.deepEqual(readFileSync(chatFile).subarray(0, chatBytes.length), chatBytes, "and Pi's file is as it was");
 
+  await tasksPath({ page, base, folder: work, requests, tabTo, browser });
+  await page.goto(`${base}/?session=long`);
+  await toggle("project").click();
+
   // Another chat, another project: nothing of the first is left on the screen.
   await page.getByText("other", { exact: true }).first().click();
   await page.getByText("Chat in other").first().click();
@@ -373,5 +382,6 @@ try {
     await once(server, "exit");
     clearTimeout(forceKill);
   }
+  for (const work of atEnd) work();
   rmSync(place, { recursive: true, force: true, maxRetries: 5 });
 }

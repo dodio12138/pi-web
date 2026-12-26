@@ -183,25 +183,29 @@ export interface CreateTaskOptions {
   by: "human";
   /** What the file of a task says; see `readTaskFile`. */
   task: unknown;
+  /** Made up by whoever has to know it before. One that there is already, or was, is refused. */
+  taskId?: StudioId<"task">;
   /** Without it nothing is written. */
   apply?: boolean;
 }
 
 /** Writes down a new task as a draft, or says what it would be. */
-export async function createTask({ studioRoot, projectId, by, task, apply = false }: CreateTaskOptions): Promise<TaskChange> {
+export async function createTask({ studioRoot, projectId, by, task, taskId = createId("task"), apply = false }: CreateTaskOptions): Promise<TaskChange> {
   assertPerson(by);
   // Not the owner: a task is always of one project.
   if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");
+  if (!isId("task", taskId)) throw invalid([{ pointer: "/taskId", rule: "id.invalid" }], "TaskId");
   const content = taskContent(task);
   await assertReader(studioRoot, projectId);
-  const next: CurrentTask = { taskId: createId("task"), projectId, createdAt: new Date().toISOString(), state: "draft", stateVersion: 1, revision: 1, content, spent: NOTHING, accepted: null };
+  const next: CurrentTask = { taskId, projectId, createdAt: new Date().toISOString(), state: "draft", stateVersion: 1, revision: 1, content, spent: NOTHING, accepted: null };
   const decide = (tasks: Tasks): TaskChange => {
     assertDependencies(tasks, content);
     return answer("changed", tasks, null, next);
   };
   // Nobody can name a new task yet, so it closes no circle.
   if (!apply) return await keptExecution.read(studioRoot, (handle) => decide(currentTasks(handle, projectId))) ?? decide(new Map());
-  return keptExecution.change(studioRoot, (handle) => {
+  return keptExecution.change(studioRoot, (handle, deleted) => {
+    if (deleted.has(taskId) || handle.get("SELECT 1 FROM tasks WHERE task_id = ?", taskId)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "There is a task with this ID already, or there was one." });
     const change = decide(currentTasks(handle, projectId));
     handle.run("INSERT INTO tasks (task_id, project_id, created_at, state, state_version) VALUES (?, ?, ?, ?, ?)", next.taskId, projectId, next.createdAt, next.state, next.stateVersion);
     writeRevision(handle, next);
@@ -329,6 +333,8 @@ export interface Task extends ListedTask {
   revisions: TaskRevision[];
   /** The tasks that name this one. */
   dependents: Pick<ListedTask, "taskId" | "title" | "state">[];
+  /** The attempt whose work there is to look at: the one that was accepted, or else the last one that began. */
+  worked: StudioId<"attempt"> | null;
 }
 
 /** One task with everything it ever said. */
@@ -342,6 +348,8 @@ export async function readTask({ studioRoot, projectId, taskId }: TaskRequest): 
       ...listed(task, tasks), content: task.content,
       revisions: rows.map((row) => ({ revision: row.revision, recordedAt: row.recorded_at, author: "human", content: contentOf(row) })),
       dependents: dependentsOf(taskId, tasks).map((other) => ({ taskId: other.taskId, title: other.content.title, state: stateOf(other, tasks) })),
+      worked: ((task.state === "accepted" && handle.get<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM decisions WHERE task_id = ? AND decision = 'accepted' ORDER BY seq DESC LIMIT 1", taskId))
+        || handle.get<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM attempts WHERE task_id = ? AND started_at IS NOT NULL ORDER BY number DESC LIMIT 1", taskId))?.attempt_id ?? null,
     };
   });
   if (!found) throw hidden();
