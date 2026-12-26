@@ -2,7 +2,7 @@
 // Every difference is on purpose and has a test here that shows both sides.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { SessionManager, buildContextEntries, convertToLlm, estimateTokens, getLastAssistantUsage, migrateSessionEntries, parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import { sizeOf } from "../../studio-core/src/index.ts";
@@ -84,7 +84,9 @@ test(`ST-006: sessions written by the SDK read the same here, on every branch (s
     const before = readFileSync(path);
     const leaf = random.pick(written);
     const expected = ids(manager.getBranch(leaf).filter(({ type }) => type !== "label"));
-    const forkPath = SessionManager.open(path).createBranchedSession(leaf);
+    // Without its folder Pi would write the fork among the real sessions of whoever runs this.
+    const forkPath = SessionManager.open(path, dirname(path)).createBranchedSession(leaf);
+    assert.equal(dirname(forkPath), dirname(path));
     if (statSync(forkPath, { throwIfNoEntry: false })) {
       const fork = assertSameView(sdkView(readFileSync(forkPath, "utf8")), readFileSync(forkPath, "utf8"));
       assert.equal(fork.header.parentSession, path);
