@@ -27,7 +27,7 @@ export { type DecideOptions, type Deciding, type NotAcceptable, type Review, typ
 export { type RunEnd, type RunnerOptions, runAttempt } from "#execution/runner.ts";
 export { type NoRun, type Run, type RunEvent, type RunPreview, type RunRequest, type RunStart, type StopOptions, type Stopping, previewRun, readRun, startRun, stopAttempt } from "#execution/runs.ts";
 export { type Snapshot, type StepOptions, type StepResult } from "#execution/steps.ts";
-export { type TaskContent, readTaskFile, taskFileOf } from "#execution/task-content.ts";
+export { type TaskContent, readTaskFile, readWorkflowFile, taskFileOf } from "#execution/task-content.ts";
 export { type Lack, type TaskState, type Wait } from "#execution/task-rules.ts";
 export {
   type ChangeTaskOptions, type CreateTaskOptions, type Dependent, type ListedTask, type Task, type TaskChange, type TaskOrder, type TaskRequest, type TaskRevision,
@@ -35,3 +35,9 @@ export {
 } from "#execution/tasks.ts";
 export { type TaskDeletion, deleteTask } from "#execution/task-deletion.ts";
 export { type Work } from "#execution/work-tree.ts";
+export { type DriveEnd, type DriveOptions, driveWorkflow } from "#execution/workflow-driver.ts";
+export { type AgreedTask, type Halt, type StepAction, type StepStanding, type StepState, type StepWhy, type WorkflowContent, type WorkflowState, waitsForPerson } from "#execution/workflow-rules.ts";
+export {
+  type CancelOptions, type Cancelling, type ContinueOptions, type Continuing, type Driving, MAX_RETRIES, type NoWorkflow, type StartWorkflowOptions, type Workflow, type WorkflowRequest, type WorkflowStart,
+  cancelWorkflow, continueWorkflow, listWorkflows, pauseWorkflow, readWorkflow, startWorkflow,
+} from "#execution/workflows.ts";

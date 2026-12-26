@@ -3,7 +3,7 @@
 //   .studio/db/execution.sqlite
 //
 // It is the only copy of what a person wrote down about the tasks, and of what
-// became of them: attempts, runs, approvals, results and receipts, each in a
+// became of them: attempts, runs, approvals, results, receipts and workflows, each in a
 // migration of the task that needed it. How it is opened, changed and kept in
 // line with the log of the deleted tasks is in storage/kept-database.ts.
 
@@ -320,6 +320,54 @@ export const executionDatabase = defineDatabase({
       CREATE INDEX decisions_of_task ON decisions(task_id);
       CREATE TRIGGER decision_stays BEFORE UPDATE ON decisions BEGIN SELECT RAISE(ABORT, 'a decision never changes'); END;
     `,
+  }, {
+    version: 6,
+    name: "workflows: what was agreed to, and what cannot be told from the tasks",
+    sql: `
+      -- Where one stands is computed. Only IDs, names of steps and numbers, so nothing of a task.
+      CREATE TABLE workflows (
+        workflow_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        -- JSON: its steps, its tasks and their revisions, the model, and how much was agreed to.
+        content TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        paused_at TEXT,
+        cancel_requested_at TEXT,
+        -- Only when it is known that nothing of it is running any more.
+        cancelled_at TEXT CHECK (cancelled_at IS NULL OR cancel_requested_at IS NOT NULL),
+        -- JSON: the one process that drives it, so that it is known again.
+        driver TEXT,
+        heard_at TEXT CHECK ((heard_at IS NULL) = (driver IS NULL))
+      ) STRICT;
+      CREATE INDEX workflows_of_project ON workflows(project_id);
+      CREATE TRIGGER workflow_stays BEFORE UPDATE OF workflow_id, project_id, started_at, content, digest ON workflows BEGIN SELECT RAISE(ABORT, 'what was agreed to never changes'); END;
+
+      -- The attempts that a workflow has claimed, written with the claim.
+      CREATE TABLE workflow_attempts (
+        attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+        workflow_id TEXT NOT NULL REFERENCES workflows(workflow_id),
+        claimed_as TEXT NOT NULL CHECK (claimed_as IN ('first', 'retry', 'again'))
+      ) STRICT;
+
+      -- A person allows one more attempt at a task, as things stood then.
+      CREATE TABLE workflow_permits (
+        workflow_id TEXT NOT NULL REFERENCES workflows(workflow_id),
+        task_id TEXT NOT NULL REFERENCES tasks(task_id),
+        place TEXT NOT NULL,
+        given_at TEXT NOT NULL,
+        PRIMARY KEY (workflow_id, task_id, place)
+      ) STRICT;
+
+      -- Why the driver could not go on with a step, where only trying tells. It counts for this very action.
+      CREATE TABLE workflow_halts (
+        workflow_id TEXT NOT NULL REFERENCES workflows(workflow_id),
+        step_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        halted_at TEXT NOT NULL,
+        PRIMARY KEY (workflow_id, step_id)
+      ) STRICT;
+    `,
   }],
 });
 
@@ -345,8 +393,8 @@ export const keptExecution = keptDatabase({
       handle.run("DELETE FROM decisions WHERE task_id = ?", id);
       handle.run("DELETE FROM receipts WHERE result_id IN (SELECT result_id FROM results JOIN attempts USING (attempt_id) WHERE task_id = ?)", id);
       for (const table of ["operations", "run_events"]) handle.run(`DELETE FROM ${table} WHERE run_id IN (SELECT run_id FROM runs JOIN attempts USING (attempt_id) WHERE task_id = ?)`, id);
-      for (const table of ["results", "runs", "stop_requests", "reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
-      for (const table of ["attempts", "task_edges", "task_revisions", "tasks"]) handle.run(`DELETE FROM ${table} WHERE task_id = ?`, id);
+      for (const table of ["workflow_attempts", "results", "runs", "stop_requests", "reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
+      for (const table of ["workflow_permits", "attempts", "task_edges", "task_revisions", "tasks"]) handle.run(`DELETE FROM ${table} WHERE task_id = ?`, id);
     }
   }),
 });

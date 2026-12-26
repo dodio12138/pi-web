@@ -4,7 +4,7 @@
 // or change nothing, or the project resolves; 1 the draft is not valid, the
 // directory does not say enough to make one, the request conflicts with what is
 // there, a task is not complete, its file not valid or not to be claimed now, a
-// check has failed, a result cannot be accepted or merged as it is, or it is certain that the project does not resolve like this; 2 the command line is wrong; 3 there is no
+// check has failed, a result cannot be accepted or merged as it is, a workflow cannot be started or continued as it is, or it is certain that the project does not resolve like this; 2 the command line is wrong; 3 there is no
 // answer, only a part of one, or no permission, and the output says why.
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,8 +20,8 @@ import {
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import {
-  COMMAND_POLICY, acceptResult, answerApproval, backupTasks, beginNewTaskLog, cancelTask, checkResult, claimTask, collectResult, createTask, deleteTask, giveUpAttempt, judgeCriterion, listApprovals, listAttempts, listTasks, marksOf, orderTasks, previewMerge, previewRun, readApproval, readAttempt, readChanges, readReview, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
-  sendBack, shownText, stopAttempt, takeBackApproval, takeUpResult, taskFileOf, textOf, upgradeTasks, wordsOf,
+  COMMAND_POLICY, MAX_RETRIES, acceptResult, answerApproval, backupTasks, beginNewTaskLog, cancelTask, checkResult, claimTask, collectResult, createTask, deleteTask, giveUpAttempt, judgeCriterion, listApprovals, listAttempts, listTasks, marksOf, orderTasks, previewMerge, previewRun, readApproval, readAttempt, readChanges, readReview, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
+  cancelWorkflow, continueWorkflow, listWorkflows, pauseWorkflow, readWorkflow, readWorkflowFile, sendBack, shownText, startWorkflow, stopAttempt, takeBackApproval, takeUpResult, taskFileOf, textOf, upgradeTasks, waitsForPerson, wordsOf,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
@@ -194,6 +194,21 @@ const USAGE = `Usage:
       all tasks of the Studio, as for the sessions
   studio task new-log --studio <root> [--apply]
       only when .studio/local/tasks is lost, which says what was deleted: begins it anew
+  studio workflow start --model <provider>/<model> --project <id> --studio <root> [--task <task>]... [--from <file> --task <name>=<task>...] [--retries <number>] [--digest <digest> --apply]
+      shows what would be done by itself with your released tasks, one after the other: Pi works on each, Studio makes a result and runs the checks, and then it waits for you. With --apply it begins, and goes on when you close this window
+      --task: only these, instead of all that are released. --from: the steps and their order as a file, see the README of studio-core; then --task says which task each of its names is
+      --retries: how many more attempts there may be at each task after a fault of the model or its server, at most ${MAX_RETRIES}; without it none. --digest: of what you were shown
+  studio workflow list --studio <root> [--project <id>]
+      where every workflow stands, and what waits for you
+  studio workflow show <workflow> --studio <root> [--project <id>]
+      each step, and what has to happen for it to go on
+  studio workflow continue <workflow> --studio <root> [--project <id>] [--again <task>]... [--apply]
+      lets it go on after you have done your part, after a pause, or after a crash
+      --again: one more attempt at this task, for example after you sent its work back. That costs money with a paid model
+  studio workflow pause <workflow> --studio <root> [--project <id>] [--apply]
+      nothing new begins. What runs goes on
+  studio workflow cancel <workflow> --studio <root> [--project <id>] [--apply]
+      ends it, stops what it has at work, and looks whether that has stopped. Results and tasks stay
 project bind, unbind, recover and export, resolve and apply also take --at <dir>:
       another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
 Every command takes --json.`;
@@ -923,6 +938,7 @@ function givingUpResult(givingUp) {
   return { code: status === "refused" ? 1 : 0, json: { givingUp }, lines: [...attemptLines(attempt), ...last[status]()] };
 }
 const RUNNER = fileURLToPath(new URL("./studio-run.mjs", import.meta.url));
+const DRIVER = fileURLToPath(new URL("./studio-workflow.mjs", import.meta.url));
 /** Loads all of Pi, which takes a second, so only where it is needed. */
 const piHost = async () => (await import("../../studio-adapter-pi/src/runs.ts")).piRuns;
 const NO_RUNS = {
@@ -1211,6 +1227,95 @@ function mergeResult(merge) {
     ],
   };
 }
+const NO_WORKFLOWS = {
+  nothing: () => ["No task of this project is released. First: studio task ready <task>"], model: () => NO_RUNS.model(), credentials: ({ model }) => NO_RUNS.credentials({ model }),
+  notReleased: ({ others }) => listed("These tasks are neither released nor in review", others.map(({ taskId }) => taskId)), room: ({ others }) => listed("The attempts at these tasks have used up their limits. Raise them with: studio task revise", others.map(({ taskId }) => taskId)),
+  elsewhere: ({ others }) => listed("These tasks are in a workflow that is not over. To go on with it: studio workflow continue. To end it: studio workflow cancel", others.map(({ taskId, workflowId }) => `${taskId}  in ${workflowId}`)),
+};
+const mostText = ({ attempts, minutes, tokens }) => (attempts === 0 ? "no attempt by itself: its work waits for its checks and for you" : `at most ${count(attempts, "attempt")}, ${count(minutes, "minute")} and ${count(tokens, "token")}`);
+const DRIVING = {
+  driving: () => ["It goes on when you close this window."], unknown: () => ["The process that drives it was started, but has not said that it does. See: studio workflow show"],
+  failed: ({ error }) => [...(error ? [errorText(error)] : []), "The workflow is written down, but nothing drives it. To try that again: studio workflow continue"],
+};
+const drivingCode = (driving) => (driving && driving.status !== "driving" ? 3 : 0);
+function workflowStartResult(start, name) {
+  const { why, digest, content, tasks, model, first, workflow, driving, isWritten } = start;
+  if (why) return { code: 1, json: { start }, lines: [...NO_WORKFLOWS[why](start), "Nothing changed."] };
+  const nameOf = new Map(tasks.map(({ name: own, task }) => [own, task]));
+  const all = tasks.reduce((sum, { most }) => ({ attempts: sum.attempts + most.attempts, minutes: sum.minutes + most.minutes, tokens: sum.tokens + most.tokens }), { attempts: 0, minutes: 0, tokens: 0 });
+  const marked = tasks.flatMap(({ content: task }) => askedLines(task).slice(1));
+  return {
+    code: drivingCode(driving), json: { start: { ...start, first: first && { ...first, ...(first.error ? { error: first.error.toPublic() } : {}) } } }, lines: [
+      ...listed("Steps", content.definition.steps.map(({ stepId, kind, task, dependsOn = [] }) => `${stepId}: ${STEP_WORDS[kind]} ${taskName(nameOf.get(task))}${dependsOn.length > 0 ? `, after ${dependsOn.join(" and ")}` : ""}`)),
+      ...tasks.flatMap(({ task, content: said, most }) => [`${taskName(task)}  revision ${task.revision}, ${task.state}`, `  May change: ${said.allowedChanges.map(oneLine).join("  ")}`, ...said.criteria.flatMap((criterion) => [`  ${criterion.criterionId}: ${oneLine(criterion.description)}`, ...CRITERIA[criterion.kind](criterion).map((line) => `  ${line}`)]), `  ${mostText(most)}`]),
+      `Model: ${oneLine(model.name)}, ${oneLine(model.provider)}/${oneLine(model.id)}. ${model.isPriced ? "This costs money: Pi has a price for this model." : "Pi has no price for this model. If its provider charges for it, this costs money all the same."}`,
+      `All together ${mostText(all)}. Each attempt can go over its tokens by its last answer, up to ${count(model.maxOutput, "token")}.`,
+      content.retries === 0 ? "By itself there is one attempt at each task, and no other." : `After a fault of the model or its server it tries again by itself, up to ${count(content.retries, "time")} at each task, with longer and longer pauses. After any other end it waits for you.`,
+      `While Pi works, it asks you before any command that is not a check of the task, and waits up to ${COMMAND_POLICY.waitHours} hours for each answer. See: studio task approvals`,
+      ...(tasks.some(({ content: said }) => hasCommand(said)) ? ["The commands above are run by Studio without another question, and by Pi as well.", CHECKS, ...(marked.length > 0 ? ["Pi asks you each time for these, but Studio runs them once for the result:", ...marked] : [])] : []),
+      "It stops where only you can decide: it accepts nothing, merges nothing and publishes nothing. A task that depends on another one begins only after you have accepted and merged that. A task that you revise is not worked on any further here.",
+      ...(first ? first.why ? ["The first task could not begin now:", ...NO_CLAIMS[first.why](first).map((line) => `  ${line}`)] : [`The first one, ${first.task.taskId}, would begin from commit ${first.basis.commit}, and each later one from what you have checked out then.`, ...missingLines(first.basis)] : []),
+      ...(isWritten ? [`${workflow.workflowId} has begun.`, ...DRIVING[driving.status](driving), `To see it: studio workflow show ${workflow.workflowId}`]
+        : ["To do exactly this, the same command with:", `  --digest ${digest} --apply`, `Preview only: ${name} was not asked, and nothing was written.`]),
+    ],
+  };
+}
+const STEP_WORDS = { agentTask: "Pi works on", verification: "Studio runs the checks of", humanReview: "you look at" };
+const STEP_STATES = { pending: "comes later", eligible: "can go on by itself", running: "at work", waiting: "WAITS FOR YOU", needsLook: "NEEDS A LOOK: nobody knows what became of something", failed: "NOT PASSED", stopped: "does not go on here", done: "done" };
+/** Why a step does not go on, and what lets it: a command of the person, after which `continue`, unless something else is said. */
+const STEP_WHYS = {
+  unmerged: ({ halt }) => ["It depends on accepted work that is not in what you have checked out. Merge that first, in the project's folder:", ...halt.about.flatMap(({ attemptId, commit }) => [`  git merge --no-ff ${commit}`, `  To see what that gives: studio task merge-preview ${attemptId}`])],
+  place: ({ halt }) => [`Another attempt has the project: ${halt.about.map(({ attemptId }) => attemptId).join(", ")}. See: studio task attempts`], unknownTree: () => ["There are work trees of attempts that the database does not know. First: studio task reconcile --apply"],
+  model: () => NO_RUNS.model(), credentials: () => ["Pi has no credentials for this model. Log in with Pi first."],
+  unseen: ({ attemptId }) => ["Its process is not seen, and nobody can say that nothing of it is running.", `See: studio task attempt ${attemptId}`, WHAT_TO_DO], noProgress: () => ["It was tried several times, and nothing came of it."], error: () => ["It could not go on."],
+  problems: ({ attemptId }) => [`Something it left cannot go into a result. See: studio task collect ${attemptId}`], tooMany: ({ attemptId }) => [`It changed too many files for a result. See: studio task collect ${attemptId}`],
+  noTree: ({ attemptId }) => [`Its work tree is gone. See: studio task attempt ${attemptId}`], noTask: () => ["Its task was deleted."], neverBegan: () => ["Nobody has worked there."],
+  otherTree: ({ attemptId }) => [`Somebody has changed its work tree since the result was made. To make a new one of it: studio task collect ${attemptId} --apply`], lock: ({ attemptId }) => [`The result has another project.lock.yaml, so Studio cannot check it. See: studio task review ${attemptId}`],
+  revised: () => ["The task was revised, so it is another one than you agreed to. Start another workflow for it."], deleted: () => ["The task was deleted."], cancelled: () => ["The task was cancelled."], before: () => ["A step before it does not go on."],
+  notReleased: () => ["The task is not released any more, as after an older backup. See: studio task show"], noRoom: () => ["The limits of the task leave no room for another attempt. Raise them with studio task revise, and start another workflow for it."],
+  dependency: ({ waitsFor }) => [...waitsFor.map((wait) => `It ${waitLine(wait)}`)], sentBack: ({ taskId }) => ["You sent the work back. To have Pi try again with your note:", `  studio workflow continue <workflow> --again ${taskId} --apply`],
+  ended: ({ taskId, attemptId, end }) => [`Its run ended without a result to look at${end?.outcome ? `: ${end.outcome}${end.reason ? `, ${RUN_REASONS[end.reason] ?? end.reason}` : ""}` : ""}. See: studio task show-run ${attemptId}`, "To try again:", `  studio workflow continue <workflow> --again ${taskId} --apply`],
+  notMade: ({ taskId, attemptId }) => [`The attempt ended before anybody began, because its work tree could not be made or you gave it up. See: studio task attempt ${attemptId}`, "To try again:", `  studio workflow continue <workflow> --again ${taskId} --apply`],
+  byHand: ({ attemptId }) => [`You have claimed an attempt at it yourself. To let Pi work in it: studio task run ${attemptId}`], answer: () => ["WAITS FOR YOU: Pi wants to run a command. It goes on by itself when you have answered. See: studio task approvals"],
+  review: ({ attemptId }) => [`Look at it: studio task review ${attemptId}, and studio task changes ${attemptId}. Then accept it or send it back`],
+  interrupted: ({ taskId, attemptId }) => [`Its run was interrupted, or a command of it began and nobody saw its end. It may have left something half done. See: studio task show-run ${attemptId}`, "When you have looked, for another attempt:", `  studio workflow continue <workflow> --again ${taskId} --apply`],
+  olderDatabase: ({ taskId }) => ["This workflow has started an attempt at it that the database does not know, as after an older backup. Look at its work tree and its Pi session before you pay for another one. For another attempt:", `  studio workflow continue <workflow> --again ${taskId} --apply`],
+  checkUnseen: ({ attemptId }) => [`Studio was ended while a check ran, so nobody knows what it did. It is not run again by itself. See: studio task review ${attemptId}`], checks: ({ attemptId }) => [`Not every check has passed. None is run again by itself. See: studio task review ${attemptId}`],
+  damaged: () => ["What is written down about it does not fit together. See: studio task attempts"],
+};
+const stepStandingLines = (step, workflowId) => [
+  `  ${step.stepId}: ${STEP_STATES[step.state]}`, ...(step.why ? STEP_WHYS[step.why](step).map((line) => `    ${line.replace("<workflow>", workflowId)}`) : []), ...(step.halt?.error ? [`    ${errorText(step.halt.error).replaceAll("\n", "\n    ")}`] : []),
+  ...(step.notBefore && step.state === "eligible" ? [`    The model or its server had a fault. It tries again after ${step.notBefore}`] : []),
+];
+const WORKFLOW_STATES = {
+  done: "done: you have accepted every task", stopped: "over: nothing is left that could go on here", cancelled: "cancelled", cancelling: "CANCELLED, but it is not known yet that nothing of it runs. Do it again: studio workflow cancel", paused: "paused: nothing new begins", running: "goes on by itself",
+  idle: "could go on, but no process drives it. To go on: studio workflow continue", needsLook: "NEEDS A LOOK", waiting: "WAITS FOR YOU. When you have done your part: studio workflow continue",
+};
+const workflowHead = ({ workflowId, projectId, startedAt, state, driver }) => [`${workflowId}  ${projectId}  ${startedAt}`, `  ${WORKFLOW_STATES[state]}`, ...(driver?.isSilent ? [`  Its process was last heard ${driver.heardAt}. If it is gone, studio workflow continue starts another one.`] : [])];
+const workflowLines = (workflow, steps = workflow.steps) => [
+  ...workflowHead(workflow), ...workflow.tasks.flatMap(({ taskId, title, revision }) => { const own = steps.filter((step) => step.taskId === taskId); return own.length > 0 ? [`${taskName({ taskId, title })}  revision ${revision}`, ...own.flatMap((step) => stepStandingLines(step, workflow.workflowId))] : []; }),
+];
+function continuingResult(continuing) {
+  const { status, isWritten, workflow, next, again, driving } = continuing;
+  const more = again.map(({ taskId, share }) => `One more attempt at ${taskId}${share ? `, up to ${count(share.minutes, "minute")} and ${count(share.tokens, "token")}, with ${oneLine(workflow.model)}` : ""}`);
+  const last = {
+    over: () => ["It is over. Nothing changed."], cancelling: () => ["You have cancelled it. Nothing changed."], nothing: () => ["All that is left waits for you, so there is nothing to go on with."],
+    changed: () => [...(isWritten ? [] : listed("Would go on, or be tried again", next.map(({ stepId }) => stepId))), ...more, ...(driving ? DRIVING[driving.status](driving) : []), ...(isWritten ? [] : [PREVIEWED])],
+  };
+  return { code: ["over", "cancelling"].includes(status) ? 1 : drivingCode(driving), json: { continuing }, lines: [...workflowLines(workflow), ...last[status]()] };
+}
+function cancellingResult(cancelling) {
+  const { status, isWritten, workflow, open, isDriven } = cancelling;
+  return {
+    code: status === "unconfirmed" ? 3 : 0, json: { cancelling }, lines: [
+      ...workflowHead(workflow), ...(status === "unchanged" ? ["It was over before. Nothing changed."] : status === "cancelled" ? isWritten ? ["Nothing of it is running any more. Its results, work trees and tasks stay."] : [...(open.length > 0 ? ["Would stop:", ...open.flatMap(attemptLines)] : []), PREVIEWED]
+        : ["Nothing new begins, but nobody can say that nothing of it is running.", ...(isDriven ? ["The process that drives it has not ended yet. Do the same again."] : []), ...open.flatMap(attemptLines)]),
+    ],
+  };
+}
+const isWorkflow = ([workflow]) => isId("workflow", workflow);
+/** `<task>`, or `<name>=<task>` for a file with steps. */
+const namedTask = (text) => { const [taskId, name] = text.split("=").reverse(); return { taskId, ...(name === undefined ? {} : { name }) }; };
 const isDecision = ([attempt], { revision }) => isId("attempt", attempt) && /^[1-9]\d{0,8}$/.test(revision);
 const decisionOptions = (attemptId, { studio, project = null, revision, digest, apply }) => ({ studioRoot: studio, projectId: project, attemptId, revision: Number(revision), digest, by: "human", apply });
 /** Ends a check in an orderly way when the person stops the command. */
@@ -1757,13 +1862,50 @@ const COMMANDS = {
       };
     },
   },
+  "workflow start": {
+    operands: 0, needs: ["model", "project", "studio"], may: ["task", "from", "retries", "digest", "apply"],
+    check: (_, { task = [], from, retries = "0", digest, apply }) => /^\d$/.test(retries) && Number(retries) <= MAX_RETRIES && task.every((text) => isId("task", namedTask(text).taskId) && (namedTask(text).name === undefined) === (from === undefined)) && (!apply || digest !== undefined),
+    async run(_, { studio, project, model, task, from, retries = "0", digest, apply }) {
+      const definition = from === undefined ? undefined : await readWorkflowFile(from);
+      return workflowStartResult(await startWorkflow({ studioRoot: studio, store: openDiskStore(studio), projectId: project, by: "human", host: await piHost(), model, definition, tasks: task?.map(namedTask), retries: Number(retries), driver: DRIVER, digest, apply }), model);
+    },
+  },
+  "workflow list": {
+    operands: 0, needs: ["studio"], may: ["project"],
+    async run(_, { studio, project = null }) {
+      const workflows = await listWorkflows({ studioRoot: studio, projectId: project });
+      return { code: 0, json: { workflows }, lines: workflows.length > 0 ? workflows.flatMap((workflow) => workflowLines(workflow, ["done", "cancelled"].includes(workflow.state) ? [] : workflow.steps.filter(waitsForPerson))) : ["There is no workflow."] };
+    },
+  },
+  "workflow show": {
+    operands: 1, needs: ["studio"], may: ["project"], check: isWorkflow,
+    async run([workflowId], { studio, project = null }) {
+      const workflow = await readWorkflow({ studioRoot: studio, projectId: project, workflowId });
+      return { code: 0, json: { workflow }, lines: [...workflowLines(workflow), `Model: ${oneLine(workflow.model)}, with up to ${count(workflow.retries, "retry", "retries")} at each task after faults of the model or its server`] };
+    },
+  },
+  "workflow continue": {
+    operands: 1, needs: ["studio"], may: ["project", "again", "apply"], check: (operands, { again = [] }) => isWorkflow(operands) && again.every((task) => isId("task", task)),
+    run: async ([workflowId], { studio, project = null, again, apply }) => continuingResult(await continueWorkflow({ studioRoot: studio, projectId: project, workflowId, by: "human", again, driver: DRIVER, apply })),
+  },
+  "workflow pause": {
+    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isWorkflow,
+    async run([workflowId], { studio, project = null, apply }) {
+      const { status, isWritten, workflow } = await pauseWorkflow({ studioRoot: studio, projectId: project, workflowId, by: "human", apply });
+      return { code: 0, json: { pausing: { status, isWritten, workflow } }, lines: [...workflowLines(workflow), status === "unchanged" ? "Nothing changed." : isWritten ? "Paused. What runs goes on; to end that: studio task stop. To go on: studio workflow continue" : PREVIEWED] };
+    },
+  },
+  "workflow cancel": {
+    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isWorkflow,
+    run: async ([workflowId], { studio, project = null, apply }) => cancellingResult(await cancelWorkflow({ studioRoot: studio, store: openDiskStore(studio), projectId: project, workflowId, by: "human", apply })),
+  },
 };
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target", "criterion", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {
@@ -1805,7 +1947,7 @@ export async function main(args, { out, err }) {
     const known = toStudioError(error).toPublic();
     if (request.json) out(visible(`${JSON.stringify({ ok: false, error: known }, null, 2)}\n`));
     else err(visible(`${errorText(known)}\n`));
-    const isTaskFile = known.code === "INVALID_SCHEMA" && known.details.documentType === "Task";
-    return isTaskFile || ["IDENTITY_CONFLICT", "DIRTY_CONFLICT", "PLAN_INVALID", "UNSATISFIABLE"].includes(known.code) ? 1 : 3;
+    const isOwnFile = known.code === "INVALID_SCHEMA" && ["Task", "Workflow"].includes(known.details.documentType);
+    return isOwnFile || ["IDENTITY_CONFLICT", "DIRTY_CONFLICT", "PLAN_INVALID", "UNSATISFIABLE"].includes(known.code) ? 1 : 3;
   }
 }

@@ -9,7 +9,7 @@ import { foldPath, relativePathProblem } from "#protocol/path.ts";
 import { LabelSchema, RelativePathSchema, SchemaVersionSchema, withRule } from "#protocol/schema/common.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 
-const oneOf = <T extends string>(values: readonly T[]) => Type.Unsafe<T>(Type.Union(values.map((value) => Type.Literal(value))));
+export const oneOf = <T extends string>(values: readonly T[]) => Type.Unsafe<T>(Type.Union(values.map((value) => Type.Literal(value))));
 
 export const TASK_PRIORITIES = ["high", "normal", "low"] as const;
 export const CRITERION_KINDS = ["command", "file", "manual"] as const;

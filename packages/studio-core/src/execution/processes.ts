@@ -121,6 +121,12 @@ export async function identityOf(pid: number): Promise<ProcessIdentity> {
 
 const isSame = ({ pid, startedAt }: SeenProcess, known: ProcessIdentity) => pid === known.pid && startedAt === known.startedAt;
 
+/** Whether this very process runs now. Null when the system does not say. */
+export async function isAlive(known: ProcessIdentity): Promise<boolean | null> {
+  const machine = await lookAround({ withFolders: false });
+  return machine && machine.boot === known.boot && machine.processes.some((seen) => isSame(seen, known));
+}
+
 /** This process and all that led to it: whoever asks about an attempt names it, and may stand in its folder. But what the attempt itself started is of it, also when it asks. */
 function callers(processes: readonly SeenProcess[]): Set<number> {
   const parents = new Map(processes.map(({ pid, parent }) => [pid, parent]));

@@ -1,4 +1,4 @@
-// ST-401 to ST-405, RT04: who gets what of a task, of its attempts and of their commands. One table of everything that is asked
+// ST-401 to ST-406, RT04: who gets what of a task, of its attempts and their commands, and of workflows. One table of everything that is asked
 // for somebody; whatever is not in it has to say that only the owner uses it.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
@@ -11,6 +11,7 @@ import { attemptSetting } from "./support/attempts.mjs";
 import { studio } from "./support/cli.mjs";
 import { fakeHost } from "./support/fake-host.mjs";
 import { requires, task, taskSetting } from "./support/tasks.mjs";
+import { workflowSetting } from "./support/workflows.mjs";
 
 /** Of the task `taskId`, for the project `projectId`. Applied, so that after a refusal nothing may be there. */
 const READERS = {
@@ -45,22 +46,29 @@ const OPERATION_READERS = {
   readApproval: (of) => execution.readApproval(of), answerApproval: (of) => execution.answerApproval({ ...of, digest: "x", answer: "once" }), "answerApproval, a preview": (of) => execution.answerApproval({ ...of, digest: "x", answer: "no", apply: false }), takeBackApproval: (of) => execution.takeBackApproval(of),
 };
 const OPERATION_COMMANDS = { approval: (id) => [id], answer: (id) => [id, "--digest", "x", "--yes", "--apply"], "take-back": (id) => [id, "--apply"] };
-/** Asked for by whoever was given the fence of an attempt, and not for a project. */
-const RUNNERS = ["endAttempt", "renewLease", "runAttempt", "startAttempt"];
+/** The same of the workflow `workflowId`. */
+const WORKFLOW_READERS = {
+  readWorkflow: (of) => execution.readWorkflow(of), continueWorkflow: (of) => execution.continueWorkflow({ ...of, driver: "/none" }), "continueWorkflow, a preview": (of) => execution.continueWorkflow({ ...of, apply: false }), pauseWorkflow: (of) => execution.pauseWorkflow(of), "pauseWorkflow, a preview": (of) => execution.pauseWorkflow({ ...of, apply: false }),
+  cancelWorkflow: (of) => execution.cancelWorkflow(of), "cancelWorkflow, a preview": (of) => execution.cancelWorkflow({ ...of, apply: false }),
+};
+const WORKFLOW_COMMANDS = { show: (id) => [id], continue: (id) => [id, "--apply"], pause: (id) => [id, "--apply"], cancel: (id) => [id, "--apply"] };
+/** Asked for by whoever was given the fence of an attempt, or a workflow to drive, and not for a project. */
+const RUNNERS = ["driveWorkflow", "endAttempt", "renewLease", "runAttempt", "startAttempt"];
 /** Take no reader: the person at the machine runs them. */
 const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
 const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree", "restore", "upgrade"];
 /** Of a whole project, or of no Studio at all. */
-const OTHERS = ["createTask", "listApprovals", "listAttempts", "listTasks", "orderTasks", "readTaskFile", "taskFileOf"];
+const OTHERS = ["createTask", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "orderTasks", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];
 /** Know nothing of any Studio. */
-const PURE = ["marksOf", "shownText", "textOf", "wordsOf"];
+const PURE = ["marksOf", "shownText", "textOf", "waitsForPerson", "wordsOf"];
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
 
 test("ST-401: no function and no command is missing from the table", async () => {
   const functions = Object.entries(execution).filter(([, value]) => typeof value === "function").map(([name]) => name);
-  assert.deepEqual(functions.sort(), [...named(READERS), ...named(ATTEMPT_READERS), ...named(OPERATION_READERS), ...RUNNERS, ...OWNERS, ...OTHERS, ...PURE].sort());
+  assert.deepEqual(functions.sort(), [...named(READERS), ...named(ATTEMPT_READERS), ...named(OPERATION_READERS), ...named(WORKFLOW_READERS), ...RUNNERS, ...OWNERS, ...OTHERS, ...PURE].sort());
   const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio task (\S+)/gm)].map(([, name]) => name));
   assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...named(ATTEMPT_COMMANDS), ...named(OPERATION_COMMANDS), ...OWNER_COMMANDS, "approvals", "attempts", "create", "list", "order"].sort());
+  assert.deepEqual([...new Set([...(await studio([], 2)).matchAll(/^ {2}studio workflow (\S+)/gm)].map(([, name]) => name))].sort(), [...named(WORKFLOW_COMMANDS), "list", "start"].sort());
   for (const command of OWNER_COMMANDS) assert.match(await studio(["task", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
 });
 
@@ -178,4 +186,34 @@ test("ST-404, RT04: whoever may not see a command gets one answer, also when the
   // An error says nothing of the command.
   const error = await execution.answerApproval({ studioRoot, projectId: null, operationId: mine, digest: "x", answer: "once", by: "human", apply: true }).catch((reason) => reason);
   assert.ok(error.code === "DIRTY_CONFLICT" && !JSON.stringify(error).includes("MARKEDCOMMAND"));
+});
+
+test("ST-406, RT04: whoever may not see a workflow gets one answer, and only a person changes one", async (t) => {
+  const { studioRoot, store, projects, ready, begin, sql, plan } = await workflowSetting(t);
+  await ready({ title: "mine" });
+  const mine = await begin();
+  await grantRead({ studioRoot, readerId: projects.b, ownerId: projects.a });
+  const unknown = createId("workflow");
+  const answers = new Set();
+  const before = sql("SELECT * FROM workflows");
+  for (const [projectId, ids] of [[projects.b, [mine, unknown]], [createId("project"), [mine, unknown]], [projects.a, [unknown]], [null, [unknown, "x", createId("task")]]]) {
+    for (const workflowId of ids) {
+      for (const [name, ask] of Object.entries(WORKFLOW_READERS)) answers.add(JSON.stringify(await ask({ studioRoot, store, projectId, workflowId, by: "human", apply: true }).then(() => assert.fail(name), (reason) => reason)));
+      if (workflowId.startsWith("wf_")) for (const [name, args] of Object.entries(WORKFLOW_COMMANDS)) answers.add(JSON.stringify((await studio(["workflow", name, ...args(workflowId), ...(projectId ? ["--project", projectId] : []), "--studio", studioRoot, "--json"], 3)).error));
+    }
+  }
+  assert.deepEqual([...answers], [JSON.stringify({ code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed.", details: {} })]);
+  for (const projectId of [undefined, "", 0]) for (const ask of [...Object.values(WORKFLOW_READERS), execution.listWorkflows]) await assert.rejects(ask({ studioRoot, store, projectId, workflowId: mine, by: "human", apply: true }), { code: "INVALID_SCHEMA" });
+  const changing = Object.entries(WORKFLOW_READERS).filter(([name]) => name !== "readWorkflow").map(([, ask]) => ask);
+  for (const ask of changing) await assert.rejects(ask({ studioRoot, store, projectId: null, workflowId: mine, by: "agent", apply: true }), { code: "PERMISSION_DENIED" });
+  // What an attempt has started is no person, whatever it says.
+  process.env.STUDIO_ATTEMPT = createId("attempt");
+  try {
+    await assert.rejects(execution.driveWorkflow({ studioRoot, store, workflowId: mine, start: () => assert.fail() }), { code: "PERMISSION_DENIED" });
+    for (const ask of [...changing, plan]) await assert.rejects(ask({ studioRoot, store, projectId: null, workflowId: mine, by: "human", apply: true }), { code: "PERMISSION_DENIED" });
+  } finally {
+    delete process.env.STUDIO_ATTEMPT;
+  }
+  assert.deepEqual(sql("SELECT * FROM workflows"), before);
+  assert.deepEqual([(await execution.listWorkflows({ studioRoot, projectId: projects.b })).length, (await studio(["workflow", "list", "--studio", studioRoot, "--json"])).workflows.length], [0, 1]);
 });

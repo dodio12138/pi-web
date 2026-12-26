@@ -123,6 +123,15 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - Accepted is not merged. `claimTask()` looks whether the commit has the work that the task depends on; keep that where a new way to begin an attempt is added.
 - Studio never merges ([ADR 0063](../architecture/m4/adr/0063-merge-preview.md)). `merged()` in `git.ts` writes objects only and runs no merge driver.
 
+## Workflows
+- A workflow takes released tasks through work, checks and review, and stops wherever a person has to decide ([ADR 0064](../architecture/m4/adr/0064-workflows.md)). It is no second word on a task: where a step stands is computed by `stepsOf()` in `workflow-rules.ts` from tasks, attempts, receipts and decisions. Store only what cannot be computed; a new table that points at a task or an attempt belongs into `settle` of `execution/database.ts`.
+- What a person agreed to at the start is one immutable row, compared by its digest. Whatever costs money or runs a command has to be in the preview. Another revision of a task is another task.
+- Another attempt by itself comes only after a fault of the model, within `retries` ([ADR 0065](../architecture/m4/adr/0065-where-a-workflow-stands.md)). A person's `--again` is good for one, by `placeOf()`. Nothing whose end nobody saw is done again: that is `needsLook`. Do not add a state for "skipped".
+- `driveWorkflow()` is the one process that acts ([ADR 0066](../architecture/m4/adr/0066-driving-a-workflow.md)). It does what a person can do by hand, by the same functions, and leaves when all that is left waits for a person. Who drives is known by the process, never by a time. A new action needs a key in `keyOf()`, has to be safe to do twice, and needs an answer in `perform()` to every refusal.
+- `noteStarted()` comes before the runner is started: it is how an older database is found out.
+- `listWorkflows()` is for asking again and again: no process, file of a project or Git in it. A new `StepWhy` needs its words in `STEP_WHYS` of `studio-cli.mjs`, with the command that leads on.
+- `test/support/workflows.mjs` drives in the test's own process; `workflow-worker.mjs` is a driver that can be killed at each step.
+
 ## Tests
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.
 - `app/api/studio/__fixtures__/studio-routes.mjs` calls the routes with an agent directory of their own. jiti keeps the first `node:fs/promises` function it was asked for, so faults injected with `patchFs()` do not reach code that jiti loaded: use the package natively for those.

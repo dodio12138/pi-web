@@ -73,6 +73,8 @@ export interface CheckOptions extends AttemptRequest {
   by: "human";
   /** Of the result that the person has seen. */
   digest: string;
+  /** The task as the person has agreed to its commands. Without it, as it is now. */
+  revision?: number;
   /** Their names. Without it all that have not passed yet. */
   criteria?: readonly string[];
   apply?: boolean;
@@ -110,13 +112,14 @@ const isResult = (content: Content, { tree }: RecordedResult) => content.tree ==
 const differenceOf = ({ problems, different }: Content) => namesOf([...new Set([...problems.map(({ path }) => path), ...different])]);
 
 /** Looks at the criteria of a task for the result of an attempt: runs the commands, and looks for the files. What only a person can say is left to `judgeCriterion`. */
-export async function checkResult({ studioRoot, projectId, attemptId, by, digest, criteria, apply = false, signal = new AbortController().signal }: CheckOptions): Promise<Checking> {
+export async function checkResult({ studioRoot, projectId, attemptId, by, digest, revision, criteria, apply = false, signal = new AbortController().signal }: CheckOptions): Promise<Checking> {
   assertPerson(by);
   await assertReader(studioRoot, projectId);
   const read = async () => {
     const found = await keptExecution.read(studioRoot, (handle) => underReview(handle, { attemptId, projectId }));
     if (!found) throw hidden();
     if (found.result.digest !== digest) throw anotherResult();
+    if (revision !== undefined && found.task.revision !== revision) throw changedMeanwhile();
     return found;
   };
   const first = await read();

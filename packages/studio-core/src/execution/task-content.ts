@@ -6,9 +6,10 @@
 import { basename, dirname, resolve } from "node:path";
 import { canonicalize, compareCodeUnits } from "#protocol/canonical.ts";
 import { DEFAULT_DECODE_LIMITS } from "#protocol/decode.ts";
-import { parseDocument } from "#protocol/document.ts";
+import { type DocumentOf, parseDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import type { TaskDocument } from "#protocol/task.ts";
+import type { WorkflowDocument } from "#protocol/workflow.ts";
 import { readDocumentFile, yamlOf } from "#registry/studio.ts";
 
 /** A task with everything in its place: what was left out is empty, and `limits` is null. */
@@ -16,21 +17,24 @@ export type TaskContent = Required<Omit<TaskDocument, "schemaVersion" | "limits"
 
 /** Places in a file are named by its keys, and a line with a colon that lost its indent looks like a key. */
 const isFieldName = (segment: string) => /^[A-Za-z0-9]{1,32}$/.test(segment);
-function withoutWords(error: unknown): unknown {
+export function withoutWords(error: unknown, type: "Task" | "Workflow"): unknown {
   if (!(error instanceof StudioError) || error.code !== "INVALID_SCHEMA") return error;
   const { issues } = (error as StudioError<"INVALID_SCHEMA">).details;
-  return invalid(issues.map((issue) => ({ ...issue, pointer: issue.pointer.split("/").map((segment) => (segment === "" || isFieldName(segment) ? segment : "?")).join("/") })), "Task", error);
+  return invalid(issues.map((issue) => ({ ...issue, pointer: issue.pointer.split("/").map((segment) => (segment === "" || isFieldName(segment) ? segment : "?")).join("/") })), type, error);
 }
 
-/** Reads a task that a person wrote down as YAML, or as JSON, which is YAML, too. */
-export async function readTaskFile(path: string): Promise<TaskDocument> {
+async function readOwnFile<T extends "Task" | "Workflow">(type: T, path: string): Promise<DocumentOf<T>> {
   const absolute = resolve(path);
   try {
-    return await readDocumentFile("Task", dirname(absolute), basename(absolute), DEFAULT_DECODE_LIMITS.maxBytes, "There is no readable file with the task at this path.");
+    return await readDocumentFile(type, dirname(absolute), basename(absolute), DEFAULT_DECODE_LIMITS.maxBytes, `There is no readable file with the ${type.toLowerCase()} at this path.`);
   } catch (error) {
-    throw withoutWords(error);
+    throw withoutWords(error, type);
   }
 }
+/** Reads a task that a person wrote down as YAML, or as JSON, which is YAML, too. */
+export const readTaskFile = (path: string): Promise<TaskDocument> => readOwnFile("Task", path);
+/** The same for the steps of a workflow. */
+export const readWorkflowFile = (path: string): Promise<WorkflowDocument> => readOwnFile("Workflow", path);
 
 const byText = <T>(items: readonly T[], textOf: (item: T) => string) => [...items].sort((a, b) => compareCodeUnits(textOf(a), textOf(b)));
 
@@ -40,7 +44,7 @@ export function taskContent(task: unknown): TaskContent {
   try {
     checked = parseDocument("Task", task);
   } catch (error) {
-    throw withoutWords(error);
+    throw withoutWords(error, "Task");
   }
   const { title, priority = "normal", objective, inputs = [], allowedChanges = [], criteria = [], dependencies = [], limits = null } = checked;
   return { title, priority, objective, inputs: byText(inputs, String), allowedChanges: byText(allowedChanges, String), criteria, dependencies: byText(dependencies, canonicalize), limits };

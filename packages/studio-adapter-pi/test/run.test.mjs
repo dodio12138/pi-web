@@ -318,3 +318,29 @@ test("ST-403: without a gate there is no tool and no session", async () => {
   for (const tool of tools) await assert.rejects(tool.execute("c", { path: "/etc/hosts", pattern: "x", content: "", edits: [{ oldText: "a", newText: "b" }] }, undefined, undefined, { cwd: "/" }), /a fault of the gate/, tool.name);
   assert.equal(entered, 7);
 });
+
+test("ACTUAL ST-406: from the command line over released tasks to the review, with the real driver, runner and SDK, after the command has ended", { timeout: 180_000 }, async (t) => {
+  const { place, studioRoot, projects, ready, sql, read } = await attemptSetting(t);
+  const id = await ready({ ...LIMITS, title: "one", criteria: [criterion({ run: ["test", "-f", "src/made.txt"] })] });
+  const next = await ready({ ...LIMITS, title: "two", criteria: [{ criterionId: "look", kind: "manual", description: "d" }], dependencies: [{ taskId: id, type: "requires" }] });
+  const { requests } = await withModel(t, place, studioRoot, (_, number) => (number === 1 ? { calls: [["write", { path: "src/made.txt", content: "x" }]] } : { text: "done" }));
+  const studio = (...args) => spawnSync(process.execPath, ["--no-warnings", "--experimental-strip-types", COMMAND, "workflow", ...args, "--studio", studioRoot], { encoding: "utf8", env: process.env, timeout: 90_000 });
+  const start = ["start", "--project", projects.a, "--model", "stub/one"];
+  const shown = studio(...start);
+  assert.equal(shown.status, 0, shown.stderr);
+  for (const words of [/task-1-work: Pi works on task_/, /runs \["test","-f","src\/made\.txt"\]/, /All together at most 2 attempts, 200 minutes and 2000000 tokens\./, /By itself there is one attempt at each task, and no other\./, /accepts nothing, merges nothing/, /nothing was written/]) assert.match(shown.stdout, words);
+  assert.deepEqual([requests.length, sql("SELECT * FROM workflows")], [0, []]);
+  const agreed = ["--digest", /--digest (\S+) --apply/.exec(shown.stdout)[1], "--apply"];
+  const other = studio(...start, "--retries", "1", ...agreed);
+  assert.deepEqual([other.status, /workflow\.changed/.test(other.stderr)], [1, true], other.stderr);
+  const begun = studio(...start, ...agreed);
+  assert.equal(begun.status, 0, begun.stderr + begun.stdout);
+  const workflow = /(wf_\S+) has begun\.\nIt goes on when you close this window\./.exec(begun.stdout)[1];
+  assert.equal(studio(...start, ...agreed).status, 1, "not twice");
+  for (let tries = 0; sql("SELECT driver FROM workflows")[0].driver !== null; tries += 1) { assert.ok(tries < 600, studio("show", workflow).stdout); await delay(100); }
+  const { stdout } = studio("show", workflow);
+  assert.match(stdout, /WAITS FOR YOU\. When you have done your part: studio workflow continue[\s\S]*task-1-work: done\n[\s\S]*task-1-checks: done\n[\s\S]*task-1-review: WAITS FOR YOU\n[\s\S]*task-2-work: comes later/);
+  assert.deepEqual([(await read(id)).state, (await read(next)).state, requests.length, sql("SELECT state FROM receipts"), sql("SELECT * FROM leases")], ["review", "blocked", 2, [{ state: "passed" }], []]);
+  const cancelled = studio("cancel", workflow, "--apply");
+  assert.deepEqual([cancelled.status, /\n {2}cancelled\n/.test(cancelled.stdout), (await read(id)).state], [0, true, "review"], cancelled.stdout);
+});

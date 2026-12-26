@@ -29,6 +29,7 @@ lockDigest(lock);                                     // sha256:…
 | `spans.ts` | SourceSpan |
 | `studio.ts` | `studio.yaml` |
 | `task.ts` | 一件任务的文件 |
+| `workflow.ts` | 工作流的步骤和顺序的文件 |
 | `file-names.ts` | 不属于项目内容的文件名：版本控制、系统、`.studio`，以及通常放密钥的 |
 | `manifest.ts`、`project.ts`、`lock.ts` | 资源与发布、项目与锁、闭包检查 |
 | `scope.ts`、`access.ts`、`events.ts` | 作用域与授权、事件 |
@@ -418,6 +419,39 @@ await previewMerge({ studioRoot, projectId, attemptId });                    // 
 - 检查在尝试自己的工作树里运行，被 Git 忽略的文件也在那里，收据会列出来。
 - 结果由 `refs/studio/<尝试 ID>/` 留住，删除工作树不影响它，删除任务才会放开（[ADR-0059](../../docs/architecture/m4/adr/0059-results.md)、[ADR-0062](../../docs/architecture/m4/adr/0062-deciding.md)）。
 - 结果不会自己变成资源。
+
+### 工作流
+
+把放行的任务一件件做到等人看：Pi 做，Studio 固定结果、运行检查，然后停下。接受、合并、推送都由人来（[ADR-0064](../../docs/architecture/m4/adr/0064-workflows.md)）。
+
+```ts
+import { cancelWorkflow, continueWorkflow, listWorkflows, pauseWorkflow, readWorkflow, readWorkflowFile, startWorkflow } from "studio-core/execution";
+
+const at = { studioRoot, store, projectId, by: "human" };
+const options = { ...at, host, model: "<提供方>/<模型>", retries: 1, driver };     // driver：scripts/studio-workflow.mjs。不写 tasks 就是全部放行的
+const { why, digest, tasks, first } = await startWorkflow(options);                // 预览：每件任务、命令、最多用多少，第一件从哪里开始
+const { workflow, driving } = await startWorkflow({ ...options, digest, apply: true }); // 写下来，启动推动它的进程；其间有变化就拒绝
+const { workflowId } = workflow;
+await listWorkflows({ studioRoot, projectId });                                    // 每一步停在哪里、等什么；只读数据库，可以反复问。null：所有项目
+await readWorkflow({ studioRoot, projectId, workflowId });                         // 另外看一次推动的进程还在不在
+await continueWorkflow({ ...at, workflowId, driver, again: [taskId], apply: true }); // 人做完自己的部分、暂停或崩溃以后；again：再试恰好一次，要花钱
+await pauseWorkflow({ ...at, workflowId, apply: true });                           // 不开始新的，正在运行的照常
+await cancelWorkflow({ ...at, workflowId, apply: true });                          // "unconfirmed"：不能确认都停了，见 open 和 isDriven，再做一次
+```
+
+要别的顺序时写一个文件。每件任务做一次、最多检查一次、最后由人看；没有条件、循环和命令：
+
+```yaml
+schemaVersion: 1
+steps:
+  - { stepId: dig, kind: agentTask, task: dig }                                    # task 是这个文件里的名字，开始时用 --task dig=task_… 说是哪一件
+  - { stepId: dig-tests, kind: verification, task: dig, dependsOn: [dig] }
+  - { stepId: dig-look, kind: humanReview, task: dig, dependsOn: [dig-tests] }
+```
+
+- 只有模型或它的服务器出错才会自己再试，最多 `retries` 次。其余的结束都等人（[ADR-0065](../../docs/architecture/m4/adr/0065-where-a-workflow-stands.md)）。
+- 等人时没有进程，也没有租约；所以人做完以后要 `continue`（[ADR-0066](../../docs/architecture/m4/adr/0066-driving-a-workflow.md)）。
+- 任务有了新的一版，在这个工作流里就停下，要另外开始一个。
 
 | 文件 | 内容 |
 |---|---|

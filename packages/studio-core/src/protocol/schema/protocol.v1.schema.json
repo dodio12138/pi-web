@@ -1139,6 +1139,77 @@
       },
       "additionalProperties": false
     },
+    "Workflow": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "steps"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stepId",
+              "kind",
+              "task"
+            ],
+            "properties": {
+              "stepId": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "agentTask"
+                  },
+                  {
+                    "type": "string",
+                    "const": "verification"
+                  },
+                  {
+                    "type": "string",
+                    "const": "humanReview"
+                  }
+                ]
+              },
+              "task": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+              },
+              "dependsOn": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+                },
+                "maxItems": 300,
+                "x-studio-rules": [
+                  "step.duplicateDependency"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 300,
+          "x-studio-rules": [
+            "step.duplicateId",
+            "step.unknownDependency",
+            "step.circle",
+            "step.taskNotWhole"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "RuntimeEvent": {
       "type": "object",
       "required": [

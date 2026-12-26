@@ -136,6 +136,8 @@ export interface ClaimOptions extends StepOptions {
   /** The person knows that the attempt begins without accepted work that the task depends on. */
   unmerged?: boolean;
   apply?: boolean;
+  /** A part of the transaction that claims it. When it throws, nothing is claimed. */
+  onClaim?(handle: WriteHandle, attemptId: StudioId<"attempt">): void;
 }
 /** `nothingReady`: no task can be started. `room`: the attempts so far have used up the limits. `writer`: others have the project. `unknownTree`: work trees of attempts that the database does not know. `unmerged`: the commit does not have accepted work that the task depends on; see `standsOn` of the basis. */
 export type NoClaim = "nothingReady" | "notReady" | "room" | "writer" | "unknownTree" | "unmerged";
@@ -205,7 +207,7 @@ export async function treesOfProject(studioRoot: string, projectId: StudioId<"pr
  * work tree has to be made. That is done afterwards, and if it cannot be, the
  * attempt is taken back. Nothing is run in it.
  */
-export async function claimTask({ projectId, taskId, revision, by, commit, unmerged = false, apply = false, ...options }: ClaimOptions): Promise<Claim> {
+export async function claimTask({ projectId, taskId, revision, by, commit, unmerged = false, apply = false, onClaim, ...options }: ClaimOptions): Promise<Claim> {
   const { studioRoot } = options;
   assertPerson(by);
   if (taskId === undefined ? !isId("project", projectId) : revision === undefined) throw invalid([{ pointer: taskId === undefined ? "/projectId" : "/revision", rule: "claim.incomplete" }], "Claim");
@@ -249,17 +251,21 @@ export async function claimTask({ projectId, taskId, revision, by, commit, unmer
       taskId: task!.taskId, revision: task!.revision, fence: raiseFence(handle, owner), share: share!, basis,
       place: { attemptId, projectId: owner, repository: repository.directory, path: join(repository.place, attemptId), prefix: repository.prefix, branch: branchFor(attemptId) },
     });
+    onClaim?.(handle, attemptId);
     return answer({ ...choice, task: next, tasks: new Map(tasks).set(next.taskId, next) }, { isWritten: true });
   });
   if (!claim.isWritten) return claim;
   // Another command may have done it meanwhile.
-  const { error } = (await withStudioLock(studioRoot, () => carryOut(options, attemptId)).catch((reason: unknown): StepResult[] => {
+  const { error } = (await completeSteps(options, attemptId).catch((reason: unknown): StepResult[] => {
     if (!(reason instanceof StudioError)) throw reason;
     return [{ attemptId, topic: "tree.make", status: "waiting", error: reason }];
   })).find(({ topic }) => topic === "tree.make") ?? {};
   const attempt = await readAttempt({ studioRoot, projectId: null, attemptId });
   return { ...claim, status: attempt.standing === "preparing" ? "unfinished" : attempt.tree === "ready" ? "claimed" : "failed", attempt, ...(error ? { error } : {}) };
 }
+
+/** Does what is still to do outside of the database for one attempt. */
+export const completeSteps = (options: StepOptions, attemptId: StudioId<"attempt">): Promise<StepResult[]> => withStudioLock(options.studioRoot, () => carryOut(options, attemptId));
 
 export interface GiveUpOptions extends AttemptRequest, StepOptions {
   by: "human";
@@ -310,7 +316,7 @@ export async function giveUpAttempt({ projectId, attemptId, by, processesGone = 
     return { status: "changed", isWritten: false, attempt, taskState: isLive(record) ? isLast ? "failed" : "ready" : null };
   }
   const taskState = await keptExecution.change(studioRoot, change);
-  if (record.tree === "making") await withStudioLock(studioRoot, () => carryOut(options, attemptId)).catch(() => {});
+  if (record.tree === "making") await completeSteps(options, attemptId).catch(() => {});
   return { status: "changed", isWritten: true, attempt, taskState };
 }
 /** Writes down that an attempt is over, when that is known. */

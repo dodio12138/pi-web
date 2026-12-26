@@ -15,6 +15,7 @@ import { SourceSpanSchema } from "#protocol/spans.ts";
 import { StudioManifestSchema } from "#protocol/studio.ts";
 import { TaskSchema } from "#protocol/task.ts";
 import { SCHEMA_VERSION, assessSchemaVersion } from "#protocol/version.ts";
+import { WorkflowSchema } from "#protocol/workflow.ts";
 
 export const DOCUMENT_SCHEMAS = {
   ResourceManifest: ResourceManifestSchema,
@@ -24,6 +25,7 @@ export const DOCUMENT_SCHEMAS = {
   ProjectManifest: ProjectManifestSchema,
   ProjectLock: ProjectLockSchema,
   Task: TaskSchema,
+  Workflow: WorkflowSchema,
   RuntimeEvent: RuntimeEventSchema,
   // Parts of the documents above, or records whose container carries the version.
   ExactReleaseRef: ExactReleaseRefSchema,

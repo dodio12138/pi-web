@@ -22,6 +22,14 @@
     ],
     "limits": { "attempts": 3, "minutes": 60, "tokens": 500000 }
   },
+  "Workflow": {
+    "schemaVersion": 1,
+    "steps": [
+      { "stepId": "dig", "kind": "agentTask", "task": "dig" },
+      { "stepId": "dig-tests", "kind": "verification", "task": "dig", "dependsOn": ["dig"] },
+      { "stepId": "dig-look", "kind": "humanReview", "task": "dig", "dependsOn": ["dig-tests"] }
+    ]
+  },
   "Scope": {
     "scopeId": "scope_04a85d55-f76a-439f-894e-a4f51512d1c4",
     "kind": "project",
