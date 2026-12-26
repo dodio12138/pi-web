@@ -207,6 +207,46 @@ export const executionDatabase = defineDatabase({
       -- A person wants an attempt to stop. Whoever works on it looks here.
       CREATE TABLE stop_requests (attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), requested_at TEXT NOT NULL) STRICT;
     `,
+  }, {
+    version: 4,
+    name: "commands of a run, and what a person said to them",
+    sql: `
+      -- One command that an agent wanted to run, once. What it was allowed by stands beside it.
+      CREATE TABLE operations (
+        operation_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        -- The host's own ID of the call.
+        call_id TEXT NOT NULL,
+        -- JSON: all that is shown, written down and started, and its digest.
+        content TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        marks TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        -- 'dropped': it was not run, and never will be. 'unknown': it was let begin, and nobody knows how far it came.
+        state TEXT NOT NULL CHECK (state IN ('waiting', 'approved', 'denied', 'dropped', 'running', 'ended', 'unknown')),
+        answer TEXT CHECK (answer IN ('once', 'run', 'no')),
+        note TEXT CHECK (note IS NULL OR answer IS NOT NULL),
+        answered_at TEXT CHECK ((answered_at IS NULL) = (answer IS NULL)),
+        -- Only what was allowed for the rest of the run can be taken back.
+        taken_back_at TEXT CHECK (taken_back_at IS NULL OR answer = 'run'),
+        -- The earlier one whose answer counted for this one, too.
+        allowed_by TEXT REFERENCES operations(operation_id),
+        began_at TEXT CHECK ((began_at IS NOT NULL) = (state IN ('running', 'ended', 'unknown'))),
+        -- JSON: the process that was started, so that it is found again.
+        process TEXT,
+        ended_at TEXT,
+        result TEXT CHECK ((result IS NOT NULL) = (state = 'ended'))
+      ) STRICT;
+      CREATE INDEX operations_waiting ON operations(state) WHERE state = 'waiting';
+      CREATE INDEX operations_of_run ON operations(run_id);
+      CREATE TRIGGER operation_stays BEFORE UPDATE OF operation_id, run_id, call_id, content, digest, rule, marks, asked_at, allowed_by ON operations BEGIN SELECT RAISE(ABORT, 'what was asked for never changes'); END;
+      CREATE TRIGGER answer_stays BEFORE UPDATE OF answer, note, answered_at ON operations WHEN OLD.answer IS NOT NULL OR OLD.state <> 'waiting' BEGIN SELECT RAISE(ABORT, 'an answer never changes'); END;
+      CREATE TRIGGER operation_steps BEFORE UPDATE OF state ON operations
+        WHEN NOT ((OLD.state = 'waiting' AND ((NEW.state = 'approved' AND NEW.answer IN ('once', 'run')) OR (NEW.state = 'denied' AND NEW.answer = 'no') OR NEW.state = 'dropped'))
+          OR (OLD.state = 'approved' AND NEW.state IN ('running', 'dropped')) OR (OLD.state = 'running' AND NEW.state IN ('ended', 'unknown', 'dropped')))
+        BEGIN SELECT RAISE(ABORT, 'a command begins once'); END;
+    `,
   }],
 });
 
@@ -225,7 +265,7 @@ export const keptExecution = keptDatabase({
   // The work tree of an attempt stays, and with it what says who may be writing there.
   settle: (db, deleted) => db.remove((handle) => {
     for (const id of deletedTasks(handle, deleted)) {
-      handle.run("DELETE FROM run_events WHERE run_id IN (SELECT run_id FROM runs JOIN attempts USING (attempt_id) WHERE task_id = ?)", id);
+      for (const table of ["operations", "run_events"]) handle.run(`DELETE FROM ${table} WHERE run_id IN (SELECT run_id FROM runs JOIN attempts USING (attempt_id) WHERE task_id = ?)`, id);
       for (const table of ["runs", "stop_requests", "reservations", "snapshots", "late_reports"]) handle.run(`DELETE FROM ${table} WHERE attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?)`, id);
       for (const table of ["attempts", "task_edges", "task_revisions", "tasks"]) handle.run(`DELETE FROM ${table} WHERE task_id = ?`, id);
     }

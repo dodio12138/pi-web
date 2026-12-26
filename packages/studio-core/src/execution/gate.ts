@@ -15,7 +15,7 @@ import { StudioError } from "#protocol/errors.ts";
 import { holdsPrivateKey } from "#protocol/file-names.ts";
 import { assertSupportedPlatform } from "#protocol/fs-path.ts";
 import { relativePathProblem } from "#protocol/path.ts";
-import type { AgentAction, AgentCall, Gate, Hands, TextMatches } from "#protocol/run.ts";
+import type { AgentAction, AgentCall, AgentCommand, CommandEnd, Gate, Hands, TextMatches } from "#protocol/run.ts";
 import { codeOf, disk, ensureDirectory, replaceFile, statOrNull } from "#storage/files.ts";
 import { type GateRule, type GateScope, REFUSALS, ruleAgainst } from "#execution/gate-rules.ts";
 import { git } from "#execution/git.ts";
@@ -24,8 +24,9 @@ import { globMatcher, lineMatcher } from "#execution/search.ts";
 /** Something is not allowed. Its message is for the model. */
 export class Refusal extends StudioError<"PERMISSION_DENIED"> {
   readonly rule: GateRule;
-  constructor(rule: GateRule, cause?: unknown) {
-    super("PERMISSION_DENIED", { reason: rule === "path.outside" ? "pathEscape" : rule === "file.hardLink" ? "hardLink" : "policy" }, { message: REFUSALS[rule], cause });
+  /** `said`: the words of a person, for the model. */
+  constructor(rule: GateRule, cause?: unknown, said: string | null = null) {
+    super("PERMISSION_DENIED", { reason: rule === "path.outside" ? "pathEscape" : rule === "file.hardLink" ? "hardLink" : "policy" }, { message: said === null ? REFUSALS[rule] : `${REFUSALS[rule]} The person says: ${said}`, cause });
     this.rule = rule;
   }
 }
@@ -49,14 +50,19 @@ export interface GateOptions extends GateScope {
   /** Once this is aborted, nothing more is let through. */
   signal: AbortSignal;
   onRefusal(refused: { callId: string | null; tool: string; rule: GateRule }): void;
+  /** Decides about a command, and asks a person where that is needed. Without it there are none. */
+  onCommand?(command: AgentCommand, callId: string, locate: () => Promise<CommandPlace>): Promise<() => Promise<CommandEnd>>;
 }
+/** The folder of a command: as it is below the project's, and absolute. */
+export interface CommandPlace { path: string; absolute: string }
 
-export async function openGate({ folder, signal, onRefusal, ...scope }: GateOptions): Promise<Gate> {
+export async function openGate({ folder, signal, onRefusal, onCommand, ...scope }: GateOptions): Promise<Gate> {
   assertSupportedPlatform();
   const root = await disk(realpath(folder));
   // Asked once, before the agent does anything. Git would take a folder with a HEAD, refs and objects for a
   // repository, and an agent can write these, with settings of its own.
-  const [GIT_DIR, GIT_WORK_TREE] = (await git(root, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--show-toplevel"])).split("\n");
+  // A command can do the same, and change the `.git` file.
+  const [GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR] = (await git(root, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--show-toplevel", "--git-common-dir"])).split("\n");
 
   /** Follows every link, and gives the names that are not there yet as they are. */
   async function locate(action: AgentAction, given: string): Promise<Place> {
@@ -127,12 +133,18 @@ export async function openGate({ folder, signal, onRefusal, ...scope }: GateOpti
   async function filesBelow(action: AgentAction, given: string): Promise<{ absolute: string; files: string[] }> {
     const { absolute, path, stat } = await existing(action, given);
     if (stat.isFile()) return { absolute: dirname(absolute), files: [basename(absolute)] };
-    const listed = await git(absolute, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"], undefined, undefined, { GIT_DIR, GIT_WORK_TREE });
+    const listed = await git(absolute, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"], undefined, undefined, { GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR });
     const files = listed.split("\0").filter((name) => name !== "" && !name.endsWith("/") && ruleAgainst(action, path === "" ? name : `${path}/${name}`, scope) === null);
     return { absolute, files: files.sort() };
   }
 
-  const handsFor = (action: AgentAction): Hands => {
+  async function commandPlace(given: string): Promise<CommandPlace> {
+    const { path, absolute, stat } = await existing("run", given);
+    if (!stat.isDirectory()) throw new Refusal("command.directory");
+    return { path, absolute };
+  }
+
+  const handsFor = (action: AgentAction, run?: () => Promise<CommandEnd>): Hands => {
     const only = (...actions: AgentAction[]) => { if (!actions.includes(action)) throw new Refusal("gate.closed"); };
     return {
       kindOf: async (path) => ((await existing(action, path)).stat.isDirectory() ? "directory" : "file"),
@@ -194,12 +206,24 @@ export async function openGate({ folder, signal, onRefusal, ...scope }: GateOpti
         only("change");
         await write(path, text);
       },
+      async run() {
+        if (!run) throw new Refusal("gate.closed");
+        return run();
+      },
     };
   };
 
-  const ACTIONS: readonly AgentAction[] = ["read", "list", "search", "change"];
+  /** One thing at a time: a command could swap a folder between two looks at it. */
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const done = last.then(work);
+    last = done.catch(() => {});
+    return done;
+  };
+
+  const ACTIONS: readonly AgentAction[] = ["read", "list", "search", "change", ...(onCommand ? ["run" as const] : [])];
   return {
-    async enter({ callId, tool, action }: AgentCall): Promise<Hands> {
+    async enter({ callId, tool, action, command }: AgentCall): Promise<Hands> {
       const told = (error: unknown) => {
         // What the gate itself cannot do is a no, too.
         const isMissing = codeOf(error) === "ENOENT" || codeOf(error) === "EISDIR";
@@ -209,11 +233,16 @@ export async function openGate({ folder, signal, onRefusal, ...scope }: GateOpti
       };
       const refused = signal.aborted ? "gate.closed" : !ACTIONS.includes(action) ? "tool.unknown" : null;
       if (refused) throw told(new Refusal(refused));
-      const hands = handsFor(action);
+      let run: (() => Promise<CommandEnd>) | undefined;
+      if (action === "run") {
+        if (typeof command?.text !== "string") throw told(new Refusal("command.unreadable"));
+        run = await onCommand!(command, callId, () => commandPlace(command.directory ?? "")).catch((error: unknown) => { throw told(error); });
+      }
+      const hands = handsFor(action, run);
       // Everything that hands say no to is written down, wherever it comes from.
       return Object.fromEntries(Object.entries(hands).map(([name, work]) => [name, async (...args: never[]) => {
         try {
-          return await (work as (...args: never[]) => Promise<unknown>)(...args);
+          return await inTurn(() => (work as (...args: never[]) => Promise<unknown>)(...args));
         } catch (error) {
           // Only a pattern's own mistake is told as it is.
           throw error instanceof SyntaxError ? error : told(error);

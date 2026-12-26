@@ -67,7 +67,7 @@ export async function reconcileAttempts({ apply = false, ...options }: StepOptio
     const strangers: AttemptRecord[] = [];
     for (const { place } of unknown) {
       const mark = await readMark(place);
-      strangers.push({ place, tree: "ready", lease: { process: mark === "damaged" ? null : mark, renewedAt: null, expiresAt: null }, pending: [], attempt: null });
+      strangers.push({ place, tree: "ready", lease: { process: mark === "damaged" ? null : mark, renewedAt: null, expiresAt: null }, pending: [], isAsking: false, commands: [], unnamedSince: null, attempt: null });
     }
     const records = await keptExecution.read(studioRoot, openRecords) ?? [];
     const observed = await observe([...strangers, ...records]);

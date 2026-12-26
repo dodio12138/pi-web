@@ -14,15 +14,17 @@ import { type AppliedSkills, readAppliedSkills } from "#project/applied-skills.t
 import { assertReader, hidden } from "#registry/projects.ts";
 import { disk, statOrNull } from "#storage/files.ts";
 import type { RunOutcome } from "#execution/attempt-rules.ts";
-import { type AttemptRecord, attemptFor, attemptRecords, isLive, now, writeRunEvent } from "#execution/attempt-records.ts";
-import { type Attempt, type AttemptRequest, type Heard, type Report, assertReport, attemptOf, current, giveUpAttempt, late, observe, writeOver } from "#execution/attempts.ts";
+import { attemptFor, attemptRecords, isLive, now, writeRunEvent } from "#execution/attempt-records.ts";
+import { type Attempt, type AttemptRequest, type Heard, type Report, asRunner, attemptOf, current, giveUpAttempt, observe, runIdOf, writeOver } from "#execution/attempts.ts";
 import { type ReadHandle, keptExecution } from "#execution/database.ts";
 import { type EarlierAttempt, type Handoff, handoffOf } from "#execution/handoff.ts";
 import { ATTEMPT_VARIABLE, signalAttempt } from "#execution/processes.ts";
 import { startAlone } from "#execution/programs.ts";
 import type { Snapshot, StepOptions } from "#execution/steps.ts";
 import type { TaskContent } from "#execution/task-content.ts";
+import { type CommandRecord, commandRecords } from "#execution/operations.ts";
 import { assertPerson, damaged, revisionOf } from "#execution/tasks.ts";
+import type { TreePlace } from "#execution/work-tree.ts";
 
 /** Which host, model and rules a run was made with. */
 export interface RunProfile {
@@ -30,6 +32,9 @@ export interface RunProfile {
   hostVersion: string;
   model: string;
   gate: number;
+  /** The digest of the rules for commands, and their version. Not in runs of an older Studio, which had none. */
+  policy?: string;
+  policyVersion?: number;
   node: string;
 }
 export interface RunEvent extends Required<HostEvent> { seq: number; recordedAt: string }
@@ -45,6 +50,8 @@ export interface Run {
   outcome: RunOutcome | null;
   reason: string | null;
   events: RunEvent[];
+  /** Every command that was asked for, but for those that nobody could have been shown. */
+  commands: CommandRecord[];
   requests: Requests;
 }
 export interface Requests {
@@ -76,7 +83,7 @@ function runIn(handle: ReadHandle, attemptId: string): Run | null {
     }));
     return {
       runId: row.run_id, attemptId: row.attempt_id, startedAt: row.started_at, endedAt: row.ended_at, profile: JSON.parse(row.profile) as RunProfile, handoff: JSON.parse(row.handoff) as Handoff,
-      session: row.session_id === null ? null : { id: row.session_id, path: row.session_path!, isThere: false }, outcome: row.outcome, reason: row.reason, events, requests: requestsOf(events),
+      session: row.session_id === null ? null : { id: row.session_id, path: row.session_path!, isThere: false }, outcome: row.outcome, reason: row.reason, events, commands: commandRecords(handle, "operations.run_id = ?", row.run_id), requests: requestsOf(events),
     };
   } catch (error) {
     throw damaged(error);
@@ -101,6 +108,8 @@ export interface Prepared {
   folder: string;
   title: string;
   task: TaskContent;
+  taskRevision: number;
+  place: TreePlace;
   limits: { minutes: number; tokens: number };
   handoff: Handoff;
   skills: AppliedSkills;
@@ -131,7 +140,7 @@ export async function prepareRun({ studioRoot, store, attemptId }: StepOptions &
   const reserved = (name: string) => attempt.reservations.find(({ dimension }) => dimension === name)!.reserved;
   const limits = { minutes: reserved("minutes"), tokens: reserved("tokens") };
   return {
-    folder, title: task.title, task, limits, skills,
+    folder, title: task.title, task, taskRevision: attempt.revision, place, limits, skills,
     handoff: handoffOf({ taskId: attempt.taskId, taskRevision: attempt.revision, task, attemptNumber: attempt.number, limits, snapshot, skills: skills.directories.map(nameOf), notes, earlier }),
   };
 }
@@ -192,20 +201,6 @@ export async function startRun({ runner, ...request }: RunRequest & { runner: st
 }
 
 // What the runner writes down. Each is refused when the attempt is not its own any more.
-
-async function asRunner<T>(report: Report, said: string, work: (handle: Parameters<Parameters<typeof keptExecution.change>[1]>[0], record: AttemptRecord) => T): Promise<{ heard: "accepted"; value: T } | { heard: "late" }> {
-  assertReport(report);
-  const done = await keptExecution.read(report.studioRoot, () => true) && await keptExecution.change(report.studioRoot, (handle) => {
-    const record = current(handle, report);
-    return record?.attempt?.status === "running" ? { value: work(handle, record) } : null;
-  });
-  return done ? { heard: "accepted", ...done } : { heard: await late(report, { said }) };
-}
-const runIdOf = (handle: ReadHandle, attemptId: string) => {
-  const row = handle.get<{ run_id: StudioId<"run"> }>("SELECT run_id FROM runs WHERE attempt_id = ?", attemptId);
-  if (!row) throw damaged();
-  return row.run_id;
-};
 
 /** Writes the run down before anything of it happens. */
 export async function beginRun({ runId, profile, handoff, ...report }: Report & { runId: StudioId<"run">; profile: RunProfile; handoff: Handoff }): Promise<Heard> {
@@ -291,9 +286,12 @@ export async function stopAttempt({ projectId, attemptId, by, apply = false, wai
     if (isGiven) return answer(await look(), "stopped", true);
   }
 
-  const known = () => keptExecution.read(studioRoot, (handle) => attemptFor(handle, attemptId, projectId).lease?.process ?? null);
-  /** Until the attempt has ended and nothing of it is seen, or the time is over. */
-  const settle = async (ms: number) => {
+  const known = async () => {
+    const { lease, commands, unnamedSince } = (await look()).record;
+    return { processes: [...(lease?.process ? [lease.process] : []), ...commands], unnamedSince };
+  };
+  /** Until the attempt has ended and nothing of it is seen, or the time is over. `isTold`: the system has told all of it to end, so nothing may be left that could say so. */
+  const settle = async (ms: number, isTold: boolean) => {
     const until = performance.now() + ms;
     for (;;) {
       const isOpen = await keptExecution.read(studioRoot, (handle) => isLive(attemptFor(handle, attemptId, projectId)));
@@ -301,16 +299,21 @@ export async function stopAttempt({ projectId, attemptId, by, apply = false, wai
       if (!isOpen || isLast) {
         const seen = await look();
         if (isLast || !["running", "quarantined"].includes(seen.observed.standing)) return seen;
+      } else if (isTold && (await look()).observed.processes.length === 0) {
+        // Its last word may have come between the two looks.
+        return look();
       }
       await delay(LOOK_MS);
     }
   };
-  let seen = first.observed.fate === "running" ? await settle(waitMs) : await look();
+  // A command can outlive its runner, and will not end because somebody wishes it.
+  const hasRunner = first.observed.processes.some(({ pid, isCertain }) => isCertain && pid === first.record.lease?.process?.pid);
+  let seen = hasRunner ? await settle(waitMs, false) : await look();
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     if (seen.observed.processes.length === 0) break;
-    const process = await known();
-    if (await signalAttempt(attemptId, process ? [process] : [], signal) === 0) break;
-    seen = await settle(graceMs);
+    const { processes, unnamedSince } = await known();
+    if (await signalAttempt(attemptId, processes, signal, unnamedSince) === 0) break;
+    seen = await settle(graceMs, true);
   }
   if (seen.observed.standing === "closed") return answer(seen, "stopped", true);
   if (seen.observed.standing !== "over") return answer(seen, "unconfirmed", true);

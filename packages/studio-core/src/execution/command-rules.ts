@@ -1,0 +1,152 @@
+// What a command of an agent would do, as data, and whether it may be done
+// (M4-ADR-0056, 0057). Pure. An operation is made once; what a person is shown,
+// what is written down and what is started are all read from it.
+//
+// Recognising what a command does is help for the person who decides. It can be
+// got round in many ways, so nothing is ever allowed because of it.
+
+import { canonicalBytes } from "#protocol/canonical.ts";
+import { digestOf } from "#protocol/sha256.ts";
+import type { StudioId } from "#protocol/ids.ts";
+import type { AgentCommand } from "#protocol/run.ts";
+import { absoluteOnly } from "#execution/programs.ts";
+import type { TaskContent } from "#execution/task-content.ts";
+
+const GIT = "\\bgit\\b[^|;&\\n]*\\s";
+const PACKAGES = "\\b(npm|pnpm|yarn|bun)\\b(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+";
+const CHANGING = "\\b(rm|rmdir|unlink|shred|truncate|mv|cp|dd|ln|tee|chmod|chown|find|mkdir|touch|sed\\s+-i)\\b[^|;&\\n]*";
+const ELSEWHERE = "(/(?!dev/null\\b)|~|\\$|\\.\\.(/|\\s|$))";
+/** What can be seen in the text of a command. As patterns, so that they are a part of the policy's digest. */
+const PATTERNS = {
+  network: [
+    "\\b(curl|wget|nc|ncat|netcat|telnet|ssh|scp|sftp|ftp|rsync|socat|aria2c|dig|nslookup|ping)\\b", "\\w://", "/dev/(tcp|udp)/", `${GIT}(push|fetch|pull|clone|ls-remote|submodule|remote)\\b`,
+    "\\byarn\\s*($|[;&|\\n])", `${PACKAGES}(i|install|ci|add|update|upgrade|exec|dlx|x|create|init|login|audit|outdated|view)\\b`, "\\b(npx|bunx|pnpx|pipx|uvx|brew|apt|apt-get|dnf|yum|gh|glab|aws|gcloud|az|kubectl|heroku)\\b",
+    "\\b(pip3?|uv|poetry|gem|bundle|cargo|go|composer|conda|pod)\\b[^|;&\\n]*\\s(install|add|sync|update|get|fetch|download|lock)\\b", "\\b(docker|podman)\\b",
+  ],
+  publish: [`${GIT}push\\b`, "\\b(publish|deploy|upload|unpublish)\\b", "\\bgh\\b", "\\bbutler\\b", "\\bgem\\b[^|;&\\n]*\\spush\\b", "\\b(docker|podman)\\b[^|;&\\n]*\\spush\\b"],
+  privilege: ["\\b(sudo|su|doas|pkexec|osascript|launchctl|systemctl|crontab|dscl|security|csrutil)\\b", "\\bchmod\\b[^|;&\\n]*(\\+\\w*s|\\s[4267]\\d{3}\\b)"],
+  outside: [`${CHANGING}[\\s=]${ELSEWHERE}`, `${CHANGING}/\\.\\.`, `>\\s*${ELSEWHERE}`, `\\b(cd|pushd)\\s+(-|${ELSEWHERE})`],
+  repository: [
+    "\\.(git|studio)(?![\\w-])", "\\bgit_\\w+", "--git-dir|--work-tree|\\bgit\\b[^|;&\\n]*\\s-c\\s", `${GIT}(config|worktree|remote|gc|prune|reflog|update-ref|symbolic-ref|stash|branch|tag|replace|notes|filter-branch|submodule|maintenance|hook)\\b`,
+    "\\bstudio(-cli|-run)?(\\.mjs)?\\s+(task|session|project|resource|registry|source)\\b", "\\bstudio_attempt\\b",
+  ],
+} as const;
+/**
+ * What a person should know before they decide.
+ * - `network`: it talks to others, or may.  - `publish`: others may see the result.
+ * - `privilege`: it asks for more rights than the person's own, or sets up what runs later.
+ * - `outside`: it changes something outside of the project, or goes there.  - `repository`: it reaches for Git's or Studio's own files, or what all work trees share.
+ */
+export type Mark = keyof typeof PATTERNS;
+export const MARKS = Object.keys(PATTERNS) as Mark[];
+
+/** The rules for commands. Another value needs another version. Nothing in a project or a task changes it, and a run keeps the one that it began with. */
+export const COMMAND_POLICY = {
+  version: 1,
+  /** Written like a check of the task, and none of the marks: at once. */
+  checks: "allow",
+  others: "ask",
+  /** Asked for each time, also when it is a check of the task. */
+  marked: "askEachTime",
+  /** Reads no start-up file, because it is neither interactive nor a login shell. */
+  shell: ["/bin/bash", "--noprofile", "--norc", "-c"],
+  /** All that a command gets from the environment. Any other name may hold a secret: Pi's models.json can name each. */
+  environment: ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TZ", "LANG", "LC_ALL", "LC_CTYPE"],
+  seconds: { usual: 120, most: 3600 },
+  /** For one answer. A computer that sleeps does not count. */
+  waitHours: 24,
+  maxBytes: 16_384,
+  patterns: PATTERNS,
+} as const;
+export const COMMAND_POLICY_DIGEST = digestOf(canonicalBytes(COMMAND_POLICY));
+
+export interface Operation {
+  version: 1;
+  action: "run";
+  /** A text for the shell, or a program with its arguments, which no shell reads. */
+  command: { shell: string[]; text: string } | { run: string[] };
+  /** Below the project's folder, as it is on the disk; empty for the folder itself. */
+  directory: string;
+  /** Absolute. */
+  folder: string;
+  environment: Record<string, string>;
+  timeoutSeconds: number;
+  attemptId: StudioId<"attempt">;
+  fence: number;
+  taskRevision: number;
+  /** The digest of the policy. */
+  policy: string;
+}
+export const operationDigest = (operation: Operation): string => digestOf(canonicalBytes(operation));
+
+/** A program and its arguments as one line for a shell. The other way round there is no doubt: every text belongs to one list at most. */
+export const wordsOf = (run: readonly string[]): string => run.map((word) => (/^[\w./@%+:,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)).join(" ");
+/** The words that a person decides about. */
+export const textOf = ({ command }: Pick<Operation, "command">): string => ("run" in command ? wordsOf(command.run) : command.text);
+export const argumentsOf = ({ command }: Pick<Operation, "command">): string[] => ("run" in command ? command.run : [...command.shell, command.text]);
+
+export function marksOf(text: string): Mark[] {
+  // Quotes and backslashes inside of a word change nothing for a shell.
+  const plain = text.normalize("NFKC").replace(/\\\n/g, "").replace(/['"\\]/g, "");
+  return MARKS.filter((mark) => PATTERNS[mark].some((pattern) => new RegExp(pattern, "i").test(plain)));
+}
+
+type Check = Extract<TaskContent["criteria"][number], { kind: "command" }>;
+const isSamePlace = (one: string, other: string) => one.normalize("NFC") === other.normalize("NFC");
+const checkOf = (criteria: TaskContent["criteria"], text: string, directory: string): Check | undefined =>
+  criteria.find((criterion): criterion is Check => criterion.kind === "command" && wordsOf(criterion.run) === text && isSamePlace(criterion.directory ?? "", directory));
+
+/** What a command gets of an environment. Folders of PATH that depend on where one stands are left out: a program could lie in wait there. */
+export function commandEnvironment(environment: NodeJS.ProcessEnv, own: Record<string, string>): Record<string, string> {
+  const kept = COMMAND_POLICY.environment.flatMap((name) => {
+    const value = environment[name];
+    return value === undefined || !value.isWellFormed() ? [] : [[name, name === "PATH" ? absoluteOnly(value) : value]];
+  });
+  return { ...Object.fromEntries(kept) as Record<string, string>, SHELL: COMMAND_POLICY.shell[0], TERM: "dumb", ...own };
+}
+
+export interface OperationFacts extends Pick<Operation, "directory" | "folder" | "environment" | "attemptId" | "fence" | "taskRevision"> {
+  criteria: TaskContent["criteria"];
+}
+export function operationOf({ text, timeoutSeconds }: Pick<AgentCommand, "text" | "timeoutSeconds">, { criteria, ...facts }: OperationFacts): Operation {
+  const check = checkOf(criteria, text, facts.directory);
+  const { usual, most } = COMMAND_POLICY.seconds;
+  return {
+    version: 1, action: "run", ...facts, policy: COMMAND_POLICY_DIGEST,
+    command: check ? { run: [...check.run] } : { shell: [...COMMAND_POLICY.shell], text },
+    timeoutSeconds: check ? check.timeoutSeconds : Number.isFinite(timeoutSeconds) ? Math.min(most, Math.max(1, Math.ceil(timeoutSeconds!))) : usual,
+  };
+}
+
+/** Why a command is run, asked about or refused. `check`: it is written like one of the task's. */
+export type CommandRule = "check" | "allowedForRun" | "notACheck" | "marked" | "unreadable";
+export interface Decision { decision: "allow" | "ask" | "refuse"; rule: CommandRule; marks: Mark[] }
+/** `allowed`: the digests of what a person has allowed for the rest of this run. */
+export function decide(operation: Operation, { criteria, allowed }: { criteria: TaskContent["criteria"]; allowed: ReadonlySet<string> }): Decision {
+  const text = textOf(operation);
+  if (typeof text !== "string" || text.trim() === "" || text.includes("\0") || !text.isWellFormed() || new TextEncoder().encode(text).byteLength > COMMAND_POLICY.maxBytes) return { decision: "refuse", rule: "unreadable", marks: [] };
+  const marks = marksOf(text);
+  if (marks.length > 0) return { decision: "ask", rule: "marked", marks };
+  const check = "run" in operation.command ? checkOf(criteria, text, operation.directory) : undefined;
+  if (check?.timeoutSeconds === operation.timeoutSeconds) return { decision: "allow", rule: "check", marks };
+  return allowed.has(operationDigest(operation)) ? { decision: "allow", rule: "allowedForRun", marks } : { decision: "ask", rule: "notACheck", marks };
+}
+
+/** What a person can tell apart at a glance: ASCII, and the letters of East Asia. Any other letter may pass for one of these. */
+const PLAIN = /^[\x20-\x7e\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}、。「」]$/u;
+export interface ShownText { lines: string[]; /** Characters that are shown by their number. */ unusual: number }
+/** A text of the model in such a way that every character can be told. Nothing is cut or left out. */
+export function shownText(text: string): ShownText {
+  let unusual = 0;
+  const number = (character: string) => `⟦U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`;
+  const parts = text.split("\n");
+  const lines = parts.map((part, index) => {
+    const seen = [...part].map((character) => {
+      if (PLAIN.test(character) && character.normalize("NFKC") === character) return character;
+      unusual += 1;
+      return number(character);
+    }).join("").replace(/ +$/, (spaces) => { unusual += spaces.length; return number(" ").repeat(spaces.length); });
+    return index < parts.length - 1 ? `${seen}⟦U+000A⟧` : seen;
+  });
+  return { lines, unusual };
+}

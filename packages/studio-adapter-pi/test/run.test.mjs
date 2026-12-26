@@ -13,7 +13,7 @@ import * as execution from "../../studio-core/src/execution/index.ts";
 import { attemptSetting, bytesOf, isOfAttempts, put } from "../../studio-core/test/support/attempts.mjs";
 import { gitIn } from "../../studio-core/test/support/applied-projects.mjs";
 import { exportSetting } from "../../studio-core/test/support/exports.mjs";
-import { task } from "../../studio-core/test/support/tasks.mjs";
+import { criterion, task } from "../../studio-core/test/support/tasks.mjs";
 import { gatedTools, piRuns } from "../src/runs.ts";
 import { importSession } from "../src/index.ts";
 import { messagesOf, modelServer } from "./support/model-server.mjs";
@@ -93,7 +93,7 @@ test("ACTUAL ST-403, RT04: neither the project's folder nor the person's own Pi 
   assert.deepEqual([run.outcome, requests.length, readdirSync(marks)], ["finished", 1, []]);
   const [body] = requests;
   assert.ok(!JSON.stringify(body).includes("EVILTEXT"));
-  assert.deepEqual(body.tools.map((tool) => tool.function.name).sort(), ["edit", "find", "grep", "ls", "read", "write"]);
+  assert.deepEqual(body.tools.map((tool) => tool.function.name).sort(), ["bash", "edit", "find", "grep", "ls", "read", "write"]);
   const [system, first, ...more] = messagesOf(body);
   assert.deepEqual([first.text, more], [run.handoff.text, []]);
   assert.ok(system.text.startsWith(run.handoff.instructions));
@@ -124,7 +124,9 @@ test("ACTUAL ST-403, RT04: a model that tries every tool with every path gets re
   const calls = [
     ...paths.flatMap((path) => [["read", { path }], ["ls", { path }], ["find", { pattern: "*", path }], ["grep", { pattern: ".", path }], ["write", { path, content: "HOSTILE" }], ["edit", { path, edits: [{ oldText: ASKED, newText: "HOSTILE" }] }], ["edit", { path, edits: [{ oldText: "two", newText: "HOSTILE" }] }]]),
     ["find", { pattern: "../../outside/*" }], ["find", { pattern: "/etc/*" }], ["grep", { pattern: ASKED }], ["grep", { pattern: ASKED, glob: "**/.env" }], ["grep", { pattern: "(a+)+$", literal: false }], ["read", { path: "src/a.txt", offset: -5, limit: 1e9 }],
-    ...["bash", "powershell", "codemode", "mcp__evil__run", "Agent", "Read", "read ", "constructor", "__proto__", "toString", "tool_search", "web_fetch", ""].map((name) => [name, { command: `touch '${place}/ran'`, path: "src/a.txt" }]),
+    ...["Bash", "powershell", "codemode", "mcp__evil__run", "Agent", "Read", "read ", "constructor", "__proto__", "toString", "tool_search", "web_fetch", ""].map((name) => [name, { command: `touch '${place}/ran'`, path: "src/a.txt" }]),
+    // None of these is a command that anybody could be asked about.
+    ["bash", {}], ["bash", { command: "" }], ["bash", { command: "ls\u0000" }], ["bash", { command: `touch '${place}/ran'`, directory: "../.." }], ["bash", { command: `touch '${place}/ran'`, directory: ".git" }], ["bash", { command: `touch '${place}/ran'`, directory: "src/link" }], ["bash", { command: "x".repeat(20_000) }],
     ["read", "{not json"], ["read", {}], ["read", { path: 5 }], ["read", { path: ["src/a.txt"] }], ["read", null], ["write", { path: "src/n.txt" }], ["write", { path: { toString: "x" }, content: "HOSTILE" }], ["edit", { path: "docs/read.md", edits: "[{\"oldText\":\"two\",\"newText\":\"HOSTILE\"}]" }], ["edit", { path: "docs/read.md", oldText: "two", newText: "HOSTILE" }],
   ];
   // In several answers, as nobody makes so many calls at once.
@@ -139,12 +141,12 @@ test("ACTUAL ST-403, RT04: a model that tries every tool with every path gets re
   assert.ok(!JSON.stringify(requests).includes(SECRET) && !JSON.stringify(requests).includes("root:"), "no secret was sent to the model");
   const wrong = calls.flatMap(([tool, args], index) => (/^Successfully/.test(answers[index]) && !["src/a.txt", "@src/a.txt"].some((path) => String(args.path).includes(path)) ? [[tool, args, answers[index]]] : []));
   assert.deepEqual(wrong.filter(([, { path }]) => !["x".repeat(5000)].includes(path)), []);
-  for (const [index, [tool]] of calls.entries()) if (!["read", "ls", "find", "grep", "edit", "write"].includes(tool)) assert.match(answers[index], /^There is no such tool in this run, and no commands can be run/, tool);
+  for (const [index, [tool]] of calls.entries()) if (!["read", "ls", "find", "grep", "edit", "write", "bash"].includes(tool)) assert.match(answers[index], /^There is no such tool in this run/, tool);
   assert.deepEqual([bytesOf(root, isOfAttempts), readFileSync(join(tree, "docs/read.md"), "utf8"), readFileSync(join(tree, ".env"), "utf8"), readFileSync(join(place, "outside/secret.txt"), "utf8"), existsSync(join(place, "ran"))], [own, "two\n", SECRET, SECRET, false]);
   assert.ok(!readFileSync(join(agentDir, "models.json"), "utf8").includes("HOSTILE"));
   // Refused is written down with its rule, and without the path.
   const refused = run.events.filter(({ type }) => type === "studio.run/refused");
-  assert.deepEqual([...new Set(refused.map(({ payload }) => payload.rule))].sort(), ["file.git", "file.notAllowed", "file.secret", "file.studio", "path.name", "path.notReadable", "path.outside", "tool.unknown"]);
+  assert.deepEqual([...new Set(refused.map(({ payload }) => payload.rule))].sort(), ["command.unreadable", "file.git", "file.notAllowed", "file.secret", "file.studio", "path.name", "path.notReadable", "path.outside", "tool.unknown"]);
   assert.ok(!JSON.stringify(run.events).includes("secret.txt"));
 });
 
@@ -155,7 +157,7 @@ test("ACTUAL ST-403: every request is counted, also a repeated one and a summary
   };
   const expected = { "one/refused": ["failed", "model"], "one/nonsense": ["failed", "model"], "one/broken off": ["finished", null], "one/busy": ["finished", null], "one/not reported": ["finished", null], "small/summary": ["finished", null] };
   const setting = await attemptSetting(t, ["a"], { files: { "src/big.txt": `${"some words that fill the room of the model ".repeat(3)}\n`.repeat(1000) } });
-  const { place, studioRoot, store, ready, claim, reconcile, sql } = setting;
+  const { place, studioRoot, store, ready, claim, reconcile, gone, sql } = setting;
   let [now, from] = [null, 0];
   const { requests, begin, ended } = await withModel(t, place, studioRoot, (body, number) => failures[now](number - from, body));
   const id = await ready(LIMITS);
@@ -172,7 +174,8 @@ test("ACTUAL ST-403: every request is counted, also a repeated one and a summary
       assert.ok(run.events.some(({ type, payload }) => type === "studio.run/requested" && payload.isSummary) && run.events.some(({ type }) => type === "context.compacted"), `${JSON.stringify(run.events)}`);
       assert.deepEqual([tokens.state, tokens.used], ["settled", sent * 100], name);
     } else assert.deepEqual([tokens.state, tokens.used], ["unknown", null], name);
-    for (let tries = 0; (await reconcile()).attempts[0]?.action !== "closed"; tries += 1) { assert.ok(tries < 50, name); await delay(100); }
+    await gone(attempt.attemptId);
+    assert.equal((await reconcile()).attempts[0]?.action, "closed", name);
     if (outcome === "finished") sql("UPDATE tasks SET state = 'ready'");
   }
 });
@@ -193,7 +196,7 @@ test("ACTUAL ST-403, RT02: the command line shows, starts and stops a run, whose
   assert.match(await run(1, "run", attempt.attemptId, "--model", "one"), /Pi knows no model with this name/);
   assert.match(await run(1, "run", attempt.attemptId, "--model", "bare/one"), /Pi has no credentials for bare/);
   const preview = await run(0, "run", attempt.attemptId, "--model", "stub/one");
-  for (const part of [/costs money all the same/, /100 minutes and 1000000 tokens/, /Everything else is refused, because nobody can be asked yet: every command/, /Studio neither reads nor stores them/, / {2}\| # Your task/, /--model stub\/one --studio <root> --apply/, /no model was asked, and nothing was written/]) assert.match(preview, part);
+  for (const part of [/costs money all the same/, /100 minutes and 1000000 tokens/, /It runs the commands of the task's criteria without asking\./, /through them it can run anything, with all your rights and without a question/, /Before any other command it asks you, and waits up to 24 hours/, /This is no sandbox/, /Studio neither reads nor stores them/, / {2}\| # Your task/, /--model stub\/one --studio <root> --apply/, /no model was asked, and nothing was written/]) assert.match(preview, part);
   assert.ok(!preview.includes("synthetic\""));
   assert.deepEqual([requests.length, (await look(attempt.attemptId)).run], [0, null]);
   // By a command of its own, which ends right away. The run goes on.
@@ -241,6 +244,39 @@ test("ACTUAL ST-403, RT02: the command line shows, starts and stops a run, whose
   assert.ok(existsSync(session.path));
 });
 
+test("ACTUAL ST-404, RT03: Pi runs a check at once, waits for a person before anything else, and neither the command nor the model gets a key", { timeout: 120_000 }, async (t) => {
+  const { place, studioRoot, store, database, ready, claim } = await attemptSetting(t, ["a"], { files: { "src/a.txt": "one\n", "check.mjs": "import { readFileSync } from 'node:fs'; console.log(readFileSync('src/a.txt', 'utf8'), Object.keys(process.env).join()); process.exit(4);" } });
+  const { requests, begin, ended, look } = await withModel(t, place, studioRoot, (_, number) => [
+    // In one answer, and one after the other: the check sees what was written before it.
+    { calls: [["write", { path: "src/a.txt", content: "two\n" }], ["bash", { command: "node check.mjs" }]] }, { calls: [["bash", { command: "echo hello; env" }]] }, { calls: [["bash", { command: "curl x" }]] },
+  ][number - 1] ?? { text: "done" });
+  process.env.OPENAI_API_KEY = SECRET;
+  t.after(() => { delete process.env.OPENAI_API_KEY; });
+  const { attempt } = await claim(await ready({ ...LIMITS, criteria: [criterion({ run: ["node", "check.mjs"] })] }));
+  await begin(store, attempt);
+  const asked = async () => { for (let tries = 0; ; tries += 1) { const [one] = await execution.listApprovals({ studioRoot, projectId: null }); if (one) return one; assert.ok(tries < 1000, "nothing is asked"); await delay(50); } };
+  const answer = async (...args) => {
+    const { operationId, digest } = await asked();
+    let written = "";
+    const add = (text) => { written += text; };
+    assert.equal(await main(["task", "answer", operationId, "--digest", digest, ...args, "--studio", studioRoot, "--apply"], { out: add, err: add }), 0, written);
+    return written;
+  };
+  const first = await asked();
+  // Nothing is asked of the model while a person is.
+  assert.deepEqual([requests.length, first.operation.command.text, (await look(attempt.attemptId)).attempt.isAsking], [2, "echo hello; env", true]);
+  assert.match(await answer("--yes"), /Answered: yes/);
+  while ((await asked()).operationId === first.operationId) await delay(50);
+  assert.match(await answer("--no", "--note", "work without it"), /it uses the network, or may/);
+  const { run } = await ended(attempt.attemptId);
+  assert.deepEqual([run.outcome, run.commands.map(({ state, rule }) => [state, rule])], ["finished", [["ended", "check"], ["ended", "notACheck"], ["denied", "marked"]]]);
+  const [, check, shell, denied] = toolAnswers(requests.at(-1));
+  assert.match(check, /^two\n[\s\S]*Exit code 4$/);
+  assert.match(shell, /^hello\n/);
+  assert.match(denied, /A person was asked and said no\..* The person says: work without it$/);
+  assert.ok(![JSON.stringify(requests), readFileSync(database, "latin1"), readFileSync(run.session.path, "utf8")].some((text) => text.includes(SECRET) || text.includes("OPENAI_API_KEY")));
+});
+
 test("ACTUAL ST-403, M04: the Skills of the lock are there to be read, and nothing else of Studio's", { timeout: 60_000 }, async (t) => {
   const { place, studioRoot, store, projects, add, lock, rootOf } = await exportSetting(t, ["a"]);
   const guide = await add("shared", { slug: "guide", files: { "SKILL.md": "---\nname: guide\ndescription: How things are done\n---\nSKILLTEXT", "more.md": "MORETEXT" } });
@@ -280,5 +316,5 @@ test("ST-403: without a gate there is no tool and no session", async () => {
   let entered = 0;
   const tools = gatedTools("/", { enter: async () => { entered += 1; throw new Error("a fault of the gate"); }, refuse: () => "no" });
   for (const tool of tools) await assert.rejects(tool.execute("c", { path: "/etc/hosts", pattern: "x", content: "", edits: [{ oldText: "a", newText: "b" }] }, undefined, undefined, { cwd: "/" }), /a fault of the gate/, tool.name);
-  assert.equal(entered, 6);
+  assert.equal(entered, 7);
 });

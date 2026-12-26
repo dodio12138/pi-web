@@ -20,8 +20,8 @@ import {
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import {
-  backupTasks, beginNewTaskLog, cancelTask, claimTask, createTask, deleteTask, giveUpAttempt, listAttempts, listTasks, orderTasks, previewRun, readAttempt, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
-  stopAttempt, taskFileOf, upgradeTasks,
+  COMMAND_POLICY, answerApproval, backupTasks, beginNewTaskLog, cancelTask, claimTask, createTask, deleteTask, giveUpAttempt, listApprovals, listAttempts, listTasks, marksOf, orderTasks, previewRun, readApproval, readAttempt, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
+  shownText, stopAttempt, takeBackApproval, taskFileOf, textOf, upgradeTasks, wordsOf,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
@@ -145,7 +145,16 @@ const USAGE = `Usage:
   studio task stop <attempt> --studio <root> [--project <id>] [--apply]
       stops the run of an attempt, wherever it was started, and looks whether it has stopped
   studio task show-run <attempt> --studio <root> [--project <id>]
-      what Pi was told, what happened, and where its session is
+      what Pi was told, what happened, which commands it ran, and where its session is
+  studio task approvals --studio <root> [--project <id>]
+      which commands wait for your yes or no, and why you are asked
+  studio task approval <operation> --studio <root> [--project <id>]
+      one command in full: every character of it, where it runs, and what became of it
+  studio task answer <operation> --digest <digest> (--yes | --yes-for-run | --no) --studio <root> [--note <text>] [--project <id>] [--apply]
+      shows the command again, and with --apply answers. The first answer counts. It runs with all your rights
+      --yes: once; --yes-for-run: also when Pi wants to run exactly the same again in this run; --note: a sentence for Pi
+  studio task take-back <operation> --studio <root> [--project <id>] [--apply]
+      takes back a --yes-for-run. What has begun goes on; to end that: studio task stop
   studio task attempts --studio <root> [--project <id>]
       what is at work, what became of the others, and where their work trees are
   studio task attempt <attempt> --studio <root> [--project <id>]
@@ -262,7 +271,7 @@ async function publish(directory, { studio, source }) {
 const sourceLine = ({ sourceId, libraryId, projectId, status, allow }) => `${sourceId}  ${libraryId}  ${status === "approved" ? allow.join(",") : status}${projectId ? `  private to ${projectId}` : ""}`;
 const sourceResult = ({ status, source }) => ({ code: 0, json: { status, source }, lines: [sourceLine(source), ...(status === "unchanged" ? ["Nothing changed."] : [])] });
 
-const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
+const count = (number, noun, several = `${noun}s`) => `${number} ${number === 1 ? noun : several}`;
 /** What could not be read, by the release it belongs to, as far as that is known. */
 function problemLine({ libraryId, resourceId, version, object, error }) {
   const place = libraryId ? `${[libraryId, resourceId].filter(Boolean).join("/")}${version ? `@${version}` : ""}` : "(any library)";
@@ -756,7 +765,15 @@ const openLines = ({ lacks, waitsFor, state }) => [
 /** Said before anything changes, because nobody else says it to those tasks. */
 const dependentLines = (dependents) => (dependents.length > 0
   ? listed("Tasks that depend on this one", dependents.map((task) => `${taskName(task)}  ${task.before === task.after ? `stays ${task.after}` : `${task.before} → ${task.after}`}`)) : []);
-const AGREED = "Its commands run later without another question, just as they are shown and with all your rights. What they start may have changed by then, such as a script that they name.";
+/** Said wherever a person lets the checks of a task run: the agent writes what they start. */
+const CHECKS = "An Agent can change what they start, such as a test, a script or package.json, as far as the task lets it change files. So through them it can run anything, with all your rights and without a question.";
+const AGREED = "Its commands run later without another question, by Studio and by the Agent, just as they are shown, but for those that you are asked about each time.";
+/** Each command of a task that is asked about all the same, and why. */
+const askedLines = ({ criteria }) => {
+  const asked = criteria.flatMap((criterion) => (criterion.kind === "command" ? [[criterion.criterionId, marksOf(wordsOf(criterion.run))]] : [])).filter(([, marks]) => marks.length > 0);
+  return asked.length > 0 ? listed("When the Agent wants to run these, you are asked each time", asked.map(([id, marks]) => `${id}: ${marks.map((mark) => MARKED[mark]).join("; ")}`)) : [];
+};
+const hasCommand = ({ criteria }) => criteria.some(({ kind }) => kind === "command");
 function taskChangeResult(change, done) {
   const { status, isWritten, taskId, state, previous, revision, content, lacks, cycle, isNewContract, dependents } = change;
   const refusal = cycle ? listed("Refused, because these tasks would wait for each other in a circle", cycle.map(taskName)) : listed("Refused. It needs", lacks.map((name) => LACKS[name]));
@@ -765,7 +782,7 @@ function taskChangeResult(change, done) {
     `${taskId ?? "A new task"}  revision ${revision}, ${previous === null || previous === state ? state : `${previous} → ${state}`}`, ...taskLines(content), ...(state === "cancelled" ? [] : openLines(change)),
     ...(status === "unchanged" ? ["Nothing changed."] : [
       ...(isNewContract && previous !== "draft" ? ["What you agreed to and what was proved for the revision before does not count for this one. The old revision stays readable."] : []),
-      ...(isRelease && content.criteria.some(({ kind }) => kind === "command") ? [AGREED] : []), ...dependentLines(dependents), isWritten ? done : PREVIEWED,
+      ...(isRelease && hasCommand(content) ? [AGREED, CHECKS, ...askedLines(content)] : []), ...dependentLines(dependents), isWritten ? done : PREVIEWED,
     ]),
   ];
   return { code: status === "refused" ? 1 : 0, json: { change }, lines };
@@ -773,6 +790,8 @@ function taskChangeResult(change, done) {
 const listedTaskLines = (task) => [`${taskName(task)}  ${task.state}`, ...openLines(task).map((line) => `  ${line}`)];
 const changeOptions = (taskId, { studio, project = null, revision, apply }) => ({ studioRoot: studio, projectId: project, taskId, revision: Number(revision), by: "human", apply });
 const isAttempt = ([attempt]) => isId("attempt", attempt);
+const isOperation = ([operation]) => isId("operation", operation);
+const ANSWER_OPTIONS = { yes: "once", "yes-for-run": "run", no: "no" };
 const isTaskChange = ([task], { revision }) => isId("task", task) && /^[1-9]\d{0,8}$/.test(revision);
 function taskDeletionResult(deletion) {
   const { status, isWritten, task } = deletion;
@@ -815,6 +834,7 @@ const USED = { reserved: ({ reserved }) => `up to ${reserved} set aside`, settle
 const limitLines = ({ status, limits }) => (status === null || limits.length === 0 ? [] : [`  ${limits.filter(({ dimension }) => dimension !== "attempts").map((one) => `${one.dimension}: ${USED[one.state](one)}`).join("; ")}`]);
 const processLines = (processes) => (processes.length > 0 ? [`  Processes: ${processes.slice(0, 20).map(({ pid, isCertain }) => `${pid}${isCertain ? " (its own)" : ""}`).join(", ")}${processes.length > 20 ? ` and ${processes.length - 20} more` : ""}`] : []);
 const attemptLines = (attempt) => [
+  ...(attempt.isAsking ? ["WAITS FOR YOU: it wants to run a command. See: studio task approvals"] : []),
   `${attempt.attemptId}  ${attempt.status ?? "not known to the database"}${attempt.number === null ? "" : `, attempt ${attempt.number} at ${attempt.taskId}, revision ${attempt.taskRevision}`}`, `  ${STANDINGS[attempt.standing](attempt)}`,
   ...(attempt.standing === "quarantined" ? [`  ${FATES[attempt.fate]}`] : []), ...processLines(attempt.processes), ...(attempt.standing === "quarantined" ? [`  ${WHAT_TO_DO}`] : []),
   ...limitLines(attempt), `  Work tree: ${TREES[attempt.tree]}${attempt.tree === "removed" ? "" : `, ${oneLine(attempt.path)}`}`, ...(attempt.tree === "removed" ? [] : [`  Branch: ${attempt.branch}`]),
@@ -894,7 +914,10 @@ function runPreviewResult(preview, name) {
       `Credentials: Pi's own for ${oneLine(model.provider)}, from ${oneLine(model.credentials)}. Studio neither reads nor stores them.`,
       `Limits: ${count(limits.minutes, "minute")} and ${count(limits.tokens, "token")}, with repeated requests and summaries counted. A request that by Studio's estimate does not fit is not sent. One that was sent is not cut off for its tokens, so its answer can go over by up to ${count(model.maxOutput, "token")}, and its question by as much as the estimate is wrong.`,
       "It may read and search the project's files, and change files here:", ...listed("  Changes", task.allowedChanges).slice(1),
-      "Everything else is refused, because nobody can be asked yet: every command, the network, files outside of the project, those of Git and Studio, and those that usually hold secrets.",
+      ...(hasCommand(task) ? ["It runs the commands of the task's criteria without asking.", CHECKS, ...askedLines(task)] : []),
+      `Before any other command it asks you, and waits up to ${COMMAND_POLICY.waitHours} hours for each answer. Meanwhile its minutes do not count, no model is asked, and no other task of the project can begin. See: studio task approvals`,
+      "A command runs with all your rights. This is no sandbox: it can read and change whatever you can, also your own repository, and it can use the network. It does not get your environment, so no keys from there.",
+      "Its other tools do not reach files outside of the project, those of Git and Studio, and those that usually hold secrets.",
       "It loads no extension, no MCP server, no hook, and no settings, neither yours nor the project's.",
       ...listed("Skills", skills.directories.map((path) => basename(path))), ...(skills.leftOut.length > 0 ? listed("Skills that are not given, because they are not as locked", skills.leftOut.map(({ name: skill, reason }) => `${skill}: ${reason}`)) : []),
       ...handoffLines(handoff), "To do exactly this:", `  studio task run ${attempt.attemptId} --model ${shellWord(name)} --studio <root> --apply`, "Preview only: no model was asked, and nothing was written.",
@@ -915,22 +938,67 @@ const RUN_ENDS = {
   finished: "It ended by itself. That proves nothing about its work: look at it.", failed: "It failed", cancelled: "It was cancelled.", limit: "It was stopped at a limit", interrupted: "It was interrupted, and may have left something half done",
 };
 const RUN_REASONS = {
-  minutes: "its minutes were over", tokens: "the next request would have gone over its tokens", signal: "the system or somebody ended its process", crashed: "there was a fault in the runner", ledger: "Studio could not write down what happened", start: "the session could not be opened",
+  noAnswer: "nobody answered a question in time", processes: "a command left something running that could not be ended", minutes: "its minutes were over", tokens: "the next request would have gone over its tokens", signal: "the system or somebody ended its process", crashed: "there was a fault in the runner", ledger: "Studio could not write down what happened", start: "the session could not be opened",
   model: "the model or its server gave an error; the session says which", answerCutOff: "the model's answer was cut off at its greatest length", host: "Pi could not go on", givenUp: "a person gave it up",
 };
 const requestLine = ({ sent, tokens, unknown }) => `Requests: ${sent}, ${count(tokens, "token")} counted by the provider${unknown > 0 ? `, and an unknown number for ${count(unknown, "request")}` : ""}`;
 function runResult({ attempt, run, stopRequestedAt }) {
   if (!run) return { code: 0, json: { attempt, run, stopRequestedAt }, lines: [...attemptLines(attempt), ...(stopRequestedAt ? [`Asked to stop: ${stopRequestedAt}`] : []), "There is no run of this attempt."] };
-  const { runId, startedAt, endedAt, profile, handoff, session, outcome, reason, events, requests } = run;
+  const { runId, startedAt, endedAt, profile, handoff, session, outcome, reason, events, commands, requests } = run;
   const end = outcome === null ? "It has not ended, as far as was written down." : `${RUN_ENDS[outcome]}${reason && !RUN_ENDS[outcome].endsWith(".") ? `: ${RUN_REASONS[reason] ?? reason}` : ""}`;
   return {
     code: 0, json: { attempt, run, stopRequestedAt }, lines: [
-      ...attemptLines(attempt), `${runId}  ${startedAt} to ${endedAt ?? "now"}`, ...(stopRequestedAt ? [`Asked to stop: ${stopRequestedAt}`] : []), end, `Model: ${oneLine(profile.model)}, with ${profile.host} ${profile.hostVersion}, gate ${profile.gate}, node ${profile.node}`, requestLine(requests),
+      ...attemptLines(attempt), `${runId}  ${startedAt} to ${endedAt ?? "now"}`, ...(stopRequestedAt ? [`Asked to stop: ${stopRequestedAt}`] : []), end, `Model: ${oneLine(profile.model)}, with ${profile.host} ${profile.hostVersion}, gate ${profile.gate}, rules for commands ${profile.policyVersion ?? "none"}, node ${profile.node}`, requestLine(requests),
       session === null ? "It has no session yet." : `Session: ${session.id}, ${oneLine(session.path)}${session.isThere ? "" : "  (no such file: it is written with the first message, or was deleted)"}`,
       ...listed("What happened", events.map(({ seq, occurredAt, type, payload }) => `${seq}  ${occurredAt}  ${type}${Object.keys(payload).length > 0 ? `  ${Object.entries(payload).filter(([, value]) => value !== null).map(([key, value]) => `${key}=${value}`).join(" ")}` : ""}`)),
-      ...handoffLines(handoff),
+      ...(commands.length > 0 ? ["Commands:", ...commands.flatMap((command) => briefLines(command).map((line) => `  ${line}`))] : []), ...handoffLines(handoff),
     ],
   };
+}
+const MARKED = {
+  network: "it uses the network, or may", publish: "it publishes or uploads something, or may", privilege: "it asks for more rights, or sets up what runs later", outside: "it changes something outside of the project, or goes there",
+  repository: "it reaches for the files of Git or Studio, or for what your repository shares with this work tree",
+};
+const COMMAND_RULES = { check: "It is a check of the task, so nobody was asked.", allowedForRun: "You have allowed exactly this for the rest of the run.", notACheck: "It is not written like a check of the task.", marked: "You are asked about such a command each time." };
+const ENDED_BY = { itself: "", time: ", ended because its time was over", stopped: ", ended because the run was stopped", notStarted: ", could not be started" };
+const COMMAND_STATES = {
+  waiting: () => "WAITS FOR YOUR ANSWER", approved: () => "allowed, and not begun yet", denied: () => "you said no", dropped: ({ answer }) => (answer ? "allowed, but not run, and it will not be" : "nobody answered in time, or the run ended before; it was not run"), running: () => "running, as far as was written down",
+  unknown: () => "UNKNOWN: it was let begin, and nobody knows whether and how far it ran. It is not run again by itself. Look at what it would have changed",
+  ended: ({ result: { exitCode, signal, endedBy, milliseconds } }) => `ended${exitCode === null ? "" : ` with ${exitCode}`}${signal ? ` by ${signal}` : ""}${ENDED_BY[endedBy]}, after ${(milliseconds / 1000).toFixed(1)} seconds`,
+};
+/** What a person has to know about what it left, and only then. */
+const resultLines = ({ result }) => (!result ? [] : [
+  ...(result.left > 0 ? [`It left ${count(result.left, "process", "processes")} running${result.remaining === 0 ? ", which Studio ended." : "."}`] : []), ...(result.remaining === null ? ["Whether it left something running could not be seen."] : result.remaining > 0 ? [`${count(result.remaining, "process", "processes")} of it could NOT be ended.`] : []),
+  ...(result.others > 0 ? [`${count(result.others, "other process", "other processes")} worked in its folder afterwards, perhaps your own terminal or editor.`] : []),
+  ...(result.repository.length > 0 ? listed("While it ran, this changed in YOUR OWN repository. If it was not you, look at it before you use Git there, because hooks and settings can run programs", result.repository) : []),
+]);
+/** The beginning of a command on one line. All of it is only shown by commandLines. */
+function briefLines(command) {
+  const { lines } = shownText(textOf(command.operation));
+  const all = lines.join(" ");
+  return [`${command.operationId}  ${command.askedAt}  ${COMMAND_STATES[command.state](command)}`, `  | ${all.slice(0, 100)}`, ...(all.length > 100 ? [`  (the first 100 of ${all.length} characters)`] : []), ...command.marks.map((mark) => `  ${MARKED[mark]}`), ...resultLines(command).map((line) => `  ${line}`)];
+}
+function commandLines(command) {
+  const { operation, operationId, attemptId, taskId, digest, marks, rule, askedAt, answer, note, answeredAt, takenBackAt, isOverdue, heardAt, state } = command;
+  const { lines, unusual } = shownText(textOf(operation));
+  return [
+    `${operationId}  ${COMMAND_STATES[state](command)}`, `Asked for by ${attemptId}, at ${taskId}, ${askedAt}`,
+    ...(isOverdue && ["waiting", "approved", "running"].includes(state) ? [`Its runner was last heard ${heardAt}. If it is gone, nothing is run whatever you answer. See: studio task reconcile`] : []),
+    `The command, all of it, ${count(lines.length, "line")}, as the model wrote it:`, ...lines.map((line) => `  | ${line}`),
+    ...(unusual > 0 ? [`${count(unusual, "character")} in it cannot be seen, or may look like another one. ${unusual === 1 ? "It stands" : "They stand"} there by number, as ⟦U+…⟧.`] : []),
+    "run" in operation.command ? "No shell reads it: the program gets exactly these words." : `Read by ${operation.command.shell.join(" ")}`,
+    `Runs in ${operation.directory === "" ? "the project's folder" : JSON.stringify(operation.directory)}, ${oneLine(operation.folder)}`, `For at most ${count(operation.timeoutSeconds, "second")}, with these variables only: ${oneLine(Object.entries(operation.environment).sort().map(([name, value]) => `${name}=${value}`).join("  "))}`,
+    COMMAND_RULES[rule], ...(marks.length > 0 ? listed("What can be seen in it", marks.map((mark) => MARKED[mark])) : state === "waiting" ? ["Nothing special was recognised in it. That says little: a script that it starts can do anything."] : []),
+    ...(answer ? [`Answered ${answeredAt}: ${{ once: "yes, once", run: "yes, for the rest of the run", no: "no" }[answer]}${takenBackAt ? `, taken back ${takenBackAt}` : ""}`, ...(note ? quotedLines(note) : [])] : []), ...resultLines(command), `Digest: ${digest}`,
+  ];
+}
+function answeringResult({ status, isWritten, command }, answer) {
+  const last = {
+    changed: () => (isWritten ? [answer === "no" ? "Answered: no. It is not run." : "Answered: yes. It begins within a second or so, if the run is still there then."] : ["A yes lets it run with all your rights. This is no sandbox.", PREVIEWED]),
+    unchanged: () => ["That was your answer before. Nothing changed."], late: () => ["Nobody waits for this answer any more, or there was another one first. Nothing changed."],
+    refused: () => ["Refused: such a command can only be allowed once, with --yes. Nothing changed."],
+  };
+  return { code: ["changed", "unchanged"].includes(status) ? 0 : 1, json: { answering: { status, isWritten, command } }, lines: [...commandLines(command), ...last[status]()] };
 }
 function stoppingResult({ status, isWritten, attempt, outcome }) {
   const last = {
@@ -1396,6 +1464,38 @@ const COMMANDS = {
     operands: 1, needs: ["studio"], may: ["project"], check: isAttempt,
     run: async ([attemptId], { studio, project = null }) => runResult(await readRun({ studioRoot: studio, projectId: project, attemptId })),
   },
+  "task approvals": {
+    operands: 0, needs: ["studio"], may: ["project"],
+    async run(_, { studio, project = null }) {
+      const approvals = await listApprovals({ studioRoot: studio, projectId: project });
+      return {
+        code: 0, json: { approvals },
+        lines: approvals.length === 0 ? ["Nothing waits for you."] : [...approvals.flatMap((command) => [...briefLines(command), ...(command.isOverdue ? [`  Its runner was last heard ${command.heardAt}.`] : [])]), "Look at all of one before you answer: studio task approval <operation>"],
+      };
+    },
+  },
+  "task approval": {
+    operands: 1, needs: ["studio"], may: ["project"], check: isOperation,
+    async run([operationId], { studio, project = null }) {
+      const command = await readApproval({ studioRoot: studio, projectId: project, operationId });
+      const answering = `  studio task answer ${operationId} --digest ${command.digest} --studio <root> --apply`;
+      return { code: 0, json: { command }, lines: [...commandLines(command), ...(command.state === "waiting" ? ["To answer:", `${answering} --yes`, ...(command.marks.length > 0 ? [] : [`${answering} --yes-for-run`]), `${answering} --no`] : [])] };
+    },
+  },
+  "task answer": {
+    operands: 1, needs: ["digest", "studio"], may: ["project", "yes", "yes-for-run", "no", "note", "apply"], check: (operands, options) => isOperation(operands) && Object.keys(ANSWER_OPTIONS).filter((name) => options[name]).length === 1,
+    async run([operationId], { studio, project = null, digest, note, apply, ...options }) {
+      const answer = ANSWER_OPTIONS[Object.keys(ANSWER_OPTIONS).find((name) => options[name])];
+      return answeringResult(await answerApproval({ studioRoot: studio, projectId: project, operationId, digest, answer, note, by: "human", apply }), answer);
+    },
+  },
+  "task take-back": {
+    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isOperation,
+    async run([operationId], { studio, project = null, apply }) {
+      const { status, isWritten, command } = await takeBackApproval({ studioRoot: studio, projectId: project, operationId, by: "human", apply });
+      return { code: 0, json: { takingBack: { status, isWritten, command } }, lines: [...commandLines(command), status === "unchanged" ? "There is nothing to take back. Nothing changed." : isWritten ? "Taken back. From now on you are asked again." : PREVIEWED] };
+    },
+  },
   "task give-up": {
     operands: 1, needs: ["studio"], may: ["project", "processes-gone", "apply"], check: isAttempt,
     run: async ([attemptId], { studio, project = null, "processes-gone": processesGone, apply }) => givingUpResult(await giveUpAttempt({ studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", processesGone, apply })),
@@ -1438,8 +1538,8 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 

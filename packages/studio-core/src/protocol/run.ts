@@ -2,14 +2,33 @@
 // and what the host gets for it. A host's adapter implements `RunHost`; whoever
 // puts the two together hands it over. Types only.
 
-/** What an agent wants to do with files. Nothing else can be asked for yet. */
-export type AgentAction = "read" | "list" | "search" | "change";
+/** What an agent wants to do: something with files, or a command. Nothing else can be asked for. */
+export type AgentAction = "read" | "list" | "search" | "change" | "run";
+
+/** A command as the agent wrote it. */
+export interface AgentCommand {
+  /** For the shell that Studio names. */
+  text: string;
+  /** Where it runs. Without it, the project's folder. */
+  directory?: string;
+  timeoutSeconds?: number;
+}
+export interface CommandEnd {
+  /** Null when it was ended by a signal, or could not be started. */
+  exitCode: number | null;
+  /** What it printed, both streams together, without the middle of a long one. */
+  output: string;
+  /** What else there is to know, in Studio's words or, where that is said, in those of a person. */
+  notes: string[];
+}
 
 export interface AgentCall {
   /** The host's own ID of the call. */
   callId: string;
   tool: string;
   action: AgentAction;
+  /** Needed for `run`, and only there. */
+  command?: AgentCommand;
 }
 
 export interface TextSearch {
@@ -44,11 +63,13 @@ export interface Hands {
   grep(search: TextSearch): Promise<TextMatches>;
   /** Puts the whole file there, and the folders on the way to it. */
   write(path: string, text: string): Promise<void>;
+  /** Runs the command that these hands were given for, once. */
+  run(): Promise<CommandEnd>;
 }
 
 /** The one gate: no call of a tool does anything without the hands that it gives. */
 export interface Gate {
-  /** Fails with the reason, for the model, when the call is refused. */
+  /** Fails with the reason, for the model, when the call is refused. For a command it can take hours, because a person is asked. */
   enter(call: AgentCall): Promise<Hands>;
   /** Refuses a tool that there is not, and gives the reason. */
   refuse(tool: string): string;

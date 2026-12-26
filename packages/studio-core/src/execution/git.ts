@@ -1,8 +1,10 @@
 // Git as Studio uses it (M4-ADR-0050): how it is started, and what there is in a
 // person's repository before an attempt begins. Reading changes nothing there,
-// not even Git's index, and no program that the repository names is run.
+// not even Git's index, and no program that the repository names is run. A command
+// of an agent may have changed what it names, and the `.git` file of a work tree,
+// so Git is told where that belongs instead of finding out (M4-ADR-0058).
 
-import { access, constants } from "node:fs/promises";
+import { access, constants, lstat, readFile, readdir, readlink, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { blobDigest } from "#protocol/digest.ts";
 import { parseYamlDocument } from "#protocol/document.ts";
@@ -11,7 +13,7 @@ import type { StudioId } from "#protocol/ids.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
 import { LOCK_FILE, readManifestFile } from "#project/files.ts";
 import { PROJECT_FILE } from "#registry/projects.ts";
-import { statOrNull } from "#storage/files.ts";
+import { codeOf, statOrNull } from "#storage/files.ts";
 import { type ProgramResult, run } from "#execution/programs.ts";
 
 const LOOKING_MS = 120_000;
@@ -28,7 +30,7 @@ const SETTINGS = [
 /** Not what a Git around this process said about another repository, but where the person's settings are. */
 function environment(): NodeJS.ProcessEnv {
   const kept = Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") || ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"].includes(name));
-  return { ...Object.fromEntries(kept), LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" } as unknown as NodeJS.ProcessEnv;
+  return { ...Object.fromEntries(kept), LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" } as unknown as NodeJS.ProcessEnv;
 }
 
 /** Runs Git, whatever it ends with. */
@@ -77,16 +79,19 @@ export interface Changes {
   /** One that ends with "/" stands for all below it. */
   ignored: string[];
 }
+/** For Git in the work tree of an attempt: whose it is, whatever stands in its `.git` by now. */
+export const treeEnvironment = ({ path, own, common }: { path: string; own: string; common: string }): Record<string, string> => ({ GIT_DIR: own, GIT_WORK_TREE: path, GIT_COMMON_DIR: common });
+
 /** Git compares a changed file by way of the filters that the settings name. Without their programs it compares the bytes themselves. */
-async function withoutFilters(folder: string): Promise<Record<string, string>> {
-  const { stdout } = await tryGit(folder, ["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"]);
+async function withoutFilters(folder: string, env: Record<string, string>): Promise<Record<string, string>> {
+  const { stdout } = await tryGit(folder, ["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"], undefined, undefined, env);
   const names = [...new Set(inParts(stdout))];
   return Object.fromEntries([["GIT_CONFIG_COUNT", String(names.length)], ...names.flatMap((name, at) => [[`GIT_CONFIG_KEY_${at}`, name], [`GIT_CONFIG_VALUE_${at}`, name.endsWith(".required") ? "false" : ""]])]);
 }
-/** Every file by its name. `all`: those below an ignored folder, too, instead of the folder. */
-export async function changesIn(folder: string, all = false): Promise<Changes> {
+/** Every file by its name. `all`: those below an ignored folder, too, instead of the folder. Git would ask a Git of its own about what is changed inside of a submodule, with the filters that are named there, so that is not looked at. */
+export async function changesIn(folder: string, all = false, env: Record<string, string> = {}): Promise<Changes> {
   const found: Changes = { changed: [], untracked: [], ignored: [] };
-  for (const entry of inParts(await git(folder, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", `--ignored=${all ? "traditional" : "matching"}`], undefined, undefined, await withoutFilters(folder)))) {
+  for (const entry of inParts(await git(folder, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", `--ignored=${all ? "traditional" : "matching"}`], undefined, undefined, { ...env, ...await withoutFilters(folder, env) }))) {
     const kind = entry.startsWith("??") ? "untracked" : entry.startsWith("!!") ? "ignored" : "changed";
     found[kind].push(entry.slice(3));
   }
@@ -221,8 +226,41 @@ export async function commitOf(folder: string, name: string): Promise<string | n
 /** Each work tree has its own of these, and they go with it. */
 const OWN_REFS = ["refs/worktree/*", "refs/bisect/*", "refs/rewritten/*"];
 const SHARED_REFS = [...OWN_REFS.map((names) => `--exclude=${names}`), "--glob=refs/*"];
-const count = async (folder: string, args: readonly string[]) => Number(await git(folder, ["rev-list", "--count", ...args, ...SHARED_REFS]));
+const count = async (folder: string, args: readonly string[], env?: Record<string, string>) => Number(await git(folder, ["rev-list", "--count", ...args, ...SHARED_REFS, "--"], undefined, undefined, env));
 /** How many commits would be lost with this branch. */
 export const commitsOnlyInBranch = (directory: string, ref: string) => count(directory, [ref, "--not", `--exclude=${ref}`]);
 /** How many commits would be lost with a work tree: what is checked out there and what only it has a name for, but no branch, tag or other name of the repository. */
-export const commitsOnlyInTree = (folder: string) => count(folder, ["HEAD", ...OWN_REFS.map((names) => `--glob=${names}`), "--not"]);
+export const commitsOnlyInTree = (folder: string, env: Record<string, string>) => count(folder, ["HEAD", ...OWN_REFS.map((names) => `--glob=${names}`), "--not"], env);
+
+/** One file as it is, without waiting for what is none. */
+async function fingerprint(path: string): Promise<string | null> {
+  try {
+    const found = await lstat(path);
+    const [target, real] = found.isSymbolicLink() ? [await readlink(path), await stat(path).catch(() => null)] : ["", found];
+    return `${target} ${real?.mode} ${real?.isFile() ? blobDigest(await readFile(path)) : ""}`;
+  } catch (error) {
+    return codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR" ? null : "unreadable";
+  }
+}
+/**
+ * What a person's repository runs, and where its names point: settings, hooks,
+ * branches, tags and the stash. Every work tree reaches these. `branch` is the
+ * attempt's own and left out, and so are the person's files and index.
+ */
+export async function repositoryState(directory: string, branch: string): Promise<ReadonlyMap<string, string>> {
+  const found = new Map<string, string>();
+  const below = (folder: string) => readdir(join(directory, folder)).then((names) => names.map((name) => `${folder}/${name}`), () => []);
+  const trees = (await below("worktrees")).flatMap((tree) => ["gitdir", "commondir", "config.worktree"].map((name) => `${tree}/${name}`));
+  for (const name of ["HEAD", "config", "config.worktree", "info/attributes", "info/exclude", "objects/info/alternates", "hooks", ...await below("hooks"), ...trees]) {
+    const print = await fingerprint(join(directory, name));
+    if (print !== null) found.set(name, print);
+  }
+  const { code, stdout } = await tryGit(directory, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+  if (code !== 0) found.set("refs", "unreadable");
+  for (const ref of stdout.split("\n")) {
+    const [name, commit] = ref.split(" ");
+    if (name && name !== `refs/heads/${branch}` && !name.startsWith("refs/worktree/")) found.set(name, commit);
+  }
+  return found;
+}
+export const changedNames = (before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): string[] => [...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name)).sort();

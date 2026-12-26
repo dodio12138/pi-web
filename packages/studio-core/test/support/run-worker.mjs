@@ -34,7 +34,7 @@ const { fakeHost } = await import("./fake-host.mjs");
 const say = (value) => { try { writeSync(3, `${JSON.stringify(value)}\n`); } catch { /* Nobody listens any more. */ } };
 const ending = new AbortController();
 process.on("SIGTERM", () => { if (!isDeaf) ending.abort(); });
-const host = fakeHost(steps, { isStubborn, onStep(name) { appendFileSync(log, `${name}\n`); step(name); } });
+const host = fakeHost(steps, { isStubborn, onStep(name, what) { appendFileSync(log, `${name}${name === "run" ? ` ${JSON.stringify(what)}` : name === "prompt" ? `, ${count} steps` : ""}\n`); step(name); } });
 // Something that the run has started, in a group of its own, as Pi does with commands.
 if (child) appendFileSync(log, `child ${spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", ...child }).pid}\n`);
 step("start");

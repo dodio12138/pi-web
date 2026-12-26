@@ -20,7 +20,7 @@ readReference(laterCut, reference);                // 文件前缀变过就抛�
 
 `studio-adapter-pi/host` 另外导出需要加载 SDK 的部分：`probePiHost`、`shadowContext`、`requestObserver`。加载约需一秒，只在用到时引入。
 
-`studio-adapter-pi/runs` 导出 `piRuns`，Studio 运行一次尝试时用的宿主（[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)）。它也加载 SDK。会话不加载任何扩展、设置、MCP、提示或 `AGENTS.md`，工具只能经过关卡碰文件。它是唯一会写 Pi 会话的部分，只写自己新建的那一个。
+`studio-adapter-pi/runs` 导出 `piRuns`，Studio 运行一次尝试时用的宿主（[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)）。它也加载 SDK。会话不加载任何扩展、设置、MCP、提示或 `AGENTS.md`，工具只能经过关卡碰文件和运行命令；`bash` 是这里自己写的，不是 Pi 的（[ADR-0057](../../docs/architecture/m4/adr/0057-running-commands.md)）。它是唯一会写 Pi 会话的部分，只写自己新建的那一个。
 
 ## 模块（`src/`）
 

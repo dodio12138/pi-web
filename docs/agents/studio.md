@@ -85,7 +85,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - Git is started by `git()` in `execution/git.ts` only: it leaves out hooks, the file monitor, filters and the caller's `GIT_*`. Looking at a person's repository may not change a byte of it; `test/execution-trees.test.mjs` compares ([ADR 0050](../architecture/m4/adr/0050-work-trees-and-snapshots.md)).
 - A work tree that has Git's index is never written anew, and nothing in one is deleted that is nowhere else, unless the person said so. A new kind of work belongs into `workIn()`.
 - A lease that has run out proves nothing, and neither does a PID ([ADR 0051](../architecture/m4/adr/0051-leases-and-reconciling.md)). Only `fateOf()` and `standingOf()` say that a process is gone. What cannot be known goes to the person; do not make it "probably over".
-- A process is let in by `startAttempt()` before it does anything. It writes a mark beside the work tree first, because the database may be an older one. Every process that is started for an attempt gets the `env` that it returns.
+- A process is let in by `startAttempt()` before it does anything. It writes a mark beside the work tree first, because the database may be an older one. Every process that is started for an attempt gets the `env` that it returns; `startRun()` gives it to the runner.
 - Use that is not known is `unknown` and counts whole. Never show it as 0.
 - A task's text may be in no error and no log. Stored revisions are not checked again when they are read: a rule that becomes stricter must not make old ones unreadable.
 
@@ -93,6 +93,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - `scripts/studio-run.mjs` is a process of its own that works on one attempt and outlives whoever started it ([ADR 0052](../architecture/m4/adr/0052-runs.md)). The core knows the host by `protocol/run.ts` only; `packages/studio-adapter-pi/src/runs.ts` is Pi. An attempt is run once, and nothing starts one again by itself.
 - A session of a run finds nothing by itself: no extension, setting, MCP server, prompt or AGENTS.md, neither the project's nor the person's. Do not go back to `DefaultResourceLoader`, whose `no…` options leave some of it. What a run shall load is handed to it.
 - No tool touches a file but with the hands of the gate ([ADR 0053](../architecture/m4/adr/0053-the-gate.md)). A new tool goes into `ACTIONS` and gets its work done by `Hands`; a new kind of action goes into `gate-rules.ts`. Pi's own `grep` reads past any gate, and Pi downloads it when it is missing. Whatever is not known is a no.
+- Hands work one at a time, and a command alone: it could swap a folder between two looks. Do not take `inTurn` out of the gate.
 - A path is judged by `realpath`, right before and right after it is opened. Never compare what the model wrote.
 - What the agent is told comes from `handoffOf()` alone, which is pure ([ADR 0054](../architecture/m4/adr/0054-handoff.md)). Another word needs another `HANDOFF_VERSION`. Names of files and what is known of earlier attempts stay JSON; only the task's own text is the person's.
 - Every request to a model passes `beforeRequest()` and is written down before it is sent ([ADR 0055](../architecture/m4/adr/0055-limits-and-ends.md)). Pi's cache warming and its HTTP client's own retries go another way, so they stay off. Use that the provider did not report is unknown; the estimate only decides when to stop.
@@ -100,6 +101,16 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - An end is written by `endAttemptRecord()` alone, for the attempt, its run and its task. `finished` says that the session stopped by itself, and leads to `review`.
 - `stopAttempt()` says "stopped" only after another look. A request to stop is a row that the runner looks for each second; a signal goes only to a process that is known by more than its PID, or that carries `STUDIO_ATTEMPT`.
 - `test/support/fake-host.mjs` is a host without a model, and `run-worker.mjs` a runner with it that can be killed at each step. The real SDK is in `packages/studio-adapter-pi/test/run.test.mjs`. A test may ask no model but the one of `model-server.mjs`.
+
+## Commands of a run
+- A command is an `Operation` first ([ADR 0056](../architecture/m4/adr/0056-operations-and-approvals.md)). What is shown, stored and started is read from that one object, and what is started from the stored row. Never trim, join or prettify its text.
+- `decide()` is the only place that allows. A mark (`marksOf()`) is help for the person and only ever makes more questions. Another value in `COMMAND_POLICY`, its patterns included, needs another version.
+- A yes is used up in the transaction of `beginOperation()`, which compares everything again. A command that began and has no end is `unknown`, and is never run again.
+- A check of the task runs what the agent wrote, so approvals stop accidents and no hostile model. Keep saying so (`CHECKS` in `studio-cli.mjs`).
+- A command gets the variables of `COMMAND_POLICY.environment` and no others ([ADR 0057](../architecture/m4/adr/0057-running-commands.md)): any name may hold a key. After each one `leftBy()` says what it left; only what is certainly its own is killed.
+- After a command the tree and the repository may hold anything ([ADR 0058](../architecture/m4/adr/0058-after-a-command.md)). Git in an attempt's tree gets `treeEnvironment()`, never its own way to the repository, and never looks into a submodule. A new use of the tree has to be safe against a planted `.git`, filter, hook or link; add it to the hostile script in `test/commands.test.mjs`.
+- `listApprovals()` is for asking again and again: no process, file or Git in it. Whoever shows a command uses `shownText()`; `--json` and the API give the raw text.
+- `assertPerson()` refuses whatever carries `STUDIO_ATTEMPT`. A program can drop that, so it is no protection.
 
 ## Tests
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.

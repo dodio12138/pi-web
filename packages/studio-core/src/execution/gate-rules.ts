@@ -5,11 +5,11 @@ import type { AgentAction } from "#protocol/run.ts";
 import { refusedNameRule } from "#protocol/file-names.ts";
 
 /** Goes into every run. Another set of rules needs another number. */
-export const GATE_RULES = 1;
+export const GATE_RULES = 2;
 
 /** Said to the model, which can do something else then. */
 export const REFUSALS = {
-  "tool.unknown": "There is no such tool in this run, and no commands can be run: nobody is there to be asked. Work with the tools that you have. Studio itself runs the checks of the task afterwards.",
+  "tool.unknown": "There is no such tool in this run. Work with the tools that you have.",
   "gate.closed": "This run is being stopped, or it is not known whether this is allowed, so nothing more is done.",
   "path.outside": "This is outside of the project's folder. Only the project itself can be read and changed.",
   "path.notReadable": "It cannot be told where this path leads, so it is not used.",
@@ -26,6 +26,10 @@ export const REFUSALS = {
   "file.hardLink": "This file has a second name somewhere else, so it cannot be told whose it is.",
   "file.tooLarge": "This file is too large to be read here.",
   "file.notText": "This file is not text.",
+  "command.unreadable": "This is empty, too long, or holds characters that nobody could be shown, so it is not run.",
+  "command.directory": "A command runs in a folder of the project, and this is none.",
+  "command.denied": "A person was asked and said no. Do not try the same in another way.",
+  "command.changed": "What was allowed is not what there is now, or it was taken back, so nothing was run.",
 } as const;
 export type GateRule = keyof typeof REFUSALS;
 
@@ -49,7 +53,7 @@ function isAllowed(path: string, areas: readonly string[]): boolean {
 
 /** Why this may not be done with this path, or null. The project's folder itself is an empty path. */
 export function ruleAgainst(action: AgentAction, path: string, { allowedChanges, readable }: GateScope): GateRule | null {
-  if (action !== "change" && readable.some((folder) => isBelow(path, folder))) return null;
+  if (action !== "change" && action !== "run" && readable.some((folder) => isBelow(path, folder))) return null;
   for (const name of path.split("/")) {
     const rule = refusedNameRule(name) ?? refusedNameRule(plain(name));
     if (rule) return BY_NAME[rule] ?? "file.secret";

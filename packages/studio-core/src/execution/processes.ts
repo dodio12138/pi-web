@@ -74,9 +74,9 @@ export function readFolders(output: string): Map<number, string> {
   return folders;
 }
 
-async function onMac(withFolders: boolean): Promise<Machine | null> {
+async function onMac(withFolders: boolean, only?: number): Promise<Machine | null> {
   const [boot, list, open] = await Promise.all([
-    system("sysctl", ["-n", "kern.bootsessionuuid"]), system("ps", ["-axEww", "-o", "pid=,ppid=,pgid=,stat=,lstart=,command="]),
+    system("sysctl", ["-n", "kern.bootsessionuuid"]), system("ps", [...(only === undefined ? ["-axEww"] : ["-Eww", "-p", String(only)]), "-o", "pid=,ppid=,pgid=,stat=,lstart=,command="]),
     // It ends with 1 when there is one that it may not look at.
     withFolders ? system("lsof", ["-w", "-a", "-d", "cwd", "-u", String(process.getuid!()), "-Fpn"]) : null,
   ]);
@@ -85,10 +85,10 @@ async function onMac(withFolders: boolean): Promise<Machine | null> {
 }
 
 /** The start in ticks since the system's own: unlike what `ps` makes of it there, no change of the clock moves it. */
-export async function onLinux(proc = "/proc"): Promise<Machine | null> {
+export async function onLinux(proc = "/proc", only?: number): Promise<Machine | null> {
   const boot = (await readFile(join(proc, "sys/kernel/random/boot_id"), "utf8")).trim();
   const processes: SeenProcess[] = [];
-  for (const name of await readdir(proc)) {
+  for (const name of only === undefined ? await readdir(proc) : [String(only)]) {
     if (!/^\d+$/.test(name)) continue;
     const text = (file: string) => readFile(join(proc, name, file), "utf8").then((content) => content.replaceAll("\0", " "), () => "");
     const stat = await text("stat");
@@ -103,17 +103,17 @@ export async function onLinux(proc = "/proc"): Promise<Machine | null> {
   return boot === "" || processes.length === 0 ? null : { boot, processes };
 }
 
-/** All processes of this machine now, or null when the system does not say. In which folder each works takes most of the time. */
-export async function lookAround({ withFolders = true } = {}): Promise<Machine | null> {
+/** All processes of this machine now, or null when the system does not say. In which folder each works takes most of the time. `only`: just the one with this PID. */
+export async function lookAround({ withFolders = true, only }: { withFolders?: boolean; only?: number } = {}): Promise<Machine | null> {
   try {
-    return await (process.platform === "darwin" ? onMac(withFolders) : process.platform === "linux" ? onLinux() : null);
+    return await (process.platform === "darwin" ? onMac(withFolders, only) : process.platform === "linux" ? onLinux("/proc", only) : null);
   } catch {
     return null;
   }
 }
 
 export async function identityOf(pid: number): Promise<ProcessIdentity> {
-  const machine = await lookAround({ withFolders: false });
+  const machine = await lookAround({ withFolders: false, only: pid });
   const found = machine?.processes.find((seen) => seen.pid === pid);
   if (!machine || !found) throw new StudioError("UNSUPPORTED_CAPABILITY", { capability: "process.identity" }, { message: "This system does not say enough about the process to know it again later, so it cannot begin." });
   return { boot: machine.boot, pid, startedAt: found.startedAt };
@@ -145,6 +145,22 @@ export function sightingOf({ boot, processes }: Machine, attemptId: string, know
   return { running, traces };
 }
 
+/** When a process began, in milliseconds or ticks: for comparing two of one machine. */
+const beganAt = ({ startedAt }: Pick<SeenProcess, "startedAt">) => (/^\d+$/.test(startedAt) ? Number(startedAt) : Date.parse(`${startedAt} UTC`));
+/** An orphan in the attempt's folder that is no older than `since`: whoever started it is gone, and a person's own terminal has a parent. */
+const isOrphanSince = (seen: SeenProcess, attemptId: string, since: number) => seen.parent === 1 && seen.folder?.includes(attemptId) === true && beganAt(seen) >= since;
+/**
+ * What a command has left behind, once it is over: the rest of its group, what
+ * carries the attempt's variable, and an orphan in the attempt's folder that is
+ * younger than the command. `others` work there, too, but may be a person's own.
+ */
+export function leftBy(machine: Machine, attemptId: string, command: ProcessIdentity): { left: SeenProcess[]; others: SeenProcess[] } {
+  const { running, traces } = sightingOf(machine, attemptId, [command]);
+  const isOfCommand = (seen: SeenProcess) => seen.group === command.pid || seen.text.includes(`${ATTEMPT_VARIABLE}=${attemptId}`) || isOrphanSince(seen, attemptId, beganAt(command));
+  const seen = traces.filter(({ pid }) => pid !== process.pid);
+  return { left: [...running, ...seen.filter(isOfCommand)], others: seen.filter((one) => !isOfCommand(one) && one.folder?.includes(attemptId)) };
+}
+
 /** Git that goes on by itself after whoever started it was stopped. Its path may have spaces. */
 export const isGit = ({ text }: SeenProcess) => /^(\/.*\/)?git(-[a-z-]+)? /.test(text);
 
@@ -153,10 +169,15 @@ export const isGit = ({ text }: SeenProcess) => /^(\/.*\/)?git(-[a-z-]+)? /.test
  * if `known` is given, with its group, and all that carry the attempt's variable.
  * Only what was just seen, and by more than its PID. A person's own terminal in
  * the folder is not among them. Gives how many were told.
+ * `unnamedSince`: a command began then, and its runner was gone before it wrote down which process that is. A Mac
+ * does not show the variables of its own programs, such as bash, so it is known as an orphan.
  */
-export async function signalAttempt(attemptId: string, known: readonly ProcessIdentity[], signal: "SIGTERM" | "SIGKILL"): Promise<number> {
-  const machine = await lookAround({ withFolders: false });
+export async function signalAttempt(attemptId: string, noted: readonly ProcessIdentity[], signal: "SIGTERM" | "SIGKILL", unnamedSince: string | null = null): Promise<number> {
+  const machine = await lookAround({ withFolders: unnamedSince !== null });
   if (!machine) return 0;
+  // The system gives whole seconds.
+  const since = unnamedSince === null ? Infinity : Math.floor(Date.parse(unnamedSince) / 1000) * 1000;
+  const known = [...noted, ...machine.processes.filter((seen) => isOrphanSince(seen, attemptId, since)).map(({ pid, startedAt }) => ({ boot: machine.boot, pid, startedAt }))];
   const { running, traces } = sightingOf(machine, attemptId, known);
   const groups = new Set(known.map(({ pid }) => pid));
   const targets = [...running, ...traces.filter(({ group, text }) => groups.has(group) || text.includes(`${ATTEMPT_VARIABLE}=${attemptId}`))].filter(({ pid }) => pid !== process.pid);

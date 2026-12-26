@@ -37,7 +37,7 @@ syncBuiltinESMExports();
 patchFs({ rename: async (real, ...args) => { await real(...args); step("after rename"); }, link: async (real, ...args) => { await real(...args); step("after link"); } });
 
 const { openDiskStore } = await import("../../src/registry/index.ts");
-const execution = await import("../../src/execution/index.ts");
+const execution = { ...await import("../../src/execution/operations.ts"), ...await import("../../src/execution/index.ts") };
 report("ready");
 await once(process.stdin, "data");
 process.stdin.pause();

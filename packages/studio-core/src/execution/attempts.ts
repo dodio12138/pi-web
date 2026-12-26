@@ -15,12 +15,12 @@ import { type Amounts, type Evidence, type Fate, LEASE_SECONDS, RUN_OUTCOMES, ty
 import {
   type AttemptRecord, type AttemptStatus, type Reservation, type TreeRecord, UNKNOWN_USE, type Usage, attemptFor, attemptRecords, endAttemptRecord, enqueue, finish, isLive, now, raiseFence, release, setTree, writeClaim, writersOf,
 } from "#execution/attempt-records.ts";
-import { type ReadHandle, keptExecution } from "#execution/database.ts";
+import { type ReadHandle, type WriteHandle, keptExecution } from "#execution/database.ts";
 import { type Basis, basisOf, treesOf } from "#execution/git.ts";
 import { ATTEMPT_VARIABLE, type ProcessIdentity, identityOf, lookAround, sightingOf } from "#execution/processes.ts";
 import { type Snapshot, type StepOptions, type StepResult, carryOut } from "#execution/steps.ts";
 import { type CurrentTask, type Tasks, inOrder, stateOf, stepFrom } from "#execution/task-rules.ts";
-import { type ListedTask, assertPerson, changedMeanwhile, currentTasks, listed, taskFor, writeState } from "#execution/tasks.ts";
+import { type ListedTask, assertPerson, changedMeanwhile, currentTasks, damaged, listed, taskFor, writeState } from "#execution/tasks.ts";
 import { type TreeState, type Work, branchFor, hasWork, ownerOf, readMark, stateOfTree, workIn, writeMark } from "#execution/work-tree.ts";
 
 /** An attempt with what can be seen of it now. */
@@ -37,7 +37,7 @@ export async function observe(records: readonly AttemptRecord[]): Promise<Observ
   const read: { record: AttemptRecord; tree: TreeState; known: ProcessIdentity[]; evidence: Omit<Evidence, "seen"> }[] = [];
   for (const record of records) {
     const [tree, mark] = [await stateOfTree(record.place), await readMark(record.place)];
-    const known = [record.lease?.process, mark].filter((one): one is ProcessIdentity => Boolean(one) && one !== "damaged");
+    const known = [record.lease?.process, mark, ...record.commands].filter((one): one is ProcessIdentity => Boolean(one) && one !== "damaged");
     read.push({ record, tree, known, evidence: { known: mark === "damaged" ? mark : known, hasPlace: tree.isKnown || record.tree === "making" } });
   }
   const isOpen = ({ record, evidence }: (typeof read)[number]) => record.lease !== null && fateOf({ ...evidence, seen: null }) !== "neverBegan";
@@ -84,14 +84,16 @@ export interface Attempt {
   /** When its process was last heard. */
   renewedAt: string | null;
   isOverdue: boolean;
+  /** It waits for a person: see `listApprovals`. */
+  isAsking: boolean;
   limits: Reservation[];
 }
-export function attemptOf({ record: { place, tree: recorded, lease, attempt }, standing, fate, processes, tree }: Observed): Attempt {
+export function attemptOf({ record: { place, tree: recorded, lease, attempt, isAsking }, standing, fate, processes, tree }: Observed): Attempt {
   const { attemptId, projectId, path, branch } = place;
   return {
     attemptId, projectId, taskId: attempt?.taskId ?? null, taskRevision: attempt?.revision ?? null, number: attempt?.number ?? null, fence: attempt?.fence ?? null, status: attempt?.status ?? null, standing, fate, processes, path, branch,
     commit: attempt?.basis.commit ?? null, tree: recorded === "ready" && !tree.hasFolder ? "gone" : recorded, claimedAt: attempt?.claimedAt ?? null, startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null,
-    renewedAt: lease?.renewedAt ?? null, isOverdue: Boolean(lease?.expiresAt && lease.expiresAt < now()), limits: attempt?.reservations ?? [],
+    renewedAt: lease?.renewedAt ?? null, isOverdue: Boolean(lease?.expiresAt && lease.expiresAt < now()), isAsking, limits: attempt?.reservations ?? [],
   };
 }
 
@@ -368,6 +370,21 @@ export async function late({ studioRoot, attemptId, fence }: Report, content: ob
   }
   return "late";
 }
+/** What the process that works on an attempt writes down about its run. Refused when the attempt is not its own any more. */
+export async function asRunner<T>(report: Report, said: string, work: (handle: WriteHandle, record: AttemptRecord) => T): Promise<{ heard: "accepted"; value: T } | { heard: "late" }> {
+  assertReport(report);
+  const done = await keptExecution.read(report.studioRoot, () => true) && await keptExecution.change(report.studioRoot, (handle) => {
+    const record = current(handle, report);
+    return record?.attempt?.status === "running" ? { value: work(handle, record) } : null;
+  });
+  return done ? { heard: "accepted", ...done } : { heard: await late(report, { said }) };
+}
+export const runIdOf = (handle: ReadHandle, attemptId: string): StudioId<"run"> => {
+  const row = handle.get<{ run_id: StudioId<"run"> }>("SELECT run_id FROM runs WHERE attempt_id = ?", attemptId);
+  if (!row) throw damaged();
+  return row.run_id;
+};
+
 const leaseTimes = () => { const time = Date.now(); return [new Date(time).toISOString(), new Date(time + LEASE_SECONDS * 1000).toISOString()] as const; };
 
 /**

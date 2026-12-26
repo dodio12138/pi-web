@@ -3,19 +3,19 @@
 //
 // Nothing is looked for in the project's folder, nor among the person's own
 // extensions, settings and prompts: the session gets a loader that finds
-// nothing, settings that no file holds, and tools that have no way to a file but
-// the gate's hands. The person's models and credentials are Pi's own matter, and
+// nothing, settings that no file holds, and tools that have no way to a file or
+// a command but the gate's hands. The person's models and credentials are Pi's own matter, and
 // are read by Pi alone.
 
 import {
   type AgentSession, ModelRuntime, type ResourceLoader, SessionManager, SettingsManager, type ToolDefinition, VERSION, createAgentSession, createEditToolDefinition, createExtensionRuntime, createFindToolDefinition, createLsToolDefinition,
-  createReadToolDefinition, createWriteToolDefinition, defineTool, getAgentDir, loadSkills, truncateHead, truncateLine,
+  createReadToolDefinition, createWriteToolDefinition, defineTool, getAgentDir, loadSkills, truncateHead, truncateLine, truncateTail,
 } from "@earendil-works/pi-coding-agent";
-import { StudioError, type AgentAction, type Gate, type Hands, type RunSession, type RunHost, type RunModel, type RunOptions } from "#core";
+import { StudioError, type AgentAction, type AgentCommand, type Gate, type Hands, type RunSession, type RunHost, type RunModel, type RunOptions } from "#core";
 import { piHostProfile } from "#adapter/capabilities.ts";
 
 /** What each tool does. One that is not here does not exist in a run. */
-const ACTIONS: Readonly<Record<string, AgentAction>> = Object.freeze({ read: "read", ls: "list", find: "search", grep: "search", edit: "change", write: "change" });
+const ACTIONS: Readonly<Record<string, AgentAction>> = Object.freeze({ read: "read", ls: "list", find: "search", grep: "search", edit: "change", write: "change", bash: "run" });
 
 const hasCode = (error: unknown, code: string) => typeof error === "object" && error !== null && "code" in error && error.code === code;
 /** For Pi's tools, which ask whether something is there. A refusal is no answer to that. */
@@ -53,6 +53,29 @@ function grepTool(folder: string): (hands: Hands) => ToolDefinition {
   }) as ToolDefinition;
 }
 
+/** Not Pi's own, which keeps a long output in a file outside of the project, and gives the command more of the environment. */
+const bashTool = (hands: Hands) => defineTool({
+  name: "bash", label: "bash",
+  description: "Run a command with bash, in the project's folder. The checks of the task run at once when written exactly as given. A person is asked about any other, which can take long. Gives what was printed, without the middle of a long output.",
+  parameters: {
+    type: "object", required: ["command"],
+    properties: { command: { type: "string", description: "The command" }, directory: { type: "string", description: "Folder to run it in (default: the project)" }, timeout: { type: "number", description: "Seconds after which it is ended. A check of the task has its own." } },
+  } as never,
+  // Pi then runs all calls of this answer one after the other, so nothing is written on the ground of what a command changes meanwhile.
+  executionMode: "sequential",
+  async execute() {
+    const { exitCode, output, notes } = await hands.run();
+    const { content, truncated } = truncateTail(output);
+    const said = [...(truncated ? ["[The beginning is left out.]"] : []), content.trimEnd() || "(no output)", ...notes, ...(exitCode === 0 ? [] : [exitCode === null ? "It has no exit code." : `Exit code ${exitCode}`])];
+    return { content: [{ type: "text", text: said.join("\n\n") }], details: undefined, isError: exitCode !== 0 };
+  },
+}) as ToolDefinition;
+/** What the model asked for, as far as it is of the right kind. The gate judges it. */
+function commandOf(given: unknown): AgentCommand {
+  const { command, directory, timeout } = (given ?? {}) as Record<string, unknown>;
+  return { text: command as string, ...(typeof directory === "string" ? { directory } : {}), ...(typeof timeout === "number" ? { timeoutSeconds: timeout } : {}) };
+}
+
 /** Pi's own tools, but with hands instead of the disk. */
 function toolMakers(folder: string): Record<string, (hands: Hands) => ToolDefinition> {
   const access = (hands: Hands) => async (path: string) => { await hands.kindOf(path); };
@@ -65,6 +88,7 @@ function toolMakers(folder: string): Record<string, (hands: Hands) => ToolDefini
     edit: (hands) => createEditToolDefinition(folder, { operations: { access: access(hands), readFile: readFile(hands), writeFile: (path, text) => hands.write(path, text) } }) as unknown as ToolDefinition,
     // The hands make the folders that are missing, after they have judged the file.
     write: (hands) => createWriteToolDefinition(folder, { operations: { mkdir: async () => {}, writeFile: (path, text) => hands.write(path, text) } }) as unknown as ToolDefinition,
+    bash: bashTool,
   };
 }
 
@@ -77,7 +101,7 @@ export function gatedTools(folder: string, gate: Gate): ToolDefinition[] {
     ...make(NO_HANDS),
     ...(tool === "read" ? { description: "Read a text file. A long one is cut: go on with offset, the first line from 1, and limit, the number of lines." } : {}),
     promptSnippet: undefined, promptGuidelines: undefined,
-    execute: async (callId, ...rest) => make(await gate.enter({ callId, tool, action: ACTIONS[tool] })).execute(callId, ...rest),
+    execute: async (callId, ...rest) => make(await gate.enter({ callId, tool, action: ACTIONS[tool], ...(tool === "bash" ? { command: commandOf(rest[0]) } : {}) })).execute(callId, ...rest),
     // Pi asks the tools that there are about one that there is not.
     ...(index === 0 ? { directCallError: (name: string) => gate.refuse(name) } : {}),
   }));

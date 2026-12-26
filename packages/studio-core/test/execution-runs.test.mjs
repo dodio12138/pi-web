@@ -35,7 +35,7 @@ test("ST-403: a run is written down before it happens, goes to review when it en
     [1, "run.started"], [2, "session.created", "fake-session"], [3, "studio.run/requested", false], [4, "usage.reported", 40, "stop"], [5, "studio.run/refused", "change", "file.notAllowed"], [6, "message.completed", "assistant"],
     [7, "studio.run/requested", true], [8, "usage.reported", 2, "stop"], [9, "run.completed", "finished", null],
   ]);
-  assert.deepEqual([found.outcome, found.requests, found.session.isThere, found.profile.model, found.profile.gate], ["finished", { sent: 2, tokens: 42, unknown: 0 }, false, "one", 1]);
+  assert.deepEqual([found.outcome, found.requests, found.session.isThere, found.profile.model, found.profile.gate], ["finished", { sent: 2, tokens: 42, unknown: 0 }, false, "one", 2]);
   assert.deepEqual([seen.prompt[0].text, seen.prompt[0].instructions], [found.handoff.text, found.handoff.instructions], "exactly what was handed over");
   assert.deepEqual([seen.do, existsSync(join(attempt.path, "elsewhere.txt")), readFileSync(join(attempt.path, "src/b.txt"), "utf8")], [[null, null, "The task does not allow changes here. It names what may be changed."], false, "new"]);
   // The place is not free as long as the process is there, and nobody runs it again.
@@ -205,7 +205,7 @@ test("ST-403, O01, C08: attempts of the version before go on after an upgrade, a
   db.close();
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${database}${suffix}`, { force: true });
   copyFileSync(old, database);
-  assert.deepEqual(await upgradeTasks({ studioRoot, to: place, apply: true }).then(({ from, to }) => [from, to]), [2, 3]);
+  assert.deepEqual(await upgradeTasks({ studioRoot, to: place, apply: true }).then(({ from, to }) => [from, to]), [2, 4]);
   assert.deepEqual(rows(), before);
   assert.equal((await readOne(attempt.attemptId)).standing, "waiting");
   assert.equal((await runHere(attempt, [["ask"]])).outcome, "finished");

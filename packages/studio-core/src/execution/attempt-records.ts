@@ -39,6 +39,12 @@ export interface AttemptRecord {
   lease: Lease | null;
   /** What has to be done outside, but is not done yet. */
   pending: Topic[];
+  /** It waits for a person to say yes or no to a command. */
+  isAsking: boolean;
+  /** Processes of commands that were let begin, and of which no end was written down. */
+  commands: ProcessIdentity[];
+  /** When the first of them began of which nobody could write down any more what process it is. */
+  unnamedSince: string | null;
   attempt: null | {
     taskId: StudioId<"task">;
     revision: number;
@@ -55,7 +61,7 @@ export interface AttemptRecord {
 
 interface Row {
   attempt_id: StudioId<"attempt">; project_id: StudioId<"project">; repository: string; path: string; prefix: string; branch: string; tree: TreeRecord;
-  has_lease: number; process: string | null; renewed_at: string | null; expires_at: string | null; pending: string | null;
+  has_lease: number; process: string | null; renewed_at: string | null; expires_at: string | null; pending: string | null; asking: number; commands: string; unnamed_since: string | null;
   task_id: StudioId<"task"> | null; revision: number; number: number; fence: number; status: AttemptStatus; claimed_at: string; started_at: string | null; ended_at: string | null; basis: string;
   reservations: string | null;
 }
@@ -73,6 +79,9 @@ export function attemptRecords(handle: ReadHandle, projectId: StudioId<"project"
   return handle.all<Row>(`
     SELECT workspaces.attempt_id, workspaces.project_id, repository, path, prefix, branch, workspaces.state AS tree, leases.attempt_id IS NOT NULL AS has_lease, process, renewed_at, expires_at,
       (SELECT group_concat(topic, ' ') FROM outbox WHERE outbox.attempt_id = workspaces.attempt_id AND done_at IS NULL) AS pending,
+      EXISTS (SELECT 1 FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'waiting') AS asking,
+      (SELECT json_group_array(json(operations.process)) FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'running' AND operations.process IS NOT NULL) AS commands,
+      (SELECT min(began_at) FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'running' AND operations.process IS NULL) AS unnamed_since,
       task_id, revision, number, fence, status, claimed_at, started_at, ended_at, basis,
       (SELECT json_group_array(json_object('dimension', dimension, 'reserved', reserved, 'state', state, 'used', used)) FROM reservations WHERE reservations.attempt_id = workspaces.attempt_id) AS reservations
     FROM workspaces LEFT JOIN leases USING (attempt_id) LEFT JOIN attempts USING (attempt_id)
@@ -81,6 +90,9 @@ export function attemptRecords(handle: ReadHandle, projectId: StudioId<"project"
     tree: row.tree,
     lease: row.has_lease ? { process: row.process === null ? null : parsed<ProcessIdentity>(row.process), renewedAt: row.renewed_at, expiresAt: row.expires_at } : null,
     pending: (row.pending?.split(" ") ?? []) as Topic[],
+    isAsking: row.asking === 1,
+    commands: parsed<ProcessIdentity[]>(row.commands),
+    unnamedSince: row.unnamed_since,
     attempt: row.task_id === null ? null : {
       taskId: row.task_id, revision: row.revision, number: row.number, fence: row.fence, status: row.status, claimedAt: row.claimed_at, startedAt: row.started_at, endedAt: row.ended_at, basis: parsed<Basis>(row.basis),
       reservations: parsed<Reservation[]>(row.reservations!).sort((a, b) => DIMENSIONS.indexOf(a.dimension) - DIMENSIONS.indexOf(b.dimension)),
@@ -142,10 +154,19 @@ export function endAttemptRecord(handle: WriteHandle, { place: { attemptId }, at
     handle.run("UPDATE reservations SET state = ?, used = ? WHERE attempt_id = ? AND dimension = ?", settled[dimension] === null ? "unknown" : "settled", settled[dimension], attemptId, dimension);
   }
   const run = handle.get<{ run_id: string }>("UPDATE runs SET outcome = ?, reason = ?, ended_at = ? WHERE attempt_id = ? AND ended_at IS NULL RETURNING run_id", outcome, reason, endedAt, attemptId);
+  if (run) settleOperations(handle, run.run_id, endedAt);
   if (run) writeRunEvent(handle, run.run_id, { key: "end", type: END_EVENTS[outcome], occurredAt: endedAt, payload: { outcome, reason } });
   const { task } = taskFor(handle, attempt!.taskId, null);
   const canGoOn = step === "finish" || (Boolean(task.content.limits) && shareOf(roomOf(task.content.limits!, task.spent)) !== null);
   writeState(handle, task, { ...task, state: stepFrom(task.state, canGoOn ? step : "exhaust"), stateVersion: task.stateVersion + 1 });
+}
+
+/** With its run, every open question is closed. A command that was let begin, and whose end nobody has written down, may have done anything or nothing. */
+function settleOperations(handle: WriteHandle, runId: string, endedAt: string): void {
+  handle.run("UPDATE operations SET state = 'dropped', ended_at = ? WHERE run_id = ? AND state IN ('waiting', 'approved')", endedAt, runId);
+  for (const { operation_id: operationId } of handle.all<{ operation_id: string }>("UPDATE operations SET state = 'unknown', ended_at = ? WHERE run_id = ? AND state = 'running' RETURNING operation_id", endedAt, runId)) {
+    writeRunEvent(handle, runId, { key: `${operationId}-end`, type: "tool.failed", occurredAt: endedAt, payload: { operationId, endedBy: "unknown" } });
+  }
 }
 
 /** False when it was told before. The same key with another content is a fault. */

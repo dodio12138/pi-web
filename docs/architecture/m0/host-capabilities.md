@@ -209,3 +209,12 @@ SDK 路径简写：`sdk/` = `node_modules/@earendil-works/pi-coding-agent/dist/c
 | 项目的 `sessionDir` | contract-confirmed | Pi 的命令行在信任以前就读它；`SessionManager.create` 不读 |
 
 第 10 节的能力值不变：它们说的是读取人的会话，不是 Studio 自己的运行。
+
+## 14. ST-404 新增（2026-12-26，Pi 1.11.0）
+
+| 项目 | 级别 | 结果 |
+|---|---|---|
+| Pi 从哪些环境变量读凭据 | contract-confirmed | `pi-ai/dist/env-api-keys.js`：各提供方的 `*_API_KEY`，另有 `ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_OAUTH_TOKEN`、`COPILOT_GITHUB_TOKEN`、`HF_TOKEN`；AWS、Google 的 SDK 再读自己的一批。`models.json` 的 `apiKey` 可以指定任何名字，所以没有完整的名单 |
+| Pi 自己的 `bash` 给命令的环境 | contract-confirmed | `getShellEnv()` 的全部，加上 `PI_SESSION_FILE` 等；长输出写进系统的临时文件夹 |
+| `executionMode: "sequential"` | runtime-tested | 一次回答里有一个这样的工具，全部调用就依次进行 |
+| 工具等几个小时 | contract-confirmed | Pi 对工具没有时限，等待时没有模型请求；真实的几小时 NOT RUN |

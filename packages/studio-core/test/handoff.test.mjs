@@ -15,7 +15,7 @@ test("ST-403, T05: the text is what it was when this version was written", () =>
   const { version, digest, text } = handoffOf(facts());
   assert.equal(version, HANDOFF_VERSION);
   // Another text needs another version. Only then may this digest change.
-  assert.equal(digest, "sha256:7d5579d8ff90dcd3504054b840166678fed77865052187708dbb5bd1b548e485");
+  assert.equal(digest, "sha256:607bc3a8232ef999ff77a79c492c15fffe7cb4229f9990bba7b4e3b0f5a865d3");
   assert.equal(handoffOf(facts()).digest, digest);
   assert.match(text, /^# Your task\n/);
   assert.match(text, /Studio runs this command afterwards in "sub", and it has to end with 0 within 60 seconds: \["npm","test"\]/);

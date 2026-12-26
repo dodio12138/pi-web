@@ -8,6 +8,7 @@
 import { type ReadHandle, type WriteHandle, keptExecution } from "#execution/database.ts";
 import { noteDeletion } from "#execution/deletions.ts";
 import { type Amounts, NOTHING } from "#execution/attempt-rules.ts";
+import { ATTEMPT_VARIABLE } from "#execution/processes.ts";
 import { type TaskContent, isSame, isSameContract, taskContent } from "#execution/task-content.ts";
 import {
   type CurrentTask, type Lack, type StoredState, type TaskState, type Tasks, type Wait, cycleOf, dependentsOf, inOrder, lacksNow, stateAfterRevision, stateOf, stepFrom, waitsOf,
@@ -17,8 +18,14 @@ import { createId, isId, type StudioId } from "#protocol/ids.ts";
 import type { TaskDependency } from "#protocol/task.ts";
 import { assertReader, hidden } from "#registry/projects.ts";
 
-/** Only a person writes tasks in this version. Whoever calls has to say that it is one: a claim, and no proof (UI-ADR-0045). */
+/**
+ * Only a person writes tasks and answers questions in this version. Whoever
+ * calls has to say that it is one: a claim, and no proof (UI-ADR-0045). What was
+ * started for an attempt is none. That stops an accident only: a program can
+ * take the variable away (M4-ADR-0057).
+ */
 export function assertPerson(by: "human"): void {
+  if (process.env[ATTEMPT_VARIABLE]) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This was started by an attempt at a task, and only a person outside of it may do that." });
   if (by !== "human") throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "Only a person writes, releases, claims, cancels or deletes tasks." });
 }
 

@@ -6,10 +6,14 @@ export {
   type Attempt, type AttemptRequest, type Claim, type ClaimOptions, type EndReport, type GiveUpOptions, type GivingUp, type Heard, type NoClaim, type RemoveTreeOptions, type Report, type TreeRemoval,
   claimTask, endAttempt, giveUpAttempt, listAttempts, readAttempt, removeAttemptTree, renewLease, startAttempt,
 } from "#execution/attempts.ts";
+export { COMMAND_POLICY, type CommandRule, MARKS, type Mark, type Operation, type ShownText, marksOf, shownText, textOf, wordsOf } from "#execution/command-rules.ts";
 export { type NewLog, type TaskRestoring, type Upgrade, type UpgradeOptions, backupTasks, beginNewTaskLog, restoreTasks, upgradeTasks } from "#execution/copies.ts";
 export { EXECUTION_FILE, executionDatabase } from "#execution/database.ts";
 export { type Handoff } from "#execution/handoff.ts";
 export { type Basis } from "#execution/git.ts";
+export {
+  ANSWERS, type Answer, type AnswerOptions, type Answering, type ApprovalRequest, type CommandRecord, type OperationResult, type OperationState, answerApproval, listApprovals, readApproval, takeBackApproval,
+} from "#execution/operations.ts";
 export { ATTEMPT_VARIABLE } from "#execution/processes.ts";
 export { type ReconcileAction, type Reconciled, type Reconciliation, reconcileAttempts } from "#execution/reconcile.ts";
 export { type RunEnd, type RunnerOptions, runAttempt } from "#execution/runner.ts";

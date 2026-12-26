@@ -12,6 +12,8 @@ import { createId, type StudioId } from "#protocol/ids.ts";
 import type { HostEvent, RunSession, RequestEnd, RunHost } from "#protocol/run.ts";
 import { LEASE_SECONDS, type RunOutcome, estimatedTokens, minutesOf } from "#execution/attempt-rules.ts";
 import { type Report, endAttempt, renewLease, startAttempt } from "#execution/attempts.ts";
+import { COMMAND_POLICY, COMMAND_POLICY_DIGEST, commandEnvironment } from "#execution/command-rules.ts";
+import { type Commands, openCommands } from "#execution/commands.ts";
 import { GATE_RULES } from "#execution/gate-rules.ts";
 import { openGate } from "#execution/gate.ts";
 import { signalAttempt } from "#execution/processes.ts";
@@ -25,9 +27,13 @@ export const RUN_TIMING = {
   renew: LEASE_SECONDS * 1000 / 4,
   /** How long the host may take to stop. After that the process ends all the same. */
   abort: 10_000,
+  /** How long ending a command, and looking what it left, may take. */
+  command: 60_000,
   /** For how long the ledger may be out of reach before the run is stopped. */
   ledger: LEASE_SECONDS * 1000,
   minute: 60_000,
+  /** For how long one question waits for a person. */
+  answer: COMMAND_POLICY.waitHours * 3_600_000,
 };
 
 export interface RunnerOptions extends Report, StepOptions {
@@ -53,7 +59,6 @@ export async function runAttempt({ studioRoot, store, attemptId, fence, host, mo
   const report: Report = { studioRoot, attemptId, fence };
   const started = await startAttempt(report);
   if (started.heard === "late") return { status: "late", outcome: null, reason: null };
-  Object.assign(process.env, started.env);
 
   let stopped: Stop | null = null;
   let isLate = false;
@@ -81,11 +86,14 @@ export async function runAttempt({ studioRoot, store, attemptId, fence, host, mo
   };
   const tellNow = (key: string, type: string, payload: HostEvent["payload"]) => tell({ key, type, occurredAt: new Date().toISOString(), payload });
 
-  // Time in which this process was at work. A computer that sleeps, or a clock that is put right, does not count.
-  let [worked, lastTick, renewedAt, heardAt] = [0, performance.now(), performance.now(), performance.now()];
+  // Time in which this process was at work, and in which it waited for a person. A computer that sleeps, or a clock that is put right, does not count.
+  let [worked, waited, isWaiting] = [0, 0, false];
+  let [lastTick, renewedAt, heardAt] = [performance.now(), performance.now(), performance.now()];
   const tick = () => {
     const time = performance.now();
-    worked += Math.min(time - lastTick, Math.max(10 * times.look, 10_000));
+    const passed = Math.min(time - lastTick, Math.max(10 * times.look, 10_000));
+    if (isWaiting) waited += passed;
+    else worked += passed;
     lastTick = time;
     return time;
   };
@@ -93,6 +101,7 @@ export async function runAttempt({ studioRoot, store, attemptId, fence, host, mo
   const look = async () => {
     const time = tick();
     if (worked >= limits.minutes * times.minute) stop("limit", "minutes");
+    if (waited >= times.answer) stop("limit", "noAnswer");
     try {
       const heard = await hearFor(report);
       if (heard === "stop") stop("cancelled", null);
@@ -107,7 +116,7 @@ export async function runAttempt({ studioRoot, store, attemptId, fence, host, mo
       if (time - heardAt > times.ledger) stop("failed", "ledger");
     }
   };
-  const over = new AbortController();
+  const [over, settling] = [new AbortController(), new AbortController()];
   const watching = (async () => {
     while (!over.signal.aborted) {
       await delay(times.look, undefined, { signal: over.signal }).catch(() => {});
@@ -133,19 +142,25 @@ export async function runAttempt({ studioRoot, store, attemptId, fence, host, mo
     };
   };
 
+  const onWaiting = (isAsking: boolean) => { tick(); [isWaiting, waited] = [isAsking, 0]; };
   let session: RunSession | null = null;
+  let commands: Commands | null = null;
   let end: Stop;
   let error: PublicError | undefined;
   try {
-    const { folder, title, handoff, skills, task: { allowedChanges }, limits: given } = await prepareRun({ studioRoot, store, attemptId });
+    const { folder, title, handoff, skills, task: { allowedChanges, criteria }, taskRevision, place, limits: given } = await prepareRun({ studioRoot, store, attemptId });
     limits = given;
     const runId = createId("run");
-    const profile = { host: host.name, hostVersion: host.version, model, gate: GATE_RULES, node: process.versions.node };
+    const profile = { host: host.name, hostVersion: host.version, model, gate: GATE_RULES, policy: COMMAND_POLICY_DIGEST, policyVersion: COMMAND_POLICY.version, node: process.versions.node };
     if (await beginRun({ ...report, runId, profile, handoff }) === "late") isLate = true;
     else {
       const readable = skills.directories.map((directory) => directory.slice(directory.indexOf(".studio/resources/")));
+      commands = openCommands({
+        report, place, taskRevision, criteria, environment: commandEnvironment(process.env, started.env), signal: stopping.signal, lookMs: times.look,
+        onWaiting, onRemaining: () => stop("failed", "processes"), onLost: () => stop("failed", "ledger"),
+      });
       const gate = await openGate({
-        folder, allowedChanges, readable, signal: stopping.signal,
+        folder, allowedChanges, readable, signal: stopping.signal, onCommand: commands.enter,
         onRefusal: ({ tool, rule }) => void tellNow(`refusal-${refusals += 1}`, "studio.run/refused", { tool, rule }),
       });
       session = await host.open({
@@ -165,6 +180,9 @@ export async function runAttempt({ studioRoot, store, attemptId, fence, host, mo
   if (stopping.signal.aborted && session) await Promise.race([session.abort().catch(() => {}), delay(times.abort)]);
   // No tool gets through any more, and what was started ends before anything is said about the end.
   stopping.abort();
+  // A command is told to end, and what it left behind too. One that nobody can end does not hold this up for ever.
+  if (commands) await Promise.race([commands.settled(), delay(times.command, undefined, { signal: settling.signal }).catch(() => {})]);
+  settling.abort();
   try {
     session?.close();
   } catch {

@@ -9,7 +9,7 @@
 //
 // The person's own work tree, branch, index and stash are not touched.
 
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Compile } from "typebox/compile";
 import { decodeJson } from "#protocol/decode.ts";
@@ -21,7 +21,7 @@ import { type PreviewApplyOptions, applyPlan, previewApply, recoverProject } fro
 import { readProjectFiles } from "#project/files.ts";
 import { projectionFile } from "#project/records.ts";
 import { codeOf, disk, publishFile, statOrNull, temporaryPath } from "#storage/files.ts";
-import { type Changes, type ListedTree, changesIn, commitOf, commitsOnlyInBranch, commitsOnlyInTree, git, gitThatWrites, refusal, treesOf } from "#execution/git.ts";
+import { type Changes, type ListedTree, changesIn, commitOf, commitsOnlyInBranch, commitsOnlyInTree, git, gitThatWrites, refusal, treeEnvironment, treesOf } from "#execution/git.ts";
 import { type ProcessIdentity, ProcessIdentitySchema, isGit, lookAround, sightingOf } from "#execution/processes.ts";
 
 /** Where the work tree of an attempt is, as the database has it. */
@@ -37,6 +37,7 @@ export interface TreePlace {
 
 export const branchFor = (attemptId: string) => `studio/${attemptId}`;
 const ownDirectory = ({ repository, attemptId }: Pick<TreePlace, "repository" | "attemptId">) => join(repository, "worktrees", attemptId);
+const inTree = (place: Pick<TreePlace, "repository" | "attemptId" | "path">) => treeEnvironment({ path: place.path, own: ownDirectory(place), common: place.repository });
 /** On the way out it has this name, so that half of it is never taken for the whole. */
 const leaving = ({ path }: Pick<TreePlace, "path">) => `${path}.removing`;
 
@@ -102,13 +103,33 @@ async function assertNoGit({ attemptId }: TreePlace): Promise<void> {
 
 const notKnown = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "tree.notKnownToGit" }] }, { message: "The folder of this work tree is there, but its repository does not know it any more, as after moving that. Nobody can say what is only in there, so look yourself." });
 
+/** Lets the person into every folder here, and follows no link. A removal that has failed may still be at work on others of them. */
+async function openFolders(path: string): Promise<void> {
+  try {
+    if (!(await lstat(path)).isDirectory()) return;
+    await chmod(path, 0o700);
+    for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await openFolders(join(path, entry.name));
+  } catch (error) {
+    if (codeOf(error) !== "ENOENT") throw error;
+  }
+}
+/** Removes a folder, also when a command has closed one in it, as the caches of some tools are. */
+async function takeAway(path: string): Promise<void> {
+  const remove = () => rm(path, { recursive: true, force: true, maxRetries: 3 });
+  await disk(remove().catch(async (error: unknown) => {
+    if (!["EACCES", "EPERM"].includes(codeOf(error))) throw error;
+    await openFolders(path);
+    await remove();
+  }));
+}
+
 /** Takes away what is left of a work tree in which nobody has work. */
 async function clear(place: TreePlace): Promise<void> {
   if (await isThere(place.path)) {
-    await disk(rm(leaving(place), { recursive: true, force: true }));
+    await takeAway(leaving(place));
     await disk(rename(place.path, leaving(place)));
   }
-  await disk(rm(leaving(place), { recursive: true, force: true, maxRetries: 3 }));
+  await takeAway(leaving(place));
   if (!await isThere(place.repository)) return;
   // Twice, because it is locked. Its folder is gone already.
   // By the ID: Git may write the letters of the folders above in another way.
@@ -152,7 +173,7 @@ export async function makeTree({ place, owner, commit, projectRoot, isFirst, ...
     await gitThatWrites(place.path, ["reset", "--quiet", "--hard", "--no-recurse-submodules", commit]);
   }
   const applied = await applyResources({ ...options, projectId: place.projectId, at: join(place.path, place.prefix) }, projectRoot);
-  const { changed, untracked } = await changesIn(place.path);
+  const { changed, untracked } = await changesIn(place.path, false, inTree(place));
   return { ...applied, beyondCommit: [...changed, ...untracked] };
 }
 
@@ -188,11 +209,23 @@ export interface Work extends Changes {
 export const NO_WORK: Work = { changed: [], untracked: [], ignored: [], commits: 0, repositories: [] };
 export const hasWork = ({ changed, untracked, ignored, commits, repositories }: Work) => changed.length + untracked.length + ignored.length + commits + repositories.length > 0;
 
+/** Folders that are repositories of their own, by what lies in them: Git names none of them for certain. The `.git` of the work tree itself is a file, and anything in a folder of that name was put there. */
+async function repositoriesIn(root: string, folder = ""): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await disk(readdir(join(root, folder), { withFileTypes: true }))) {
+    if (entry.name.toLowerCase() === ".git") {
+      if (folder !== "" || entry.isDirectory()) found.push(folder === "" ? "./" : folder);
+    } else if (entry.isDirectory()) found.push(...await repositoriesIn(root, folder === "" ? entry.name : `${folder}/${entry.name}`));
+  }
+  return found;
+}
+
 /** Everything in a work tree that is nowhere else. What Studio itself put there, and nobody changed, is not work. When Git cannot say, that is an error and not nothing. */
 export async function workIn(place: TreePlace): Promise<Work> {
   const { hasFolder, isKnown } = await stateOfTree(place);
-  if (!hasFolder) return NO_WORK;
+  if (!hasFolder) return isKnown ? { ...NO_WORK, commits: await commitsOnlyInTree(place.repository, { GIT_DIR: ownDirectory(place), GIT_COMMON_DIR: place.repository }) } : NO_WORK;
   if (!isKnown) throw notKnown();
+  const env = inTree(place);
   const receipts = new Map((await projectionFile.read(join(place.path, place.prefix)))?.content.receipts.map(({ path, digest }) => [`${place.prefix}${path}`, digest]));
   const isStudios = async (path: string) => {
     if (path.startsWith(`${place.prefix}.studio/`)) return true;
@@ -204,15 +237,16 @@ export async function workIn(place: TreePlace): Promise<Work> {
     for (const path of paths) if (!await isStudios(path)) found.push(path);
     return found;
   };
-  const { changed, untracked, ignored } = await changesIn(place.path, true);
+  const { changed, untracked, ignored } = await changesIn(place.path, true, env);
   // "H 100644 <name> 0\t<path>". Another letter than H: somebody told Git not to look at this file, so it says nothing of what became of it.
-  const [hidden, repositories]: [string[], string[]] = [[], []];
-  for (const entry of (await git(place.path, ["ls-files", "-z", "-v", "--stage"])).split("\0")) {
+  const [hidden, repositories]: [string[], string[]] = [[], await repositoriesIn(place.path)];
+  for (const entry of (await git(place.path, ["ls-files", "-z", "-v", "--stage"], undefined, undefined, env)).split("\0")) {
     const path = entry.slice(entry.indexOf("\t") + 1);
     if (/^[a-zS] /.test(entry) && await isThere(join(place.path, path))) hidden.push(path);
-    if (entry.startsWith("160000 ", 2) && await isThere(join(place.path, path, ".git"))) repositories.push(path);
+    // Git looks at nothing below it, also when there is no repository.
+    if (entry.startsWith("160000 ", 2) && (await disk(readdir(join(place.path, path)).catch((error: unknown) => { if (["ENOENT", "ENOTDIR"].includes(codeOf(error))) return []; throw error; }))).length > 0) repositories.push(path);
   }
-  return { changed: await left([...new Set([...changed, ...hidden])]), untracked: await left(untracked), ignored: await left(ignored), commits: await commitsOnlyInTree(place.path), repositories };
+  return { changed: await left([...new Set([...changed, ...hidden])]), untracked: await left(untracked), ignored: await left(ignored), commits: await commitsOnlyInTree(place.path, env), repositories: [...new Set(repositories)] };
 }
 
 /**

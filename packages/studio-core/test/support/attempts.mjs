@@ -5,8 +5,13 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSy
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { claimTask, endAttempt, giveUpAttempt, listAttempts, readAttempt, readRun, reconcileAttempts, removeAttemptTree, renewLease, runAttempt, startAttempt, startRun, stopAttempt } from "../../src/execution/index.ts";
+import { answerApproval, claimTask, endAttempt, giveUpAttempt, listApprovals, listAttempts, readAttempt, readRun, reconcileAttempts, removeAttemptTree, renewLease, runAttempt, startAttempt, startRun, stopAttempt } from "../../src/execution/index.ts";
+import { COMMAND_POLICY_DIGEST, commandEnvironment, decide, operationDigest, operationOf } from "../../src/execution/command-rules.ts";
+import { askForOperation } from "../../src/execution/operations.ts";
+import { beginRun } from "../../src/execution/runs.ts";
 import { openDiskStore } from "../../src/registry/index.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { createId } from "../../src/index.ts";
 import { gitIn } from "./applied-projects.mjs";
 import { startWorker } from "./databases.mjs";
 import { fakeHost } from "./fake-host.mjs";
@@ -53,6 +58,7 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
   const sql = (statement, ...params) => {
     const db = new DatabaseSync(database);
     try {
+      db.exec("PRAGMA busy_timeout = 10000");
       return db.prepare(statement).all(...params).map((row) => ({ ...row }));
     } finally {
       db.close();
@@ -81,13 +87,8 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
     /** What is known of a run. */
     run: (attemptId) => readRun({ studioRoot, projectId: null, attemptId }),
     /** Runs it in this process, with an agent that does what `steps` say. It never counts as over: this process goes on. */
-    async runHere({ attemptId, fence }, steps, { timing, signal, onBegun, ...options } = {}) {
-      try {
-        return await runAttempt({ ...at, attemptId, fence, host: fakeHost(steps, options), model: "one", signal, onBegun, timing: { look: 20, ...timing } });
-      } finally {
-        delete process.env.STUDIO_ATTEMPT;
-      }
-    },
+    runHere: ({ attemptId, fence }, steps, { timing, signal, onBegun, ...options } = {}) =>
+      runAttempt({ ...at, attemptId, fence, host: fakeHost(steps, options), model: "one", signal, onBegun, timing: { look: 20, ...timing } }),
     /** The same in a process of its own; `log` gives what its agent has done so far. */
     async runAlone({ attemptId }, steps, options = {}) {
       const log = join(place, `log-${attemptId}`);
@@ -95,6 +96,40 @@ export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": 
       writeFileSync(join(place, `run-${attemptId}.json`), JSON.stringify({ steps, log, ...options }));
       const started = await startRun({ ...at, projectId: null, attemptId, by: "human", host: fakeHost([]), model: "one", runner: RUN_WORKER });
       return { ...started, log: () => readFileSync(log, "utf8").trim().split("\n") };
+    },
+    /** What waits for a person. */
+    asks: () => listApprovals({ studioRoot, projectId: null }),
+    /** Waits until something is asked, and answers it as it is shown. */
+    async answerNext(answer, options) {
+      for (let tries = 0; ; tries += 1) {
+        const [asked] = await listApprovals({ studioRoot, projectId: null });
+        if (asked) return answerApproval({ studioRoot, projectId: null, operationId: asked.operationId, digest: asked.digest, answer, by: "human", apply: true, ...options });
+        if (tries > 2000) throw new Error("nothing was asked");
+        await delay(20);
+      }
+    },
+    /** A run that is only written down: this process stands for its runner, and starts nothing. */
+    async begun(attempt) {
+      const report = { studioRoot, attemptId: attempt.attemptId, fence: attempt.fence };
+      await startAttempt(report);
+      await beginRun({ ...report, runId: createId("run"), profile: { policy: COMMAND_POLICY_DIGEST }, handoff: {} });
+      return report;
+    },
+    /** A command as the runner would ask for it, and the question. */
+    async question(report, text, more = {}) {
+      const operation = { ...operationOf({ text }, { criteria: [], directory: "", folder: "/x", environment: commandEnvironment({ PATH: "/bin" }, {}), attemptId: report.attemptId, fence: report.fence, taskRevision: 1 }), ...more };
+      const { rule, marks } = decide(operation, { criteria: [], allowed: new Set() });
+      const wanted = { operation, digest: operationDigest(operation), rule, marks, callId: "c" };
+      return { wanted, operationId: await askForOperation({ ...report, wanted }) };
+    },
+    /** Waits until the process that was let in is gone. Looking at all processes for that takes much longer. */
+    async gone(attemptId) {
+      const [{ process: known }] = sql("SELECT process FROM leases WHERE attempt_id = ?", attemptId);
+      for (let tries = 0; known; tries += 1) {
+        try { process.kill(JSON.parse(known).pid, 0); } catch { return; }
+        if (tries > 2000) throw new Error("it does not end");
+        await delay(20);
+      }
     },
     stop: (attemptId, options) => stopAttempt({ ...ofAttempt(attemptId), ...options }),
     sql,

@@ -1,4 +1,4 @@
-// ST-401 to ST-403, RT04: who gets what of a task and of its attempts. One table of everything that is asked
+// ST-401 to ST-404, RT04: who gets what of a task, of its attempts and of their commands. One table of everything that is asked
 // for somebody; whatever is not in it has to say that only the owner uses it.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
@@ -33,20 +33,27 @@ const ATTEMPT_READERS = {
   readRun: (of) => execution.readRun(of), previewRun: (of) => execution.previewRun({ ...of, host: fakeHost([]), model: "one" }), startRun: (of) => execution.startRun({ ...of, host: fakeHost([]), model: "one", runner: "/none" }), stopAttempt: (of) => execution.stopAttempt(of), "stopAttempt, a preview": (of) => execution.stopAttempt({ ...of, apply: false }),
 };
 const ATTEMPT_COMMANDS = { attempt: (id) => [id], "give-up": (id) => [id, "--apply"], "show-run": (id) => [id], stop: (id) => [id, "--apply"], run: (id) => [id, "--model", "stub/one", "--apply"] };
+/** The same of the command `operationId`. */
+const OPERATION_READERS = {
+  readApproval: (of) => execution.readApproval(of), answerApproval: (of) => execution.answerApproval({ ...of, digest: "x", answer: "once" }), "answerApproval, a preview": (of) => execution.answerApproval({ ...of, digest: "x", answer: "no", apply: false }), takeBackApproval: (of) => execution.takeBackApproval(of),
+};
+const OPERATION_COMMANDS = { approval: (id) => [id], answer: (id) => [id, "--digest", "x", "--yes", "--apply"], "take-back": (id) => [id, "--apply"] };
 /** Asked for by whoever was given the fence of an attempt, and not for a project. */
 const RUNNERS = ["endAttempt", "renewLease", "runAttempt", "startAttempt"];
 /** Take no reader: the person at the machine runs them. */
 const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
 const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree", "restore", "upgrade"];
 /** Of a whole project, or of no Studio at all. */
-const OTHERS = ["createTask", "listAttempts", "listTasks", "orderTasks", "readTaskFile", "taskFileOf"];
+const OTHERS = ["createTask", "listApprovals", "listAttempts", "listTasks", "orderTasks", "readTaskFile", "taskFileOf"];
+/** Know nothing of any Studio. */
+const PURE = ["marksOf", "shownText", "textOf", "wordsOf"];
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
 
 test("ST-401: no function and no command is missing from the table", async () => {
   const functions = Object.entries(execution).filter(([, value]) => typeof value === "function").map(([name]) => name);
-  assert.deepEqual(functions.sort(), [...named(READERS), ...named(ATTEMPT_READERS), ...RUNNERS, ...OWNERS, ...OTHERS].sort());
+  assert.deepEqual(functions.sort(), [...named(READERS), ...named(ATTEMPT_READERS), ...named(OPERATION_READERS), ...RUNNERS, ...OWNERS, ...OTHERS, ...PURE].sort());
   const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio task (\S+)/gm)].map(([, name]) => name));
-  assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...named(ATTEMPT_COMMANDS), ...OWNER_COMMANDS, "attempts", "create", "list", "order"].sort());
+  assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...named(ATTEMPT_COMMANDS), ...named(OPERATION_COMMANDS), ...OWNER_COMMANDS, "approvals", "attempts", "create", "list", "order"].sort());
   for (const command of OWNER_COMMANDS) assert.match(await studio(["task", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
 });
 
@@ -137,4 +144,31 @@ test("ST-402, RT04: whoever may not see an attempt gets one answer, and a fence 
     assert.deepEqual([(await execution.startAttempt({ studioRoot, ...report })).heard, await execution.renewLease({ studioRoot, ...report }), await execution.endAttempt({ studioRoot, ...report, outcome: "failed", used: { minutes: 1, tokens: 1 } })], ["late", "late", "late"]);
   }
   assert.deepEqual(sql("SELECT status FROM attempts"), [{ status: "claimed" }]);
+});
+
+test("ST-404, RT04: whoever may not see a command gets one answer, also when they know its digest", async (t) => {
+  const { studioRoot, projects, ready, claim, begun, question } = await attemptSetting(t, ["a", "other", "granted"]);
+  const { wanted, operationId: mine } = await question(await begun((await claim(await ready())).attempt), "echo MARKEDCOMMAND");
+  await grantRead({ studioRoot, readerId: projects.granted, ownerId: projects.a });
+  const unknown = createId("operation");
+  const answers = new Set();
+  for (const [projectId, ids] of [[projects.other, [mine, unknown]], [projects.granted, [mine, unknown]], [createId("project"), [mine, unknown]], [projects.a, [unknown]], [null, [unknown, "x", createId("task")]]]) {
+    for (const operationId of ids) {
+      for (const [name, ask] of [...Object.entries(OPERATION_READERS), ["the right digest", (of) => execution.answerApproval({ ...of, digest: wanted.digest, answer: "once" })]]) {
+        const error = await ask({ studioRoot, projectId, operationId, by: "human", apply: true }).then(() => assert.fail(name), (reason) => reason);
+        assert.ok(error instanceof StudioError, `${name}: ${error.stack}`);
+        answers.add(JSON.stringify(error));
+      }
+      if (operationId.startsWith("op_")) for (const [name, args] of Object.entries(OPERATION_COMMANDS)) answers.add(JSON.stringify((await studio(["task", name, ...args(operationId), ...(projectId ? ["--project", projectId] : []), "--studio", studioRoot, "--json"], 3)).error));
+    }
+  }
+  assert.deepEqual([...answers], [JSON.stringify({ code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed.", details: {} })]);
+  const waiting = (projectId) => execution.listApprovals({ studioRoot, projectId }).then((all) => all.length);
+  assert.deepEqual([await waiting(projects.other), await waiting(projects.granted), await waiting(projects.a), await waiting(null)], [0, 0, 1, 1]);
+  await assert.rejects(waiting(createId("project")), { code: "NOT_FOUND_OR_DENIED" });
+  for (const projectId of [undefined, "", 0]) for (const ask of [...Object.values(OPERATION_READERS), execution.listApprovals]) await assert.rejects(ask({ studioRoot, projectId, operationId: mine, by: "human", apply: true }), { code: "INVALID_SCHEMA" });
+  for (const by of [undefined, "agent"]) for (const ask of [execution.answerApproval, execution.takeBackApproval]) await assert.rejects(ask({ studioRoot, projectId: null, operationId: mine, digest: wanted.digest, answer: "once", by, apply: true }), { code: "PERMISSION_DENIED" });
+  // An error says nothing of the command.
+  const error = await execution.answerApproval({ studioRoot, projectId: null, operationId: mine, digest: "x", answer: "once", by: "human", apply: true }).catch((reason) => reason);
+  assert.ok(error.code === "DIRTY_CONFLICT" && !JSON.stringify(error).includes("MARKEDCOMMAND"));
 });

@@ -1,7 +1,7 @@
 // A host without a model: its agent does what the list says, by way of the gate
 // and of `beforeRequest`, as a real one has to.
 //   ["ask", { tokens, bytes, isSummary, stopReason }]    a request; `never: true` is one whose answer never comes
-//   ["do", action, function of the hands, arguments…]
+//   ["do", action, function of the hands, arguments…]    ["run", text, { directory, timeoutSeconds }]    a command
 //   ["tell", event]    ["wait", ms]    ["hang"]    ["end", outcome, reason]
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -36,6 +36,10 @@ export function fakeHost(steps, { onStep = () => {}, isStubborn = false, version
               count += 1;
               const said = await gate.enter({ callId: `c${count}`, tool: action, action }).then((hands) => hands[work](...args)).then(() => null, (error) => error.message);
               onStep("do", said);
+            } else if (kind === "run") {
+              count += 1;
+              const [text, more] = rest;
+              onStep("run", await gate.enter({ callId: `c${count}`, tool: "bash", action: "run", command: { text, ...more } }).then((hands) => hands.run()).catch((error) => ({ refused: error.message })));
             } else if (kind === "tell") onEvent(rest[0]);
             else if (kind === "wait") await Promise.race([delay(rest[0]), aborted]);
             else if (kind === "hang") await aborted;

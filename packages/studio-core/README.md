@@ -301,7 +301,7 @@ await upgradeContext({ studioRoot, to, apply: true });            // 旧版本�
 
 ## 任务（`src/execution/`）
 
-单独的入口。人写下的任务：做什么、可以改哪里、怎样算做完、依赖什么。存在 `.studio/db/execution.sqlite`，不能重建，要备份。放行的任务可以认领，得到自己的 Git 工作树。**现在不运行 Agent**，任务里写的命令也不运行。
+单独的入口。人写下的任务：做什么、可以改哪里、怎样算做完、依赖什么。存在 `.studio/db/execution.sqlite`，不能重建，要备份。放行的任务可以认领，得到自己的 Git 工作树。`startRun` 让 Pi 在里面工作，它要运行的命令先过策略，多数要问人。Studio 自己还不检查结果。
 
 ```ts
 import {
@@ -378,6 +378,11 @@ await startRun({ ...at, attemptId, host, model, runner });                   // 
 await readRun({ studioRoot, projectId, attemptId });                         // 事件、用量、会话在哪里、怎样结束
 await stopAttempt({ ...at, attemptId });                                     // 不管从哪里启动的；看过以后才说已经停下
 
+// 命令的审批。列表只读数据库，可以反复问；画面上要用 shownText 显示原文，它让看不见和相像的字符都看得出
+const [asked] = await listApprovals({ studioRoot, projectId });              // 等人回答的
+await answerApproval({ ...at, operationId: asked.operationId, digest: asked.digest, answer: "once" }); // 或 "run"、"no"；digest：人看到的那一个
+await takeBackApproval({ ...at, operationId });                              // 收回 "run"
+
 // 给运行者用；runAttempt 从头到尾做完。返回 "late" 时尝试已经不归它，要马上停下
 const run = await startAttempt({ studioRoot, attemptId, fence });            // 做任何事之前；run.env 要传给它启动的每个进程
 await renewLease({ studioRoot, attemptId, fence });                          // LEASE_SECONDS 之内
@@ -387,6 +392,7 @@ await endAttempt({ studioRoot, attemptId, fence, outcome: "failed", used: { minu
 - 一个项目同时只有一次会写的尝试（`WRITERS_PER_PROJECT`）。
 - 租约过期不证明进程已经结束。不能证明时是 `quarantined`，要人决定（[ADR-0051](../../docs/architecture/m4/adr/0051-leases-and-reconciling.md)）。
 - 工作树不是沙箱。它在 `<仓库>-worktrees/` 里，与人的仓库共用对象和分支。
+- 与任务的检查命令逐字节相同的命令直接运行，其余都问人（[ADR-0056](../../docs/architecture/m4/adr/0056-operations-and-approvals.md)）。检查命令运行的是模型写的代码，所以审批防误操作，不防存心绕过。
 - 需要 Git 2.40 或更高。不运行仓库的 hook、文件监视程序和 filter；LFS 的文件只有指针。
 
 | 文件 | 内容 |
@@ -395,11 +401,14 @@ await endAttempt({ studioRoot, attemptId, fence, outcome: "failed", used: { minu
 | `attempt-records.ts` | 尝试在数据库里的每一步；`attemptFor` 决定谁能看 |
 | `attempt-rules.ts` | 限额怎样分，凭什么说进程已经结束；纯函数 |
 | `steps.ts` | outbox 里要在数据库以外做的事，快照 |
-| `git.ts` | 怎样运行 Git，一个仓库能不能有工作树 |
+| `git.ts` | 怎样运行 Git，一个仓库能不能有工作树，命令前后仓库有什么不同（[ADR-0058](../../docs/architecture/m4/adr/0058-after-a-command.md)） |
 | `work-tree.ts` | 工作树的建立、检查和删除，里面有什么是别处没有的 |
 | `runs.ts` | 运行的预览、启动、读取和停止，运行者写下的每一步（[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)） |
 | `runner.ts` | 运行者：从取得租约到最后一句话，限额，听人的停止 |
 | `gate.ts`、`gate-rules.ts` | 关卡：哪类操作、哪个文件可以，按真正指向的地方判断（[ADR-0053](../../docs/architecture/m4/adr/0053-the-gate.md)） |
+| `command-rules.ts` | 一条命令作为数据，策略，允许、问人还是拒绝，怎样显示；纯函数（[ADR-0056](../../docs/architecture/m4/adr/0056-operations-and-approvals.md)） |
+| `operations.ts` | 命令在数据库里的每一步：问、回答、用掉、结束 |
+| `commands.ts` | 运行者怎样等人、启动和结束命令，查看留下了什么（[ADR-0057](../../docs/architecture/m4/adr/0057-running-commands.md)） |
 | `search.ts` | 给模型用的搜索，模式可以中途打断 |
 | `handoff.ts` | 告诉模型的全部文字；纯函数，有版本（[ADR-0054](../../docs/architecture/m4/adr/0054-handoff.md)） |
 | `processes.ts` | 这台机器上有哪些进程，哪些与一次尝试有关，怎样结束它们 |
@@ -511,7 +520,7 @@ npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [-
 npm run --silent studio -- session new-log --studio <根目录> [--apply]                             # 只在 .studio/local/sessions 丢失时用
 ```
 
-任务和尝试。认领只建工作树；`task run` 才让 Pi 在里面工作，用付费模型会花钱。验收条件里的命令现在还不运行（[ADR-0047](../../docs/architecture/m4/adr/0047-tasks.md)、[ADR-0049](../../docs/architecture/m4/adr/0049-claims-and-limits.md)、[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)）：
+任务和尝试。认领只建工作树；`task run` 才让 Pi 在里面工作，用付费模型会花钱。它可以直接运行验收条件里的命令，别的命令等人回答（[ADR-0047](../../docs/architecture/m4/adr/0047-tasks.md)、[ADR-0049](../../docs/architecture/m4/adr/0049-claims-and-limits.md)、[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)）：
 
 ```bash
 npm run --silent studio -- task create --from <文件> --project <项目 ID> --studio <根目录> [--apply]   # 列出全部内容，包括每个命令；打印任务的 ID
@@ -528,6 +537,10 @@ npm run --silent studio -- task attempts --studio <根目录> [--project <项目
 npm run --silent studio -- task attempt <尝试 ID> --studio <根目录> [--project <项目 ID>]              # 从什么开始，什么没有记录
 npm run --silent studio -- task run <尝试 ID> --model <提供方>/<模型> --studio <根目录> [--project <项目 ID>] [--apply]   # 先列出会告诉 Pi 的全部文字；加 --apply 才开始，命令结束后它继续
 npm run --silent studio -- task show-run <尝试 ID> --studio <根目录> [--project <项目 ID>]             # 发生了什么，用了多少，会话在哪里
+npm run --silent studio -- task approvals --studio <根目录> [--project <项目 ID>]                       # 哪些命令在等回答
+npm run --silent studio -- task approval <操作 ID> --studio <根目录> [--project <项目 ID>]              # 一条命令的全部，和怎样回答
+npm run --silent studio -- task answer <操作 ID> --digest <摘要> (--yes | --yes-for-run | --no) --studio <根目录> [--note <给 Pi 的一句话>] [--project <项目 ID>] [--apply]
+npm run --silent studio -- task take-back <操作 ID> --studio <根目录> [--project <项目 ID>] [--apply]    # 收回 --yes-for-run
 npm run --silent studio -- task stop <尝试 ID> --studio <根目录> [--project <项目 ID>] [--apply]
 npm run --silent studio -- task give-up <尝试 ID> --studio <根目录> [--project <项目 ID>] [--processes-gone] [--apply]
 npm run --silent studio -- task reconcile --studio <根目录> [--apply]                                  # 崩溃、重启或恢复旧备份之后

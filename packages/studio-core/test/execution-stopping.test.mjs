@@ -12,7 +12,7 @@ const until = async (isSo) => { for (let tries = 0; !await isSo(); tries += 1) {
 
 test("ST-403, RT02, W01: killed at any step, nothing runs again by itself, the ledger holds what was sent, and a person decides", { timeout: 240_000 }, async (t) => {
   async function every(offset) {
-    const { ready, claim, runAlone, attempts, reconcile, giveUp, run, read, sql } = await attemptSetting(t);
+    const { ready, claim, runAlone, gone, reconcile, giveUp, run, read, sql } = await attemptSetting(t);
     const id = await ready(LIMITS);
     const seen = [];
     for (let dieAt = offset; ; dieAt += 2) {
@@ -21,7 +21,7 @@ test("ST-403, RT02, W01: killed at any step, nothing runs again by itself, the l
       const { status, runId, log } = await runAlone(attempt, [["ask"], ["do", "change", "write", "src/b.txt", "new"], ["ask", { tokens: null }]], { dieAt });
       await until(() => /^(died|over)/.test(log().at(-1)));
       const last = log().at(-1);
-      await until(async () => (await attempts()).find((one) => one.attemptId === attemptId).fate !== "running");
+      await gone(attemptId);
       const { attempt: found, run: known } = await run(attemptId);
       const step = `${dieAt}, ${last}, ${found.status}, ${found.standing}`;
       if (last.startsWith("over")) {
