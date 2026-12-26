@@ -21,12 +21,12 @@
 | 小界面（M3 之前，用户 2026-12-25 决定） | PASS | 三步都已通过主管审计和 Linux CI；用户 2026-12-25 同意继续下一步，没有试用；见 [ui/status.md](ui/status.md) |
 | M3 Runtime/Context | PASS | ST-301 至 ST-305 都已通过主管审计，用户已接受；工具审批移到 M4；见 [m3/acceptance.md](m3/acceptance.md)、[m3/status.md](m3/status.md)；工具审批移到 M4 |
 | M4 Task/Workflow/Verification | PASS | ST-401 至 ST-407 都已通过主管审计，用户已接受；见 [m4/acceptance.md](m4/acceptance.md)、[m4/status.md](m4/status.md)；另含从 M2 移来的写租约和快照（W01、W02），从 M3 移来的工具审批、取消与崩溃（RT03，RT02、RT04 的一部分） |
-| M5 Workbench | 计划待用户同意 | 见 [m5/status.md](m5/status.md) |
+| M5 Workbench | RUNNING | 见 [m5/status.md](m5/status.md) |
 | M6 集成/稳定性 | BLOCKED | 依赖 M5 |
 
 M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。M0 和 M1 的 Linux CI 都已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：M4 的 Linux CI 已通过；由用户决定用真实模型试一次、试用，或开始 M5（[acceptance.md](m4/acceptance.md)）。每次恢复先核查实际 git 状态。
+**下一动作**：M5 第 0 步，合并上游（[m5/status.md](m5/status.md)）。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
