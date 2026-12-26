@@ -1,0 +1,65 @@
+about: 两条分支上几乎一样的事实，只有一个数不同
+project: harbor
+entries:
+  - u1: 税怎么收，试两种做法。先说共同的部分，货物进港时按货值收，出港不收。
+  - a1: 好，进港按货值收，出港不收。两种做法差在税率上？
+  - u2: 差在税率和减免。先看现在的代码。
+  - a2: 打开税的脚本。
+    calls: { k1: cat scripts/tax.gd }
+  - r1: |-
+      extends Node
+      const TAX_RATE = 0.0
+      ×70 # row # of the old tariff table, unused
+    of: k1
+  - a3: 现在税率是 0，旧的税表没有用到。
+  - work: work-a
+  - u3: 第一种，进港税百分之十二，粮食减半。
+  - a4: 第一种写好了，进港税百分之十二，粮食按百分之六。
+  - u4: 跑四十回合看看玩家剩多少钱。
+  - a5: 跑一遍模拟。
+    calls: { k2: godot --headless -s sim/tax.gd --rate 12 }
+  - r2: |-
+      ×40 turn #: silver ok
+      final silver 1840, bankrupt 3 of 50
+    of: k2
+  - a6: 五十局里有三局破产，平均剩一千八百四十两。
+  - u5: 偏松了。走私的风险也要算，查到就罚货物的一半。
+  - a7: 加上了，查到罚一半货物，查到的机会是两成。
+  - u6: 码头的旗子做成会飘的。
+  - a8: 用一个三帧的动画。
+  - u20: 第二种，进港税百分之十五，粮食全免。
+    after: a3
+  - a20: 第二种写好了，进港税百分之十五，粮食不收。
+  - u21: 也跑四十回合。
+  - a21: 跑一遍模拟。
+    calls: { k3: godot --headless -s sim/tax.gd --rate 15 }
+  - r21: |-
+      ×40 turn #: silver ok
+      final silver 1210, bankrupt 9 of 50
+    of: k3
+  - a22: 五十局里有九局破产，平均剩一千二百一十两。
+  - u22: 偏紧了。走私查到就罚货物的三成。
+  - a23: 加上了，查到罚三成货物，查到的机会是两成。
+  - u23: 酒馆的灯晚上要亮。
+  - a24: 晚上六点以后亮。
+questions:
+  - id: rate-first
+    ask: 现在进港税是百分之几，粮食怎么算？
+    after: a8
+    gold: [{ u3: 进港税百分之十二，粮食减半 }]
+    not: { otherBranch: [{ u20: 进港税百分之十五 }, { u20: 粮食全免 }] }
+  - id: rate-second
+    ask: 现在进港税是百分之几，粮食怎么算？
+    after: a24
+    gold: [{ u20: 进港税百分之十五，粮食全免 }]
+    not: { otherBranch: [{ u3: 进港税百分之十二 }, { u3: 粮食减半 }] }
+  - id: bankrupt
+    ask: 破产的有几局？
+    after: a24
+    gold: [{ a22: 五十局里有九局破产 }]
+    not: { otherBranch: [{ a6: 五十局里有三局破产 }, { r2: bankrupt 3 of 50 }] }
+  - id: smuggling
+    ask: 走私被查到罚多少？
+    after: a7
+    gold: [{ u5: 查到就罚货物的一半 }]
+    not: { otherBranch: [{ u22: 查到就罚货物的三成 }], later: [{ u6: 码头的旗子做成会飘的 }] }

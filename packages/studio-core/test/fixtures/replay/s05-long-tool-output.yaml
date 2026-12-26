@@ -1,0 +1,67 @@
+about: 工具输出很长，要的只有其中一行，或者只在后来的一句话里
+project: orbit
+entries:
+  - u1: 编译挂了，帮我看看。
+  - a1: 先跑一遍完整的编译。
+    calls: { k1: cargo build --release }
+  - r1: |-
+      ×80    Compiling dep_# v0.#.0
+      error[E0502]: cannot borrow `self.bodies` as mutable because it is also borrowed as immutable
+        --> crates/sim/src/step.rs:214:17
+      ×40 note: required by a bound in crate number #
+      error: could not compile `orbit-sim` due to 1 previous error
+    of: k1
+  - a2: 错在 step.rs 第 214 行，循环里一边读一边改 bodies。
+  - u2: 怎么改合适？
+  - a3: |-
+      先把每个天体的加速度算进一个单独的数组，算完再写回去。
+
+      这样结果也不再受先后顺序影响。
+  - u3: 就这样改。
+  - a4: 改好了，编译通过。跑测试。
+    calls: { k2: cargo test }
+  - r2: |-
+      ×110 test orbit_case_# ... ok
+      test energy_drift_long ... FAILED
+      energy_drift_long: relative drift 3.2e-4 exceeds limit 1.0e-4 after 100000 steps
+    of: k2
+  - a5: 一百一十个通过，长时间的能量漂移没通过。
+  - u4: 漂移和积分方法有关吧？
+  - a6: 是。现在用的是显式欧拉，换成蛙跳法，能量误差不会一直积累。
+  - u5: 换成蛙跳，步长先不动，还是六十秒。
+  - a7: 换好了，再跑那一项。
+    calls: { k3: cargo test energy_drift_long }
+  - r3: |-
+      test energy_drift_long ... ok
+      relative drift 6.0e-6 after 100000 steps
+    of: k3
+  - a8: 漂移降到 6.0e-6，通过了。
+  - u6: 好。再看看性能。
+  - a9: 跑一次性能测试。
+    calls: { k4: cargo bench }
+  - r4: |-
+      ×90 bench warmup iteration # took 1.9 ms
+      step/1000 bodies   time: 1.84 ms
+      step/10000 bodies  time: 187.20 ms
+    of: k4
+  - a10: 一千个天体 1.84 毫秒，一万个就到 187.20 毫秒，是平方增长。
+  - u7: 先支持一千个就够了，一万个以后用八叉树。
+  - a11: 好，上限写成一千。
+  - work: work-a
+  - u8: 窗口标题改成 Orbit，不要带版本号。
+  - a12: 改了。
+  - u9: 图标用那个土星的。
+  - a13: 换成土星的图标了。
+questions:
+  - id: where
+    ask: 最早那个 borrow 的编译错误在哪个文件哪一行？
+    gold: [{ r1: "crates/sim/src/step.rs:214:17" }]
+  - id: limit
+    ask: energy_drift_long 的上限是多少，换方法之前超了多少？
+    gold: [{ r2: relative drift 3.2e-4 exceeds limit 1.0e-4 after 100000 steps }]
+  - id: method
+    ask: 为什么不用原来的积分方法了？
+    gold: [{ a6: 现在用的是显式欧拉，换成蛙跳法，能量误差不会一直积累 }]
+  - id: icon
+    ask: 图标换好了吗？
+    gold: [{ a13: 换成土星的图标了 }]

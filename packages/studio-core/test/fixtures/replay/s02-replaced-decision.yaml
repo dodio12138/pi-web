@@ -1,0 +1,63 @@
+about: 决定后来被换掉，有的写了标注，有的没有
+project: harbor
+entries:
+  - u1: 存档格式定一下。先用 JSON，方便我手改。
+  - a1: 好，存档用 JSON，放在 user://saves，每个存档一个文件。
+  - u2: 自动存档每五回合一次。
+  - a2: 记下了，自动存档每五回合一次。手动存档不限次数。
+  - u3: 看看现在存一次要多久。
+  - a3: 我测一下。
+    calls: { k1: godot --headless -s bench/save.gd }
+  - r1: |-
+      save bench, json
+      ×60 run #: 412 ms, 8.1 MB
+      median 412 ms
+    of: k1
+  - a4: 中位数 412 毫秒，8.1 MB。回合结束时会明显卡一下。
+  - u4: 太慢了。那就不用 JSON 了，存档改成 SQLite，一个文件放全部存档。
+  - a5: |-
+      存档改成 SQLite。好处是只写变化的部分。
+
+      手改不方便了，我加一个导出命令补上。
+  - u5: 可以。
+  - a6: 写好了，再测一次。
+    calls: { k2: godot --headless -s bench/save.gd --sqlite }
+  - r2: |-
+      save bench, sqlite
+      ×60 run #: 23 ms, 0.4 MB written
+      median 23 ms
+    of: k2
+  - a7: 中位数 23 毫秒，写了 0.4 MB。
+  - u6: 很好。既然这么快，自动存档改成每回合都存。
+  - a8: 改成每回合自动存档，只保留最近二十份。
+  - u7: 语言呢？先只做中文。
+  - a9: 好，先只做中文，文字都放在一个表里，以后好翻译。
+  - u8: 等等，itch 上英文玩家多，首发就要中英两种。
+  - a10: 那么首发中英两种，英文由你审。
+  - u9: 对。接着说声音，海浪声要能关掉。
+  - a11: 设置里加了三个滑块，音乐、音效、环境声，海浪属于环境声。
+  - u10: 音乐先空着。
+  - a12: 好，音乐一栏先不显示。
+  - work: work-b
+  - u11: 船只碰撞不要做物理，用格子判断。
+  - a13: 用格子判断，一格一条船。
+notes:
+  - { id: n1, at: { u1: 先用 JSON，方便我手改 }, text: 存档用 JSON, kind: decision, state: confirmed }
+  - { id: n2, at: { u4: 存档改成 SQLite，一个文件放全部存档 }, text: 存档用 SQLite, kind: decision, state: confirmed, supersedes: [n1] }
+  - { id: n3, at: { u8: 首发就要中英两种 }, text: 首发语言, kind: requirement, state: confirmed }
+questions:
+  - id: format
+    ask: 存档现在是什么格式？
+    gold: [{ u4: 存档改成 SQLite，一个文件放全部存档 }]
+    replaced: [{ old: { u1: 先用 JSON，方便我手改 }, new: { u4: 存档改成 SQLite，一个文件放全部存档 } }]
+  - id: autosave
+    ask: 自动存档多久一次？
+    gold: [{ u6: 自动存档改成每回合都存 }]
+    replaced: [{ old: { u2: 自动存档每五回合一次 }, new: { u6: 自动存档改成每回合都存 } }]
+  - id: languages
+    ask: 上架要准备哪几种语言？
+    gold: [{ u8: 首发就要中英两种 }]
+    replaced: [{ old: { u7: 先只做中文 }, new: { u8: 首发就要中英两种 } }]
+  - id: speed
+    ask: 换格式以后存一次快了多少？把前后两个数都列出来。
+    gold: [{ a4: 中位数 412 毫秒，8.1 MB }, { a7: 中位数 23 毫秒，写了 0.4 MB }]

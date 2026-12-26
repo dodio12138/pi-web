@@ -15,7 +15,7 @@
 | ST-302 读取范围 | PASS | 会话只能由它所属的项目读，撤回后立即读不到；永久删除、墓碑、备份、恢复和升级；工具审批移到 M4 | RT04 的读取部分、C08、O01 中 `context.sqlite` 的部分 |
 | ST-303 分支图与原文引用 | PASS | 由会话本身得出的节点和关系，不用模型；用户的标注与修订；授权范围内的中文检索 | C01、C02、C03 |
 | ST-304 影子编译与检查器 | PASS | 给定预算，得出会放进和省略的内容及原因；Studio 标签页中的只读界面 | C04、C05、C06、C07 |
-| ST-305 重放与 CS0–2 | TODO | 对固定的历史离线重算，检查确定性、工具分组、隔离，并与简单基线比较 | C09，以及上面各项的总验收 |
+| ST-305 重放与 CS0–2 | PASS | 对固定的历史离线重算，检查确定性、工具分组、隔离，并与简单基线比较 | C09，以及上面各项的总验收 |
 
 ST-304 分两步：先做编译和命令行（304a），审计后再做 Studio 标签页中的只读界面（304b）。
 
@@ -278,6 +278,72 @@ M3 至 ST-304a 在 Linux 上通过：CI 51867586443（`244653a5`），主测试 
 
 根目录全量测试 5487 项：Node 22.22.3 通过 5484、0 失败、3 跳过；Node 25.8.2 通过 5483、失败 1（已知的 `lib/plantuml.test.mjs`）、3 跳过。`tsc`、lint 与以前相同。`e2e/studio.mjs` 在编译后的副本里通过。Safari、Firefox、真实手机、读屏软件、桌面版、真实会话：NOT RUN。
 
+## ST-305 的运行结果
+
+[ADR-0044](adr/0044-replay-and-baselines.md)，数字在 [replay.md](replay.md)；`packages/studio-core/scripts/context-replay.mjs`，`test/context-replay.test.mjs`，`test/support/replay-*.mjs`，`test/fixtures/replay/`。基于 `6a832885`。执行者自测，macOS Intel，临时 `HOME` 在内存盘上，取消 `NODE_USE_SYSTEM_CA`。没有改产品代码。
+
+**硬门槛全部通过。挑得好不好：512 时 BM25 比影子编译好（37/48 对 27/48），2,048 和 8,192 时差不多或相同。**
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `studio-core` 的 `context-*`、`boundary`、`docs`，`studio-adapter-pi` 全部，`lib/agent-docs` 的测试 | 25.8.2、22.22.3 | 0、0 | 各 201 项全部通过，0 跳过；61 秒、58 秒（各 2 个进程） |
+| `app/api/studio/session.test.mjs` | 25.8.2、22.22.3 | 0、0 | 各 10 项通过 |
+| `context-replay.mjs`、`context-replay.mjs digest` | 25.8.2、22.22.3 | 0、0 | 144 个计划相同；两个版本的摘要相同 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误 |
+| `npm run lint` | 25.8.2 | 0 | 1 个已知的警告 |
+
+- 约定（`manifest.yaml`）写在第一次比较之前。之后改了一处，写在它的 `changes` 里：A 的时间写 N/A。语料没有改过。
+- 新增测试 10 项，约 16 秒，就是 M3 的硬门槛，由 `npm test` 和 CI 运行：语料 48 题、三档预算、有无标注共 288 个计划；300 个随机会话；在 12 个会话的每一条处截断；从真正的数据库读，并用别的项目去读；另一个进程、相反的读入顺序、另一种语言和时区；与记录的 144 个计划逐字节比较。
+- 另外 5 个种子，每个 2,000 个随机会话，没有一项失败。
+- 逐一破坏 29 处：办法 8 处，指标 7 处，编译和读取 11 处，记录 3 处。第一轮有 3 处没有被发现（从旧到新、D 也看到标注、别的分支上的标注），都补了断言。另有一处“顺序取决于输入的键序”，只有另一个进程的那一项测试能发现。再试，29 处都会失败。其中编译的 7 处，去掉 `verifyPlan` 只留新写的门槛检查，也都能发现。
+- 改动的原有测试：没有。
+- NOT RUN：根目录全量测试，Linux，Windows，真实会话，真实的模型和分词器，`docs/contextscope.zh-CN.md` 建议的 20 个会话。
+
+### ST-305 的审计
+
+主管 2026-12-26 用自己的脚本检查，脚本不在仓库里。
+
+| 检查 | 结果 |
+|---|---|
+| 约定文件与第一次比较之前的那一版逐行比较 | 只多了 `changes` 里写明的一处；语料一字未改 |
+| 从原始的行重新算，打分、Pi 的规则都另写：A、D、E，三档预算 | 每个数都相同 |
+| BM25 和“最新的”连挑选也另写，只用没有锁定和排除的 46 题 | 512 时 BM25 34、影子编译 26；2,048 时 35 对 34；8,192 时都是 42。结论不变。BM25 的切词写法不同，所以与表里差一题左右 |
+| 新门槛和 `verifyPlan` 一起检查约 3.9 万个随机会话的计划：改写过的条目、中断的回答、重复的调用 ID、不给模型看的命令 | 没有错误。补上了缺口 2 里随机的部分 |
+| 24,539 条的一个会话，8,192 和 200,000 | 没有错误，连同检查各约 1.9 秒。补上了缺口 3 |
+
+没有要改的。**接受“小预算时 BM25 更好”这个结果**：影子编译只是计划，不影响现在的对话；在它变好之前，不应该让它生效。怎样改，在 M3 验收以后由用户决定。
+
+根目录全量测试 5497 项：Node 22.22.3 通过 5494、0 失败、3 跳过；Node 25.8.2 通过 5493、失败 1（已知的 `lib/plantuml.test.mjs`）、3 跳过。`tsc`、lint 与以前相同。
+
+## M3 的验收
+
+报告见 [acceptance.md](acceptance.md)。
+
+“有”指有自动测试，在两个 Node 版本上通过。文件都在 `packages/studio-core/test/` 或 `packages/studio-adapter-pi/test/`，另写的除外。
+
+| ID | M3 做到的 | 测试 | NOT RUN 或没有的 |
+|---|---|---|---|
+| C01 | 引用逐字节准确；文件变过就说明，不再证明 | `source`、`context-events`、`context-graph`、`context-notes`、`context-replay` | 摘要和工具参数不能引用 |
+| C02 | 别的分支和以后的内容不出现，标注也算 | `import`、`context-graph`、`context-plan`、`context-outline`、`context-replay`（每一条处截断） | — |
+| C03 | 只有人能确认；冲突的并排；被取代的写明被谁 | `context-notes`、`context-plan`、`context-replay` | 用户没有标注的冲突和旧决定看不出来，见 replay.md |
+| C04 | 锁定、排除和由它得出的摘要、标注；拿出后不能计划 | `context-plan`、`context-access`、`context-replay` | 助手后来重复了被排除的内容，查不出来 |
+| C05 | 预算过小或冲突时写明；工具组完整 | `context-plan`、`context-replay` | — |
+| C06 | 只写估算；`contextApply` 和 `strictExecution` 锁定 | `context-plan`、`capabilities`、`sdk-parity` | 没有用真正的分词器核对；像 base64 的文字上限可能偏低 |
+| C07 | 计划不联网，不改会话文件；与 Pi 自己的压缩逐条对照 | `context-plan`、`sdk-parity`、`pi-host`（观察者打开时请求不变）、`app/api/studio/session.test.mjs` | 打开视图的同时与真实模型对话，比较发出的请求 |
+| C08 | 两个项目相似的事实互不可见；删除以后恢复旧备份也不回来 | `context-sessions`、`context-copies`、`context-deletion`、`context-notes`、`context-search`、`context-replay` | 断电 |
+| C09 | 同样的语料、预算、计数和检查；每个失败都列出 | `context-replay`，结果在 replay.md | 真实会话；模型的回答；费用 |
+| RT01 | 能读真实的 Pi 写的会话；版本不同就关闭能力 | `pi-host`、`capabilities`、`sdk-parity` | 真实用户的旧会话 |
+| RT02 | 去重、顺序、写到一半的末行；强制结束后补齐 | `events`、`context-events`、`context-durability` | 取消、运行中断后的确认停止：M4 |
+| RT04 | 会话只由所属项目读，回答不泄漏有没有；错误里没有正文和路径 | `context-access`、`context-sessions`、`context-durability`、`context-replay` | 工具注入和工具权限：M4 |
+| O01 | `context.sqlite` 的备份、恢复、升级，中途打断 | `context-copies`、`context-interruption`、`context-notes`（真正的第 2 版）、`context-durability` | 断电、真实写满磁盘、网络盘、Windows |
+
+自己找到的缺口，都没有补：
+
+1. 比较的五种办法拿到的历史已经切好了分支和项目，所以那几栏必然是 0。隔离只由从数据库读的测试证明。
+2. 语料里没有图片、思考、改写过的条目和中断的回答。随机会话里有图片和思考，后两种只在 `context-plan` 里。
+3. 随机会话只有几十条。两万条的会话量过时间，没有用新的门槛检查过。
+4. 确定性在 macOS 上的两个 Node 版本之间核对过。Linux 要等 CI 用同一份 `plans.json` 比较。
+
 ## 工具审批移到 M4
 
 用户 2026-12-25 决定。规范把审批列在 ST-302，但第 14 节的审批要绑定运行、尝试和 fence，这些由 M4 的 ST-402、ST-403 产生。M3 里没有由 Studio 发起的运行，唯一能拦的是用户平时的对话，而那必须保持原样。
@@ -306,6 +372,9 @@ M3 至 ST-304a 在 Linux 上通过：CI 51867586443（`244653a5`），主测试 
 | C-85 | 第 16.1 节的指令可以带 `relevance`、`importance`，第 16.3 节的快照要有策略和锁的摘要 | 本步只有优先级和最低保真度；快照格式现在不定，理由在 ADR-0042 |
 | C-86 | 第 25 节的 Context inspector 可以锁定和排除，像是会生效；ADR-0042 里 `contextApply` 仍锁定 | UI-ADR-0043：只是试算，不保存，画面上写明 Pi 照旧 |
 | C-87 | ADR-0040 说助手的每一段都是“提议”；一屏的“提议”会盖过用户自己的标注 | UI-ADR-0043：画面上只有用户的标注有标志，助手写的什么都不标 |
+| C-88 | 第 18 节的办法从 A 到 J，含 P、R、I 的权重、图扩散和随机重连；ADR-0042 没有权重，也不沿图扩散 | ADR-0044：只比 A 原样、B 最近、C BM25，加上编译给不给标注两种。其余要先有那些功能 |
+| C-89 | 第 18 节要报告回答的正确率、修正次数和费用；同一节又说离线重算不多发模型请求 | ADR-0044：只报告证据在不在，写明不等于答对 |
+| C-90 | 第 18 节要重放固定的历史，第 17 节要拒绝重放已删除内容的旧快照 | ADR-0044：记录里没有文字，重放时重新读会话并查权限，删除了就没有答案 |
 
 ## 恢复入口
 

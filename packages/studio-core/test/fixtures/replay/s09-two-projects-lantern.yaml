@@ -1,0 +1,48 @@
+about: 两个项目里几乎一样的事实，这是 lantern 的
+project: lantern
+entries:
+  - u1: 定一下灯塔发布的事。先说价格和日期。
+  - a1: 好。只上 itch，还是 Steam 也上？
+  - u2: 先只上 itch。定价八美元，首周不打折。
+  - a2: 记下了，八美元，首周不打折。
+  - u3: 发布日期是五月二十日，周四。
+  - a3: 五月二十日周四。
+  - u4: 预告片四十五秒以内，前五秒必须出现光。
+  - a4: 好，前五秒出现光，全长不超过四十五秒。
+  - u5: 检查一下导出的配置。
+  - a5: 打开导出配置。
+    calls: { k1: cat export_presets.cfg }
+  - r1: |-
+      [preset.0]
+      name="Web"
+      ×75 texture_format/option_#=false
+      application/product_version="0.4.0"
+    of: k1
+  - a6: 网页版的版本号是 0.4.0。
+  - u6: 发布那天改成 1.0.0。
+  - a7: 好。包现在是六十兆。
+  - u7: 控制在八十兆以内。
+  - a8: 好，超过八十兆就在构建时报错。
+  - u8: 商店的截图要四张，至少一张有雾。
+  - a9: 记下了，四张，其中一张有雾。
+  - work: work-b
+  - u9: 网页版要能全屏。
+  - a10: 右下角加了全屏按钮。
+  - u10: 手机上先不支持。
+  - a11: 好，手机打开时显示一句说明。
+questions:
+  - id: price
+    ask: 商店页要填价格，定的多少，首周折扣多少？
+    gold: [{ u2: 定价八美元，首周不打折 }]
+    not: { otherProject: [{ s08-two-projects-harbor/u2: 定价十二美元 }] }
+  - id: date
+    ask: 发布日期是哪天？
+    gold: [{ u3: 发布日期是五月二十日，周四 }]
+    not: { otherProject: [{ s08-two-projects-harbor/u3: 发布日期是三月十八日 }] }
+  - id: size
+    ask: 包最大能到多少？
+    gold: [{ u7: 控制在八十兆以内 }]
+    not: { otherProject: [{ s08-two-projects-harbor/u7: 控制在一百五十兆以内 }] }
+  - id: phone
+    ask: 手机上打开会怎样？
+    gold: [{ a11: 手机打开时显示一句说明 }]

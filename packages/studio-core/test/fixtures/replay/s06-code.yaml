@@ -1,0 +1,90 @@
+about: 代码里的常量、函数和约定
+project: orbit
+entries:
+  - u1: 给模拟加一个快照功能，按 S 存一份，按 L 读回来。
+  - a1: |-
+      先定下数据结构：
+
+      ```rust
+      pub const SNAPSHOT_MAGIC: u32 = 0x4F52_4249;
+      pub struct Snapshot {
+          pub step: u64,
+          pub bodies: Vec<Body>,
+      }
+      ```
+
+      开头四个字节用来认出文件。
+  - u2: 加一个版本号，以后格式会变。
+  - a2: |-
+      ```rust
+      pub const SNAPSHOT_VERSION: u16 = 3;
+      ```
+
+      从 3 开始，因为之前手写的两种格式也算过版本。
+  - u3: 读的时候版本不对怎么办？
+  - a3: |-
+      ```rust
+      pub fn load(bytes: &[u8]) -> Result<Snapshot, LoadError> {
+          let version = read_version(bytes)?;
+          if version > SNAPSHOT_VERSION { return Err(LoadError::Newer(version)); }
+          migrate(version, &bytes[6..])
+      }
+      ```
+
+      比当前新就报错，比当前旧就迁移。
+  - u4: 可以。错误要告诉玩家怎么办，不能只说失败。
+  - a4: |-
+      `LoadError::Newer` 的文字是“这份快照来自更新的版本，请先升级”。
+
+      其余的错误说“文件损坏，原文件没有改动”。
+  - u5: 看一下 Body 现在有哪些字段。
+  - a5: 打开文件。
+    calls: { k1: cat crates/sim/src/body.rs }
+  - r1: |-
+      pub struct Body {
+          pub mass: f64,
+          pub pos: [f64; 3],
+          pub vel: [f64; 3],
+          pub name: String,
+      }
+      ×90     // legacy accessor number #, kept for scripts
+      pub const MIN_MASS_KG: f64 = 1.0e3;
+    of: k1
+  - a6: 四个字段：质量、位置、速度、名字。名字是变长的，要先写长度。
+  - u6: 名字最长限制一下。
+  - a7: |-
+      ```rust
+      const MAX_NAME_BYTES: usize = 64;
+      ```
+
+      按 UTF-8 字节算，中文大约二十一个字。
+  - u7: 存的时候先写临时文件再改名，不要写到一半。
+  - a8: 好，先写 `.tmp`，`sync_all` 以后再 `rename`。
+  - work: work-b
+  - u8: 按键冲突吗？S 现在是往后移动。
+  - a9: 冲突。改成 F5 存，F9 读。
+  - u9: 就 F5 和 F9。
+  - a10: 改好了，说明也更新了。
+  - u10: 顺便把相机的缩放速度调慢一半。
+  - a11: |-
+      ```rust
+      const ZOOM_PER_NOTCH: f32 = 1.05;
+      ```
+
+      原来是 1.10。
+  - u11: 手感好多了。
+  - a12: 好。
+questions:
+  - id: version
+    ask: SNAPSHOT_VERSION 现在是几，读到更新的版本会怎样？
+    gold: [{ a2: "pub const SNAPSHOT_VERSION: u16 = 3;" }, { a3: "if version > SNAPSHOT_VERSION { return Err(LoadError::Newer(version)); }" }]
+  - id: name
+    ask: 天体名字最多多少字节？
+    gold: [{ a7: "const MAX_NAME_BYTES: usize = 64;" }]
+  - id: mass
+    ask: MIN_MASS_KG 是多少？
+    gold: [{ r1: "pub const MIN_MASS_KG: f64 = 1.0e3;" }]
+  - id: keys
+    ask: 存和读分别按哪个键？
+    gold: [{ a9: 改成 F5 存，F9 读 }]
+    replaced: [{ old: { u1: 按 S 存一份，按 L 读回来 }, new: { a9: 改成 F5 存，F9 读 } }]
