@@ -2,6 +2,8 @@ import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
+import type { NoteKind, NoteState } from "@/packages/studio-core/src/context/index";
+import type { StudioId } from "@/packages/studio-core/src/index";
 import type { AppliedSkills, BindingChange, PreviewApplyOptions, ProjectPreview } from "@/packages/studio-core/src/project/index";
 import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
@@ -52,9 +54,22 @@ const PLAN = {
 const PreviewRequest = strict(PLAN);
 /** Pi's ID of an entry or a session. */
 const HostId = Type.String({ minLength: 1, maxLength: 128 });
-const Targets = Type.Array(strict({ entry: HostId, node: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })) }), { maxItems: 500 });
+const Target = strict({ entry: HostId, node: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })) });
+const Targets = Type.Array(Target, { maxItems: 500 });
 /** What a plan of the next request goes by. */
 const TRIAL = { window: Type.Union([Type.Integer({ minimum: 1, maximum: 1e9 }), Type.Null()]), lock: Targets, exclude: Targets };
+const VIEW = { leaf: Type.Union([HostId, Type.Null()]), open: Type.Optional(HostId), ...TRIAL };
+/** What it has to look like is Studio's to say. */
+const NoteId = Type.Unsafe<StudioId<"note">>(Type.String({ minLength: 1, maxLength: 64 }));
+const NoteIds = Type.Array(NoteId, { maxItems: 100 });
+const Relinking = Type.Optional(strict({ add: NoteIds, remove: NoteIds }));
+const NOTE = { note: NoteId, apply: Type.Boolean(), view: Type.Optional(strict(VIEW)) };
+/** What a person says in a note. The kinds and states that there are, too, only Studio knows. */
+const Words = strict({
+  text: Type.Optional(Type.String({ maxLength: 65_536 })), kind: Type.Optional(Type.Union([Type.Unsafe<NoteKind>(Type.String({ maxLength: 32 })), Type.Null()])), state: Type.Optional(Type.Unsafe<NoteState>(Type.String({ maxLength: 32 }))),
+  followUp: Type.Optional(Type.Boolean()), supersedes: Relinking, contradicts: Relinking,
+});
+const Expected = Type.Integer({ minimum: 1 });
 const REQUESTS = {
   settings: Compile(strict({
     enabled: Type.Optional(Type.Boolean()),
@@ -77,8 +92,11 @@ const REQUESTS = {
   preview: Compile(PreviewRequest),
   session: Compile(Type.Union([
     strict({ cwd: Text, session: HostId, action: Type.Literal("add"), apply: Type.Boolean(), move: Type.Optional(Type.Boolean()), restart: Type.Optional(Type.Boolean()) }),
-    strict({ cwd: Text, session: HostId, action: Type.Literal("view"), leaf: Type.Union([HostId, Type.Null()]), open: Type.Optional(HostId), ...TRIAL }),
+    strict({ cwd: Text, session: HostId, action: Type.Literal("view"), ...VIEW }),
     strict({ cwd: Text, session: HostId, action: Type.Literal("entry"), leaf: HostId, entry: HostId, isPartly: Type.Boolean(), ...TRIAL }),
+    strict({ cwd: Text, session: HostId, action: Type.Literal("addNote"), ...NOTE, on: Target, change: Words }),
+    strict({ cwd: Text, session: HostId, action: Type.Literal("reviseNote"), ...NOTE, expected: Expected, change: Words }),
+    strict({ cwd: Text, session: HostId, action: Type.Literal("deleteNote"), ...NOTE, expected: Expected }),
   ])),
   apply: Compile(strict({ ...PLAN, digest: Type.String({ pattern: "^sha256:[0-9a-f]{64}$" }) })),
 };
@@ -329,7 +347,7 @@ export async function studioSession(settings: StudioSettings, body: unknown, sig
   const { cwd, session: hostSessionId, ...request } = parse(REQUESTS.session, body);
   const { place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
   const path = await sessionFile(hostSessionId, at);
-  return { body: await runContext({ ...request, studioRoot, projectId, hostSessionId, path }, request.action === "add" ? undefined : signal) };
+  return { body: await runContext({ ...request, studioRoot, projectId, hostSessionId, path }, request.action === "view" || request.action === "entry" ? signal : undefined) };
 }
 
 // Skills

@@ -240,13 +240,16 @@ html[data-skin="pixel"] .chat-input-textarea::placeholder {
 }
 
 /* Icon buttons everywhere else invert on hover: a lit sky-blue key with a navy icon.
-   !important beats the hover colors some components set inline from JS. */
-html[data-skin="pixel"] :is(button, [role="button"], a):has(> svg, > span > svg):not(:disabled):not([aria-disabled="true"]):not(.session-tree-session):not(.session-tree-group):not(.chat-run-action):not(.studio-row-main, .studio-fold-head, .studio-file):not(:is(.sidebar-header, .sidebar-files-section, .session-tree-session.is-selected) *):hover {
-  background: var(--hud-bar) !important;
-  color: var(--hud-bar-text) !important;
-}
-html[data-skin="pixel"] :is(button, [role="button"], a):has(> svg, > span > svg):not(:disabled):not([aria-disabled="true"]):not(.session-tree-session):not(.session-tree-group):not(.chat-run-action):not(.studio-row-main, .studio-fold-head, .studio-file):not(:is(.sidebar-header, .sidebar-files-section, .session-tree-session.is-selected) *):hover * {
-  color: inherit !important;
+   !important beats the hover colors some components set inline from JS. A finger does
+   not hover: what it touched last, or what came to lie there, would stay lit. */
+@media (hover: hover) {
+  html[data-skin="pixel"] :is(button, [role="button"], a):has(> svg, > span > svg):not(:disabled):not([aria-disabled="true"]):not(.session-tree-session):not(.session-tree-group):not(.chat-run-action):not(.studio-row-main, .studio-fold-head, .studio-file):not(:is(.sidebar-header, .sidebar-files-section, .session-tree-session.is-selected) *):hover {
+    background: var(--hud-bar) !important;
+    color: var(--hud-bar-text) !important;
+  }
+  html[data-skin="pixel"] :is(button, [role="button"], a):has(> svg, > span > svg):not(:disabled):not([aria-disabled="true"]):not(.session-tree-session):not(.session-tree-group):not(.chat-run-action):not(.studio-row-main, .studio-fold-head, .studio-file):not(:is(.sidebar-header, .sidebar-files-section, .session-tree-session.is-selected) *):hover * {
+    color: inherit !important;
+  }
 }
 
 /* Inside the sky-blue selected session row, row actions invert the other way. */

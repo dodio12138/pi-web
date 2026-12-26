@@ -261,6 +261,8 @@ export interface OutlineEntry {
   title: string | null;
   /** The tools that it calls, or the one whose result it is. */
   tools: string[];
+  /** The whole entry can be quoted, so a note can stand on it. */
+  isQuotable: boolean;
 }
 
 export interface Outline {
@@ -300,9 +302,12 @@ export async function readOutline({ host, entryId, ...request }: EntryOptions): 
     cutoffEntryId = id;
     if (role === null) continue;
     const text = parts.find((part) => part.kind === "text" && part.text.trim() !== "");
+    const texts = parts.filter((part) => part.kind === "text" && part.text !== "");
     entries.push({
       entryId: id, nodeId: nodeIdOf(sessionId, id, role === "other" ? "unknown" : role), role, author, isFixed: fixed !== undefined && role !== "summary", title: text?.kind === "text" ? titleOf(text.text) : null,
       tools: result ? [titleOf(result.name)] : parts.flatMap((part) => (part.kind === "toolCall" ? [titleOf(part.name)] : [])),
+      // As in `entryTree()`.
+      isQuotable: (role === "message" || role === "toolResult") && texts.length === 1 && (texts[0] as TextPart).text.isWellFormed(),
     });
   }
   await readFor(request, () => null);

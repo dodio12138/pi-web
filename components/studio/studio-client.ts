@@ -2,12 +2,13 @@ import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, Lo
 import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from "@/packages/studio-core/src/index";
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
-import type { ContextAnswer, ContextEntry, Trial } from "@/lib/studio-context-child";
+import type { ContextAnswer, ContextEntry, NoteAnswer, NoteFarewell, NoteRequest, Trial, ViewOf } from "@/lib/studio-context-child";
 import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 
 // Every request of the Studio tab and its settings (docs/agents/studio.md).
 // Types only from studio-core: its code belongs to the server.
 
+export type { ViewOf };
 export type { BindingOverview, FileOperation, FoundResource, ProjectOverview, ProjectPlan, SearchReport };
 
 export interface StudioSettingsView {
@@ -75,6 +76,8 @@ export interface BindRequest {
 
 /** `session`: Pi's ID of the open chat. */
 interface ChatRequest { cwd: string; session: string }
+/** What one action takes, apart from its name and from what every request here has. */
+type Of<Action extends NoteRequest["action"], Said extends string = "apply"> = ChatRequest & Omit<Extract<NoteRequest, { action: Action }>, "action" | Said>;
 
 /** Studio's own error, or one of the way there: `NETWORK` for no answer at all, `HTTP` for one that is not Studio's. */
 export interface ClientError {
@@ -130,8 +133,12 @@ export const studioApi = {
   preview: (body: PlanRequest) => post<StudioPreview>("preview", body),
   apply: (body: ApplyRequest) => post<ApplyAnswer>("apply", body),
   addChat: (body: ChatRequest & { move?: boolean; restart?: boolean }) => post<object>("session", { ...body, action: "add", apply: true }),
-  viewContext: (body: ChatRequest & Trial & { leaf: string | null; open?: string }, signal: AbortSignal) => post<ContextAnswer>("session", { ...body, action: "view" }, signal),
+  viewContext: (body: ChatRequest & ViewOf, signal: AbortSignal) => post<ContextAnswer>("session", { ...body, action: "view" }, signal),
   contextEntry: (body: ChatRequest & Trial & { leaf: string; entry: string; isPartly: boolean }, signal: AbortSignal) => post<ContextEntry>("session", { ...body, action: "entry" }, signal),
+  addNote: (body: Of<"addNote">) => post<NoteAnswer>("session", { ...body, action: "addNote", apply: true }),
+  reviseNote: (body: Of<"reviseNote">) => post<NoteAnswer>("session", { ...body, action: "reviseNote", apply: true }),
+  /** Without `apply` it only says what would go. */
+  deleteNote: (body: Of<"deleteNote", never>) => post<NoteFarewell>("session", { ...body, action: "deleteNote" }),
 };
 
 const choicesBody = (choices: Choices): { choices?: ConflictChoices } => {

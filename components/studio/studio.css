@@ -20,7 +20,7 @@
 .studio-panel [hidden] { display: none; }
 .studio-panel button:not([aria-disabled="true"]) { cursor: pointer; }
 .studio-panel [aria-disabled="true"] { cursor: default; }
-.studio-panel :is(button, input, pre):focus-visible {
+.studio-panel :is(button, input, textarea, select, pre):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -108,6 +108,8 @@ button.studio-row-main:hover { background: var(--bg-hover); }
 .studio-tag.is-waiting::before { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); content: ""; }
 .studio-icon-button { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 4px; min-width: var(--studio-target); height: var(--studio-target); padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--text-muted); font-size: 11px; }
 .studio-icon-button:not([aria-disabled="true"]):hover { background: var(--bg-hover); color: var(--text); }
+/* A finger does not hover: what came to lie under its last touch would look chosen. */
+@media (hover: none) { .studio-icon-button:not([aria-pressed="true"]):hover { background: none; } }
 .studio-icon-button.is-accent, .studio-icon-button.is-done { color: var(--accent); }
 .studio-icon-button[aria-pressed="true"] { background: var(--bg-selected); color: var(--text); }
 .studio-icon-button[aria-pressed="true"] .studio-kind { color: var(--accent); }
@@ -190,8 +192,9 @@ button.studio-file .studio-path, .studio-fold-head .studio-path { user-select: n
 .studio-meter > .is-used { background: repeating-linear-gradient(-45deg, var(--accent) 0 3px, transparent 3px 6px); }
 .studio-meter.is-wrong > .is-used { background: repeating-linear-gradient(-45deg, var(--warning) 0 3px, transparent 3px 6px); }
 .studio-room-problem, .studio-room .studio-room-problem { display: inline-flex; align-items: center; gap: 6px; color: var(--warning); }
-.studio-differences { display: flex; gap: 4px; margin-inline-start: auto; }
-.studio-differences .studio-icon-button { box-shadow: inset 0 0 0 1px var(--border); }
+.studio-filters, .studio-differences { display: flex; gap: 4px; }
+.studio-filters { margin-inline-start: auto; }
+.studio-filter { box-shadow: inset 0 0 0 1px var(--border); }
 
 .studio-context-list { position: relative; margin: 0; padding: 0; overflow-anchor: none; list-style: none; --studio-row: 36; }
 .studio-context-list > li { position: absolute; inset-inline: 0; }
@@ -203,18 +206,19 @@ button.studio-file .studio-path, .studio-fold-head .studio-path { user-select: n
 .studio-sign-mark { flex-shrink: 0; color: var(--text-muted); }
 .studio-sign-mark.is-out { color: var(--text-dim); }
 .studio-blocked { display: inline-flex; flex-shrink: 0; margin-inline: -1px; color: var(--warning); }
-.is-left-out :is(.studio-name, .studio-tool) { color: var(--text-dim); }
+.is-left-out > :is(.studio-context-row, .studio-part) :is(.studio-name, .studio-tool) { color: var(--text-dim); }
 .studio-tool { flex-shrink: 0; max-width: 40%; overflow: hidden; color: var(--text-muted); font-family: var(--font-mono); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.studio-flag { display: inline-flex; flex-shrink: 0; color: var(--text-muted); }
+.studio-flag:not(button) { display: inline-flex; flex-shrink: 0; color: var(--text-muted); }
 .studio-flag.is-confirmed { color: var(--accent); }
 .studio-flag:is(.is-conflict, .is-disputed) { color: var(--warning); }
-.studio-picks { display: inline-flex; flex-shrink: 0; }
+.studio-flag.is-failed { color: var(--danger); }
+.studio-picks { display: inline-flex; flex-shrink: 0; align-items: center; }
 .studio-picks .studio-icon-button[aria-pressed="true"] { color: var(--accent); }
 /* What is set can always be seen, the rest where the pointer or the focus is. */
 .studio-row-picks { flex-shrink: 0; opacity: 0; }
-.studio-row-picks.is-set, .studio-row-picks:focus-within, :is(.studio-context-row, .studio-parts li):is(:hover, :focus-within) > .studio-row-picks { opacity: 1; }
-.studio-row-picks.is-set .studio-icon-button[aria-pressed="false"] { opacity: 0; }
-:is(.studio-context-row, .studio-parts li):is(:hover, :focus-within) > .studio-row-picks .studio-icon-button { opacity: 1; }
+.studio-row-picks.is-set, .studio-row-picks:focus-within, :is(.studio-context-row, .studio-part):is(:hover, :focus-within) > .studio-row-picks { opacity: 1; }
+.studio-row-picks.is-set .studio-icon-button:not(.is-on) { opacity: 0; }
+:is(.studio-context-row, .studio-part):is(:hover, :focus-within) > .studio-row-picks .studio-icon-button { opacity: 1; }
 .studio-detail { display: flex; flex-direction: column; gap: 8px; padding: 2px 8px 12px 49px; font-size: 12px; line-height: 1.5; }
 .studio-detail-head { display: flex; align-items: center; gap: 4px; min-height: var(--studio-target); }
 .studio-detail-head > p { display: flex; flex: 1; flex-wrap: wrap; gap: 0 12px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
@@ -223,15 +227,38 @@ button.studio-file .studio-path, .studio-fold-head .studio-path { user-select: n
 .studio-detail-picks { display: none; }
 .studio-detail > .studio-problem { margin: 0; }
 .studio-parts, .studio-context-notes { margin: 0; padding: 0; list-style: none; }
-.studio-parts > li { display: flex; align-items: center; gap: 8px; min-height: var(--studio-target); }
+.studio-part { display: flex; align-items: center; gap: 8px; min-height: var(--studio-target); }
 .studio-parts .studio-name { flex: 1; }
 .studio-context-notes { display: flex; flex-direction: column; gap: 8px; }
-.studio-context-notes > li { display: flex; gap: 8px; }
-.studio-context-notes > li > div { min-width: 0; }
-.studio-context-notes .studio-flag { height: 16px; align-items: center; }
-.studio-context-notes p { margin: 0; }
+.studio-context-notes > li { display: flex; gap: 4px; }
+.studio-context-notes > li > button { margin-block: -6px; margin-inline-start: -6px; }
+.studio-context-notes > li > :last-child:not(button) { flex: 1; min-width: 0; }
+.studio-note-text p { margin: 0; }
 .studio-text.is-over { color: var(--text-muted); text-decoration: line-through; }
-.studio-context-notes blockquote { max-height: 96px; margin: 4px 0 0; padding-inline-start: 8px; overflow: auto; border-inline-start: 2px solid var(--border); color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.studio-part ~ .studio-note-text { padding: 0 0 6px 18px; }
+[dir="rtl"] .studio-part ~ .studio-note-text { padding: 0 18px 6px 0; }
+.studio-part ~ .studio-note-form { margin-bottom: 8px; }
+/* What a person writes, where it belongs. */
+.studio-note-form, .studio-note-theirs { display: flex; flex-direction: column; gap: 8px; }
+.studio-note-form p { margin: 0; }
+.studio-note-form textarea.studio-input { flex: none; width: 100%; max-width: none; height: auto; padding: 6px 10px; line-height: 20px; resize: none; field-sizing: content; min-height: 34px; max-height: 180px; }
+.studio-note-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.studio-note-states { display: inline-flex; }
+.studio-note-states + .studio-note-state { margin-inline: 4px auto; color: var(--text-muted); }
+.studio-note-form .studio-icon-button[aria-pressed="true"] { color: var(--accent); }
+.studio-note-save { margin-inline-start: auto; }
+.studio-note-theirs { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.studio-note-kind { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
+.studio-note-kind select { flex: 0 1 180px; font-size: 12px; }
+.studio-note-others { max-height: 180px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.studio-note-others > li:not(.studio-more) { display: flex; align-items: center; gap: 8px; min-height: var(--studio-target); }
+.studio-note-others .studio-name { flex: 1; }
+.studio-note-others .studio-icon-button + .studio-icon-button { margin-inline-start: -8px; }
+.studio-note-farewell { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; }
+.studio-note-farewell > .studio-icon-button { margin-inline-start: -6px; }
+.studio-note-farewell > div { flex: 1 1 200px; }
+.studio-note-farewell .studio-note-line { gap: 8px; margin-top: 6px; }
+.studio-note-text blockquote { max-height: 96px; margin: 4px 0 0; padding-inline-start: 8px; overflow: auto; border-inline-start: 2px solid var(--border); color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .studio-context-foot { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 8px 0; color: var(--text-muted); font-size: 12px; }
 
 @media (max-width: 640px), (pointer: coarse) {
@@ -241,14 +268,15 @@ button.studio-file .studio-path, .studio-fold-head .studio-path { user-select: n
   .studio-detail { padding-inline-start: 16px; }
   /* No pointer to rest on a row: its buttons are in what opens under it. */
   .studio-context-row > .studio-row-picks:not(.is-set), .is-open > .studio-context-row > .studio-row-picks { display: none; }
-  .studio-context-row > .studio-row-picks .studio-icon-button[aria-pressed="false"] { display: none; }
-  .studio-parts > li > .studio-row-picks, .studio-parts > li > .studio-row-picks .studio-icon-button { opacity: 1; }
+  .studio-context-row > .studio-row-picks .studio-icon-button:not(.is-on) { display: none; }
+  .studio-part > .studio-row-picks, .studio-part > .studio-row-picks .studio-icon-button { opacity: 1; }
   .studio-detail-picks { display: inline-flex; }
   .studio-search, .studio-input { height: 44px; }
+  .studio-note-form textarea.studio-input { min-height: 44px; padding-block: 11px; }
   .studio-segments { height: 46px; }
   .studio-conflict + .studio-conflict, .studio-group-head + .studio-files { margin-top: 8px; }
   /* iOS zooms into a field with smaller text. */
-  .studio-input, .studio-input.is-mono, .studio-search input { font-size: 16px; }
+  .studio-input, .studio-input.is-mono, .studio-search input, .studio-note-kind select { font-size: 16px; }
 }
 @container (max-width: 420px) {
   .studio-newer { display: none; }
@@ -261,7 +289,7 @@ button.studio-file .studio-path, .studio-fold-head .studio-path { user-select: n
 /* Pixel HUD skin (app/skin-pixel.css). Its font has one size, 12px: any other,
    and any made-up bold, smears the strokes of Chinese into each other. */
 html[data-skin="pixel"] .studio-panel, html[data-skin="pixel"] .studio-panel * { font-size: 12px; font-weight: 400; }
-html[data-skin="pixel"] .studio-panel :is(button, input, pre):focus-visible, html[data-skin="pixel"] .studio-search:focus-within { outline: 1px solid var(--hud-green); }
+html[data-skin="pixel"] .studio-panel :is(button, input, textarea, select, pre):focus-visible, html[data-skin="pixel"] .studio-search:focus-within { outline: 1px solid var(--hud-green); }
 html[data-skin="pixel"] .studio-panel .studio-search input:focus-visible { outline: none; }
 /* Square lamps, and the ruled gauge of the skin's sliders. */
 html[data-skin="pixel"] .studio-sign-mark:is(.is-in, .is-part, .is-out) { box-sizing: border-box; width: 8px; height: 8px; margin: 0 1px; border: 1px solid currentColor; }
@@ -271,5 +299,5 @@ html[data-skin="pixel"] .studio-sign-mark.is-part { background: linear-gradient(
 html[data-skin="pixel"] .studio-meter > .is-used { background: repeating-linear-gradient(to right, var(--accent) 0 3px, transparent 3px 5px); }
 html[data-skin="pixel"] .studio-meter.is-wrong > .is-used { background: repeating-linear-gradient(to right, var(--warning) 0 3px, transparent 3px 5px); }
 @media (max-width: 640px), (pointer: coarse) {
-  html[data-skin="pixel"] .studio-panel input { font-size: 16px; }
+  html[data-skin="pixel"] .studio-panel :is(input, textarea, select) { font-size: 16px; }
 }

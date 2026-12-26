@@ -262,7 +262,7 @@ await readGraph({ ...options, projectId, sessionId, branchId });  // 这个分�
 await findSession({ ...options, projectId, hostSessionId });      // 这个项目现在有没有这个 Pi 会话；没有是 null，不说它在哪里
 await readOutline({ ...options, projectId, sessionId, entryId }); // 到这一条为止每个条目一行，不切分文字；readEntryNodes 只给出一条的节点
 const { noteId } = await addNote({ ...options, projectId, sessionId, by: "human", on: { nodeId }, change: { text, state: "confirmed" }, apply: true }); // on 也可以是 { span }
-await reviseNote({ studioRoot, projectId, noteId, by: "human", change: { followUp: true }, apply: true }); // 新的一版，旧的还在
+await reviseNote({ studioRoot, projectId, noteId, by: "human", change: { followUp: true }, apply: true }); // 新的一版，旧的还在；可加 expected：当时看到的是第几版，不同就拒绝
 await readNotes({ ...options, projectId, sessionId, branchId });  // 每条标注和它的原文；source："current" | "changed" | "unavailable"
 await planContext({ ...options, projectId, sessionId, branchId, directives: [{ id: nodeId, mode: "lock" }], budget: { window } }); // 会放进什么、省略什么、为什么；只是计划，不保存
 await deleteNote({ studioRoot, noteId, by: "human", apply: true }); // 永久删除，与 deleteSession 一样

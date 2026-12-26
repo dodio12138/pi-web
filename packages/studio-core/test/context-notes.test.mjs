@@ -220,6 +220,45 @@ test("ST-303: links that lead back make no cycle, whoever adds them", { timeout:
   }
 });
 
+test("UI-4: what a page shows is changed at the revision that it showed, and a request that is sent again writes once", async (t) => {
+  const { studioRoot, mine, projects, nodes, session, assign, record, say, all } = await notesSetting(t);
+  const nodeId = nodes.find(({ title }) => title === "2. ECS").nodeId;
+  const noteId = createId("note");
+  const add = (change, more) => addNote({ ...mine, by: "human", on: { nodeId }, noteId, change, apply: true, ...more });
+  const outcome = ({ status, isWritten, revision }) => [status, isWritten, revision];
+  const refused = (work, rule) => assert.rejects(work, ({ code, details }) => code === "DIRTY_CONFLICT" && details.issues[0].rule === rule);
+  assert.deepEqual(outcome(await add({ state: "confirmed" }, { apply: false })), ["changed", false, 1]);
+  assert.deepEqual(outcome(await add({ state: "confirmed" })), ["changed", true, 1]);
+  assert.deepEqual(outcome(await add({ state: "confirmed" })), ["unchanged", false, 1]);
+  await refused(add({ text: "MARKED" }), "note.changed");
+  await refused(add({ state: "confirmed" }, { on: { nodeId: nodes[0].nodeId } }), "note.changed");
+  assert.equal(Object.keys(await all()).length, 1);
+
+  assert.deepEqual(outcome(await say(noteId, { text: "one" }, { expected: 1 })), ["changed", true, 2]);
+  assert.deepEqual(outcome(await say(noteId, { text: "one" }, { expected: 1 })), ["unchanged", false, 2], "its answer was lost");
+  await refused(say(noteId, { text: "two" }, { expected: 1 }), "note.changed");
+  await refused(say(noteId, { text: "two" }, { expected: 1, apply: false }), "note.changed");
+  assert.deepEqual(outcome(await add({ state: "confirmed" })), ["unchanged", false, 2], "the first request, late: what was said since stands");
+  assert.equal((await all())[noteId].now.text, "one");
+  // Two at once from the same revision: one is written, and the other is told.
+  const ends = await Promise.allSettled(["left", "right"].map((text) => say(noteId, { text }, { expected: 2 })));
+  assert.deepEqual(ends.map(({ status }) => status).sort(), ["fulfilled", "rejected"]);
+  assert.equal((await all())[noteId].revisions.length, 3);
+
+  // An ID that another record has is as unknown as any, and one that was deleted does not come back.
+  const other = (await assign(session("other"), "a")).sessionId;
+  await record(other);
+  const foreign = await readGraph({ ...mine, sessionId: other, branchId: (await readRecorded({ ...mine, sessionId: other })).branches[0].branchId });
+  await assertCodeAsync(addNote({ ...mine, projectId: projects.a, sessionId: other, by: "human", on: { nodeId: foreign.nodes[0].nodeId }, noteId, change: {}, apply: true }), "NOT_FOUND_OR_DENIED");
+  await assertCodeAsync(add({}, { noteId: "note_x" }), "INVALID_SCHEMA");
+  const forget = (more) => deleteNote({ studioRoot, noteId, by: "human", ...more });
+  await refused(forget({ expected: 2, apply: true }), "note.changed");
+  assert.equal((await forget({ expected: 3 })).note.revisions, 3);
+  assert.equal((await forget({ expected: 3, apply: true })).isWritten, true);
+  await assertCodeAsync(add({ state: "confirmed" }), "NOT_FOUND_OR_DENIED");
+  assert.deepEqual(await all(), {});
+});
+
 test("ST-303, C08: deleting a session or a note reaches every file, and no older database brings it back", { timeout: 60_000 }, async (t) => {
   const setting = await notesSetting(t);
   const { studioRoot, at, mine, sessionId, projects, database, put, say, all, backup, restore, session, assign, record, remove } = setting;

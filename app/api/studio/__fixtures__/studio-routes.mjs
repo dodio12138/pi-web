@@ -64,6 +64,8 @@ export const requestsFor = (cwd) => {
     ["bind", write({ resource: NEW_KEY, apply: true })], ["unbind", write({ resource: NEW_KEY, apply: true })],
     ["session", write({ session: "none", action: "add", apply: true })], ["session", write({ session: "none", action: "view", leaf: "a", window: 1000, lock: [], exclude: [] })],
     ["session", write({ session: "none", action: "entry", leaf: "a", entry: "a", isPartly: false, window: 1000, lock: [], exclude: [] })],
+    ["session", write({ session: "none", action: "addNote", apply: true, note: "note_x", on: { entry: "a" }, change: {} })],
+    ["session", write({ session: "none", action: "reviseNote", apply: true, note: "note_x", expected: 1, change: {} })], ["session", write({ session: "none", action: "deleteNote", apply: true, note: "note_x", expected: 1 })],
     ["preview", write({ mode: "install" })], ["apply", write({ digest: `sha256:${"0".repeat(64)}` })],
   ];
 };

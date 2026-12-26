@@ -1,6 +1,6 @@
 # Studio (fork only)
 
-Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-skills.ts`, `lib/studio-session.ts`, `lib/studio-context.ts`, `lib/studio-context-child.ts`, `lib/studio-lock-file.ts` and its other callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`, `lib/subagent-input.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes), `0036-studio-tab.md` (the tab, `components/studio/`), `0037-skills-for-pi.md` (sessions) and `0043-context-view.md` (the view of the open chat).
+Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-skills.ts`, `lib/studio-session.ts`, `lib/studio-context.ts`, `lib/studio-context-child.ts`, `lib/studio-lock-file.ts` and its other callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`, `lib/subagent-input.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes), `0036-studio-tab.md` (the tab, `components/studio/`), `0037-skills-for-pi.md` (sessions), `0043-context-view.md` (the view of the open chat) and `0045-notes-in-the-view.md` (writing notes in it).
 
 Nothing of this goes upstream: keep changes to files that upstream owns as small as they are.
 
@@ -36,7 +36,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - A project's lock is a POSIX lock on `.studio/write-lock.sqlite`, held by this process while it applies. Closing any other handle of that file in this process releases it (M2-ADR-0030). So code that opens a file of a project by a path from outside asks `isStudioLockFile()` first, with links resolved. Child processes may open it. For pi's `read`, `edit` and `write` the session's extension asks, with the path as pi's `read` would find it; a new built-in tool that opens files in this process belongs into `OPENING_TOOLS`. Tools of other extensions are not covered.
 
 ## The view of the open chat
-- `packages/studio-core/src/context/` never runs in this process. `runContext()` in `lib/studio-context.ts` starts `lib/studio-context-child.ts` for one request, with limits, and kills it with the request. The one action that writes for a person (`add`) gets no signal.
+- `packages/studio-core/src/context/` never runs in this process. `runContext()` in `lib/studio-context.ts` starts `lib/studio-context-child.ts` for one request, with limits, and kills it with the request. Whatever writes for a person (`add` and the notes) gets no signal.
 - The child runs from source in `next dev` and in tests, and as `.next/server/studio-context.js` in a build, which `next.config.ts` adds as a webpack entry. So it imports relative files with their extension, and neither `@/` nor anything of Next.js. Nothing in the server may import it but its types.
 - It prints one JSON to stdout and nothing else. Exit code 0 is an answer and 3 Studio's public error; anything else goes to the server's log.
 - The browser names a chat by Pi's ID and an entry by its ID, and `sessionFile()` checks that the chat ran in the folder. Every question is asked for that folder's project. A chat of another project is only taken after a second request with `move`.
@@ -46,8 +46,18 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - The list draws only the rows in view, by arithmetic: every row has the height `--studio-row` of `studio.css`, and one of them may be open. The focused row stays drawn.
 - Numbers are upper ends with a "~", hatched and dashed. What a provider counted belongs into the chat's own ring only.
 
+## Notes in the view
+- One press on a flag writes a confirmed note, and the next opens its form. A flag stands for the note of its place, and `heldAt()` says which; no other mark may say the same thing beside it. Nothing shows as decided before Studio has answered.
+- What is being written lives in `studio-notes.ts`, outside the components and in `localStorage`, by the note's ID. A draft goes away only when it is clean and a view has the note (`dropClean`), or when the person throws it away. A new way to close, move or redraw something must not touch it.
+- The page makes up the ID of a new note and sends the revision that it showed (`expected`), so any request can be sent again. Never drop either, and never write over a newer revision without showing what it says: `meet()` decides.
+- The page sends only what changed, and links as `add` and `remove`: a note can name others on a branch that the page does not see.
+- An answer to a write has the new view with it, and `accept()` takes it in the place of a question that is on its way.
+- `by: "human"` is said by `writeNote()` in the child. It is a claim, not a proof: any program that reaches the route can make it.
+- The words of a note may be in no error and no log. `logOf()` in the child leaves out the message of what was not foreseen.
+- Deleting for good: `deleteNote()` asks for the owner only, so `writeNote()` first looks for the note among those of this chat and project. Enter must not delete.
+
 ## Sessions in the Studio
-- `packages/studio-core/src/context/` keeps which Pi session belongs to which project, and its events, in `.studio/db/context.sqlite` ([ADR 0038](../architecture/m3/adr/0038-sessions-in-studio.md)). Pi Web uses it only through the child process above; writing notes, search, deleting and backups are on the command line only.
+- `packages/studio-core/src/context/` keeps which Pi session belongs to which project, and its events, in `.studio/db/context.sqlite` ([ADR 0038](../architecture/m3/adr/0038-sessions-in-studio.md)). Pi Web uses it only through the child process above; search, deleting sessions and backups are on the command line only.
 - It is authoritative: never drop, rebuild or recreate it. A new table is a new migration, and an existing database then has to be upgraded by the person (`session upgrade`) before it opens; `differences()` also runs on one that is not upgraded yet. A table that points at a session also belongs into `settle()`, or deleting fails its check. No virtual table: a search index goes into a rebuildable database of its own, and restoring refuses one here.
 - What was taken out or deleted also stands in `.studio/local/sessions/` ([ADR 0039](../architecture/m3/adr/0039-deletion-and-backups.md)), because an older database may be put back. Reach the database only through `readContext()` and `changeContext()`: they bring it in line with that log first. Deleting writes the log before the database, taking out the database before the log.
 - No old copy of the database may be put below `.studio/`: a deletion has to be gone from every file there.

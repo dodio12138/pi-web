@@ -1,9 +1,9 @@
 # Studio 小界面的状态
 
-更新：2026-12-25。分支 `feat/studio-m0`。第一步基于 `c9e17a8d`，第三步基于 `6db971e9`。M2 的记录见 [m2/status.md](../m2/status.md)。
+更新：2026-12-26。分支 `feat/studio-m0`。第一步基于 `c9e17a8d`，第三步基于 `6db971e9`，第四步在 M3 之后，基于 `ac3203b1`。M2 的记录见 [m2/status.md](../m2/status.md)。
 “PASS”表示主管已独立审计并验收，“待审计”表示只有执行者自测。
 
-用户 2026-12-25 决定在 M3 之前做这个界面，分三步。规范第 28 节没有它，编号 UI-1 至 UI-3 是这里起的。
+用户 2026-12-25 决定在 M3 之前做这个界面，分三步。规范第 28 节没有它，编号 UI-1 至 UI-3 是这里起的。M3 验收后，用户选了 UI-4 作为下一步。
 
 ## 任务
 
@@ -12,6 +12,7 @@
 | UI-1 开关和接口 | PASS | [ADR-0035](adr/0035-studio-in-pi-web.md)；`app/api/studio/`，`lib/studio-*.ts`，`packages/studio-core/src/project/overview.ts` | `app/api/studio/*.test.mjs`、`lib/studio-*.test.mjs`、`project-overview.test.mjs`；结果见下 | Agent 的 `read` 工具能让写锁提前放开，UI-3 已处理 | UI-2 |
 | UI-2 界面：资源、绑定、预览、应用 | PASS | [ADR-0036](adr/0036-studio-tab.md)；`components/studio/`，`e2e/studio.mjs` | `components/studio/*.test.mjs`、`e2e/studio.mjs`；结果见下 | 每次回到窗口都要一次预览，已应用的文件多时要几秒 | 主管审计 |
 | UI-3 Pi 读取应用好的 Skill | PASS | [ADR-0037](adr/0037-skills-for-pi.md)；`lib/studio-session.ts`，`lib/studio-skills.ts`，`packages/studio-core/src/project/applied-skills.ts` | `app/api/studio/skills.test.mjs`、`project-skills.test.mjs`、`lib/studio-lock-file.test.mjs`、`e2e/studio.mjs`；结果见下 | 50 个 Skill 加一个 180 MB 的，每次开始多 1.15 秒；第三方扩展的工具仍能碰写锁文件 | 主管审计 |
+| UI-4 在对话视图里写标注 | PASS | [ADR-0045](adr/0045-notes-in-the-view.md)；`components/studio/StudioNotes.tsx`、`studio-notes.ts`、`useNotesControl.ts`，`lib/studio-context-child.ts`，`packages/studio-core/src/context/notes.ts` | `components/studio/*.test.mjs`、`app/api/studio/session.test.mjs`、`context-notes.test.mjs`、`e2e/studio.mjs`；结果见下 | 本机的程序也能冒充人写标注；每次写入都重算计划 | — |
 
 ### UI-1 的运行结果
 
@@ -113,6 +114,42 @@ NOT RUN：仓库全量测试，`next build`，`e2e/run.mjs`，CI，真实的模�
 
 根目录全量测试 5360 项：Node 22.22.3 通过 5357、0 失败、3 跳过；Node 25.8.2 通过 5356、失败 1、3 跳过，失败的是已知的 `lib/plantuml.test.mjs`。`tsc` 只有 4 个已知的旧错误，lint 只有 1 条来自上游测试工具的警告。
 
+### UI-4 的运行结果
+
+执行者自测。macOS Intel，临时 `HOME` 在内存盘，取消 `NODE_USE_SYSTEM_CA`，机器负载约 3。浏览器是 Playwright 的 Chromium 无界面版（1260）。
+
+| 命令 | Node | 退出码 | 结果 |
+|---|---|---|---|
+| `studio-core` 的 `context-*`、`boundary`、`docs`，`app/api/studio/`、`components/studio/`、`components/AppShell*`、`lib/studio*`、`lib/agent-docs`、`lib/i18n/`、`app/*.test.mjs`、`packaging/` | 25.8.2、22.22.3 | 0、0 | 各 315 项，全部通过，0 跳过；200 秒、173 秒 |
+| `node_modules/.bin/tsc --noEmit --incremental false` | 25.8.2 | **2** | 只有 `.next/` 中 4 个已知的旧错误 |
+| `npm run lint` | 25.8.2 | 0 | 1 个已知的警告 |
+| `next build --webpack`（在仓库外的副本里） | 25.8.2 | 0 | |
+| `node e2e/studio.mjs`（在仓库外的副本里） | 25.8.2 | 0 | `next dev` 和 `E2E_SERVER_MODE=start` 都通过 |
+
+- 新增 19 项测试。逐一破坏实现 21 处，起初有 2 处没有被发现（几段文字的整条也能写标注、日志重复没有预料到的错误的文字），补了断言和测试。
+- 改动的原有测试：`session.test.mjs` 从 `notes` 而不是每一行读状态，期望值不变；`context-outline.test.mjs` 的样例多一段空白文字；`StudioContext.test.mjs` 的样例多了新字段；`studio-routes.mjs` 多三个请求。没有放宽的。
+- 真实的浏览器里另走了一遍，全部正确：双击、按住回车、写到一半时换计划、换行、换标签页、刷新，保存失败，回答丢失，两个页面改同一条，别处删掉正在改的一条。
+- 从按下到旗子变实：52 条的对话约 0.6 秒，2 万条约 2.1 秒，各 3 次。表单里每打一个字约 7 毫秒，与对话长短无关。
+- 截图：默认外观浅色、深色，像素皮肤的 `starward`、`light`、`dark`，1280 和 360 宽，中文、英文、俄文、阿拉伯文，另有强制从右到左的一组。文字对比度最低 5.32。韩文和繁体中文没有截图。
+- 看截图改掉的：还没有标注的旗子起初像加号；保存失败与冲突同一个图标；别处改过时把整段原文又说了一遍。
+
+NOT RUN：仓库全量测试，CI，`e2e/run.mjs`，真实的手机和中文输入法（只模拟了按键），读屏软件，Safari、Firefox，Linux，Windows。没有人试用过。
+
+### UI-4 的审计
+
+主管 2026-12-26 用自己的脚本检查编译后的服务器和 Chromium，数据都是合成的，脚本不在仓库里。
+
+| 检查 | 结果 |
+|---|---|
+| 接口 33 项：同一个请求同时发六次，三处同时改同一版，回答丢失后重发，别的项目和别的对话，奇怪的字段，兄弟分支上的取代，成环，删除与修改同时进行，删除后重发，写到一半页面离开 | 没有错误；删除后数据库文件和日志里都没有它的文字，会话文件没有变 |
+| 页面 10 项：连着定六个而行不移动，写到一半时对话变长，两个标签页共用一份草稿 | 没有错误；后保存的那个标签页得到提示，没有悄悄盖掉 |
+| 24 张截图：默认外观、像素皮肤，电脑和手机 | 发现下面两处 |
+
+1. **修正**：像素皮肤在触屏上，手指最后碰过的位置会一直反色，看起来像选中了别的旗子。反色现在只在能悬停的设备上生效（`app/skin-pixel.css`，对整个 Pi Web 都有效），Studio 自己的悬停底色也一样。
+2. 改了中文里删除前的那句话。
+
+根目录全量测试 5516 项：Node 22.22.3 通过 5513、0 失败、3 跳过；Node 25.8.2 通过 5512、失败 1（已知的 `lib/plantuml.test.mjs`）、3 跳过。`e2e/studio.mjs` 在编译后的副本里通过。
+
 ### 小界面的结论
 
 三步都已完成。没有验证的：真实的模型、Windows、Safari、Firefox、真实手机、屏幕朗读，也还没有别人用过。求解程序仍要自己编译。
@@ -132,6 +169,13 @@ NOT RUN：仓库全量测试，`next build`，`e2e/run.mjs`，CI，真实的模�
 | ID | 矛盾 | 处理 |
 |---|---|---|
 | C-71 | 第 30.5 节把 `studioCore` 和 `resourceAssembly` 分成两个开关，现在的界面只有装配这一件事 | ADR-0035：一个 `enabled` 代表两者，其余的仍然没有 |
+
+C-72 至 C-90 在 [M3 的列表](../m3/status.md)里。
+
+| ID | 矛盾 | 处理 |
+|---|---|---|
+| C-91 | 第 24 节和 A01 要求写操作有单独的幂等键，同一个键带不同内容要回答 409；多一个键就要多存一份请求记录 | ADR-0045：新标注的 ID 就是键，修改用当时看到的版本。内容不同仍是 409 |
+| C-92 | C03 要求旧的状态可审计，C08 又要求删除后处处没有；现在人在画面上就能删 | ADR-0045：改动都留下版本，只有明确的第二步才永久删除，之后日志里只剩 ID |
 
 ## 恢复入口
 

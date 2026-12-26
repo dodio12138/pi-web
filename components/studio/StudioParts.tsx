@@ -9,6 +9,7 @@ import { errorText } from "./studio-view";
 // What the views of the Studio tab share.
 
 const line = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" } as const;
+export const Icon = ({ size = 15, children }: { size?: number; children: ReactNode }) => <svg width={size} height={size} viewBox="0 0 24 24" {...line} aria-hidden="true">{children}</svg>;
 const KIND_PATHS: Record<string, ReactNode> = {
   skill: <path d="M13 3L5 14h6l-1 7 8-11h-6z" />,
   asset: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M4 18l5-4 3 2 4-4 4 4" /></>,

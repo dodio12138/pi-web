@@ -16,11 +16,16 @@ const render = (element) => renderToStaticMarkup(h(I18nProvider, null, element))
 const text = (html) => html.replace(/<title>[^<]*<\/title>/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/[\u2066\u2069]/g, "").replace(/\s+/g, " ").trim();
 const share = (tokens) => ({ tokens, from: "session" });
 const BUDGET = { window: 100_000, fixed: share(10_000), reserve: share(20_000), margin: 0, available: 70_000, newestMessage: 20, used: 30_000, shortBy: 0 };
-const VIEW = { state: "ready", leaf: "e2", status: "planned", budget: BUDGET, conflicts: [], damaged: 0, rows: [
-  { id: "e1", who: "human", title: "One", sign: "in", why: "recent", pi: "sent", upTo: 20 }, { id: "e2", who: "agent", title: "# Two", sign: "out", why: "noRoom", pi: "sent", upTo: 1200 },
+const VIEW = { state: "ready", leaf: "e2", status: "planned", budget: BUDGET, conflicts: [], notes: [], damaged: 0, rows: [
+  { id: "e1", isQuotable: true, who: "human", title: "One", sign: "in", why: "recent", pi: "sent", upTo: 20 }, { id: "e2", isQuotable: true, who: "agent", title: "# Two", sign: "out", why: "noRoom", pi: "sent", upTo: 1200 },
 ] };
 const room = (view, props) => render(h(Room, { view: { ...VIEW, ...view }, isLoading: false, isChanged: false, only: null, onOnly: noop, onRoom: noop, onReset: noop, onConflict: noop, ...props }));
-const detail = (row, entry, props) => render(h(EntryDetail, { row, isLoading: false, view: VIEW, entry: entry && { id: row.id, parts: [], more: 0, notes: [], ...entry }, error: null, trial: new Map(), isLost: false, onPick: noop, onShow: null, ...props }));
+/** What the view does with notes: `notes` as the entry has them. */
+const control = (notes = [], more) => {
+  const all = notes.map((note) => ({ id: note.id, entry: "e2", target: note.target ?? null, says: note.conflictsWith.length > 0 ? "conflict" : note.says, followUp: note.followUp ?? false, title: note.text }));
+  return { all, marks: new Map([["e2", all]]), drafts: new Map(), editing: null, takeFocus: () => false, ...more };
+};
+const detail = (row, entry, props) => render(h(EntryDetail, { row, isLoading: false, view: VIEW, entry: entry && { id: row.id, parts: [], more: 0, notes: [], ...entry }, error: null, trial: new Map(), notes: control(entry?.notes), isLost: false, onPick: noop, onShow: null, ...props }));
 
 test("the room says that it is a trial, once, and shows numbers that look estimated", () => {
   const plain = room();
@@ -58,6 +63,47 @@ test("an opened entry says why, what Pi does, and holds nothing back of its note
   const html = detail(VIEW.rows[1], { parts: [part("first", { sign: "in" }), part("second", { isText: false, title: null, shape: "image" })], more: 7 });
   assert.match(text(html), /Goes in first .*Stays out Picture \+7$/, "a part without a sign has its entry's");
   assert.deepEqual([...html.matchAll(/aria-label="((?:Keep in|Leave out): [^"]*)"/g)].map(([, label]) => label).filter((label) => !label.includes("Two")), ["Keep in: first", "Leave out: first"]);
+});
+
+const NOTE = { id: "n", target: { entry: "e2" }, revision: 2, kind: null, says: "confirmed", state: "confirmed", followUp: false, supersedes: [], contradicts: [], text: "Ships", quote: "the ships", conflictsWith: [], supersededBy: [] };
+const labels = (html) => [...html.matchAll(/aria-label="([^"]*)"/g)].map(([, label]) => label);
+
+test("a flag says how it stands, once, and an unwritten one says nothing of a decision", () => {
+  assert.ok(labels(detail(VIEW.rows[1], {})).includes("This is decided: Two"));
+  assert.ok(!labels(detail({ ...VIEW.rows[1], isQuotable: false }, {})).some((label) => label.startsWith("This is decided")), "no note can stand there");
+  const html = detail(VIEW.rows[1], { notes: [NOTE] });
+  assert.ok(labels(html).includes("Confirmed: Two"));
+  assert.match(text(html), /~1k Ships$/, "beside its flag neither the state nor the quote is said again");
+  assert.match(text(detail(VIEW.rows[1], { notes: [{ ...NOTE, text: "" }] })), /~1k$/);
+  const draft = { id: "d", entry: "e2", target: { entry: "e2" }, base: 0, from: { ...NOTE, state: "proposed" }, now: NOTE, sent: [], isSaving: true, error: null };
+  const saving = detail(VIEW.rows[1], {}, { notes: control([], { drafts: new Map([["d", draft]]) }) });
+  assert.ok(labels(saving).includes("Saving…: Two"));
+  assert.ok(!saving.includes("Confirmed"));
+});
+
+test("the form begins with the words and how it stands, and shows what somebody else wrote before it takes their place", () => {
+  const form = (notes, more) => detail(VIEW.rows[1], { notes }, { notes: control(notes, { editing: "n", ...more }) });
+  const other = { ...NOTE, id: "o", target: null, text: "# Boats" };
+  const plain = form([NOTE, other]);
+  assert.match(plain, /<textarea[^>]*>Ships<\/textarea>/);
+  assert.deepEqual([...plain.matchAll(/aria-pressed="true"[^>]*aria-label="([^"]*)"/g)].map(([, label]) => label), ["Confirmed"]);
+  assert.doesNotMatch(plain, /<select|Delete for good|Takes its place/, "the rest comes when it is asked for");
+  const more = form([{ ...NOTE, kind: "goal" }, other]);
+  assert.match(more, /<select[\s\S]*Takes its place: Boats[\s\S]*Delete for good/);
+  const draft = { id: "n", entry: "e2", target: NOTE.target, base: 1, from: { ...NOTE, text: "Old" }, now: { ...NOTE, text: "Mine" }, sent: [], isSaving: false, error: null };
+  const drafts = new Map([["n", draft]]);
+  const met = form([NOTE], { drafts });
+  assert.match(text(met), /This note was changed somewhere else\. Confirmed Ships Keep mine Take this one Mine/);
+  assert.doesNotMatch(met, /type="submit"/, "Enter writes over nothing");
+  const gone = form([], { drafts });
+  assert.match(text(gone), /deleted somewhere else\. Saving writes it anew\. Mine .*Save/);
+});
+
+test("what is to be come back to is a filter as soon as there is any", () => {
+  assert.doesNotMatch(room(), /Come back/);
+  const mark = (id, entry, followUp) => ({ id, entry, target: { entry }, says: "proposed", followUp, title: "" });
+  assert.ok(labels(room({ notes: [mark("a", "e1", true), mark("b", "e1", true), mark("c", "e2", false)] })).includes("Come back to this: 1"), "as many as there are rows");
+  assert.ok(labels(room({}, { only: "later" })).includes("Come back to this: 0"));
 });
 
 test("Pi's instructions cannot be picked, and what the chat does not show is said", () => {

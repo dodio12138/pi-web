@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ContextAnswer, ContextEntry } from "@/lib/studio-context-child";
+import type { ContextAnswer, ContextEntry, ViewOf } from "@/lib/studio-context-child";
 import { targetsOf, type Trial } from "./context-view";
 import { asClientError, studioApi, type ClientError } from "./studio-client";
 
 interface Asked { cwd: string; session: string; window: number | null; trial: Trial }
-const bodyOf = ({ cwd, session, window, trial }: Asked) => ({ cwd, session, window, lock: targetsOf(trial, "lock"), exclude: targetsOf(trial, "exclude") });
+const trialOf = ({ window, trial }: Pick<Asked, "window" | "trial">) => ({ window, lock: targetsOf(trial, "lock"), exclude: targetsOf(trial, "exclude") });
+const bodyOf = ({ cwd, session, ...asked }: Asked) => ({ cwd, session, ...trialOf(asked) });
 
 /** Several clicks in a row are one question. */
 const PAUSE_MS = 120;
@@ -24,8 +25,10 @@ export function useStudioContext({ isShown, leaf, opened, ...asked }: Asked & { 
   const [entry, setEntry] = useState<{ of: ContextAnswer; entry: ContextEntry } | null>(null);
   const [entryError, setEntryError] = useState<ClientError | null>(null);
   const isKnown = useRef(false);
-  const latest = useRef({ opened, asked });
-  useEffect(() => { latest.current = { opened, asked }; });
+  const latest = useRef({ opened, asked, leaf });
+  useEffect(() => { latest.current = { opened, asked, leaf }; });
+  /** The question that is on its way. */
+  const running = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!isShown || leaf === undefined) return;
@@ -48,10 +51,12 @@ export function useStudioContext({ isShown, leaf, opened, ...asked }: Asked & { 
         },
       );
     }, isKnown.current ? PAUSE_MS : 0);
-    return () => {
+    const stop = () => {
       clearTimeout(timer);
       controller.abort();
     };
+    running.current = stop;
+    return stop;
   }, [isShown, cwd, session, leaf, window, trial, turn]);
 
   // One that was opened since: only that is asked for, unless a new plan is on its way and brings it.
@@ -71,5 +76,21 @@ export function useStudioContext({ isShown, leaf, opened, ...asked }: Asked & { 
     return () => controller.abort();
   }, [answer, opened, isMissing, isLoading]);
 
-  return { answer, error, isLoading, entry: known?.entry ?? null, entryError, reload: useCallback(() => setTurn((count) => count + 1), []) };
+  const reload = useCallback(() => setTurn((count) => count + 1), []);
+  /** What the view would be asked for now. */
+  const question = useCallback((): ViewOf | undefined => {
+    const { opened: open, asked: { window: size, trial: tried }, leaf: last } = latest.current;
+    return last === undefined ? undefined : { ...trialOf({ window: size, trial: tried }), leaf: last, ...(open === null ? {} : { open }) };
+  }, []);
+  /** Takes an answer that came with something else, and is newer than any question on its way: to another one that is only the start. */
+  const accept = useCallback((found: ContextAnswer, to: ViewOf | undefined) => {
+    const about = (view: ViewOf | undefined) => JSON.stringify({ ...view, open: undefined });
+    running.current?.();
+    setAnswer(found);
+    if (found.state === "ready" && found.open) setEntry({ of: found, entry: found.open });
+    setError(null);
+    setLoading(false);
+    if (about(question()) !== about(to)) reload();
+  }, [question, reload]);
+  return { answer, error, isLoading, entry: known?.entry ?? null, entryError, reload, question, accept };
 }

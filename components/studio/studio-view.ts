@@ -17,7 +17,7 @@ const detailsOf = ({ details }: ClientError) => (details ?? {}) as { reason?: st
 export type StudioText = { text: string; /** Studio's own words, where they say more than `text`. */ detail?: string };
 
 /** Codes whose text says all there is to say. The others also show Studio's message, which names versions, files or places. */
-const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "range.notNodeSemver", "bindings.handWritten", "CANCELLED", "session.changed"]);
+const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "range.notNodeSemver", "bindings.handWritten", "CANCELLED", "session.changed", "note.changed", "note.cycle", "note.tooLong"]);
 const ERROR_KEYS: Record<string, MessageKey> = {
   NETWORK: "studio.error.network",
   HTTP: "studio.error.http",
@@ -39,6 +39,9 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   older: "studio.error.older",
   CANCELLED: "studio.error.timeout",
   "session.changed": "studio.context.changed",
+  "note.changed": "studio.context.note.changed",
+  "note.cycle": "studio.context.note.cycle",
+  "note.tooLong": "studio.error.tooLarge",
   "file.text": "studio.error.notText",
   path: "studio.error.path",
   "range.notNodeSemver": "studio.error.range",

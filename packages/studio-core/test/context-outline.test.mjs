@@ -7,7 +7,7 @@ import { addNote, readEntryNodes, readGraph, readNotes, readOutline } from "../s
 import { contextSetting, head } from "./support/contexts.mjs";
 
 const LINES = [
-  head(), user("u1", null, "\n\n问一\n第二行"), reply("a1", "u1", "", { content: [{ type: "text", text: "  " }, { type: "toolCall", id: "c", name: "read", arguments: {} }, { type: "toolCall", id: "d", name: "bash", arguments: {} }] }),
+  head(), user("u1", null, "\n\n问一\n第二行"), reply("a1", "u1", "", { content: [{ type: "text", text: "  " }, { type: "text", text: " " }, { type: "toolCall", id: "c", name: "read", arguments: {} }, { type: "toolCall", id: "d", name: "bash", arguments: {} }] }),
   entry("message", "r1", "a1", { message: { role: "toolResult", toolCallId: "c", toolName: "read", content: [{ type: "text", text: "# 内容" }], isError: false } }),
   user("u2", "r1", "甲"), entry("session_info", "n1", "u2", { name: "名字" }), entry("label", "n2", "n1", { targetId: "u1", label: "x" }), reply("a2", "n2", "# 标题\n\n- 一\n  - 二\n\n正文"),
   user("u3", "r1", "乙"), reply("a3", "u3", "乙答"),
@@ -31,6 +31,8 @@ test("ST-304b: the outline has a line for each entry up to the one asked for, an
   const graph = await readGraph({ ...of, branchId: first.branchId });
   const known = new Set(graph.nodes.map(({ nodeId }) => nodeId));
   assert.ok(first.entries.every(({ nodeId }) => known.has(nodeId)));
+  assert.deepEqual(first.entries.map(({ isQuotable }) => isQuotable), first.entries.map(({ nodeId }) => graph.nodes.find((node) => node.nodeId === nodeId).span !== null), "said without splitting the text");
+  assert.deepEqual(first.entries.filter(({ isQuotable }) => !isQuotable).map(({ entryId }) => entryId), ["a1"], "two texts are no single quote");
   for (const { entryId } of first.entries) {
     assert.deepEqual((await readEntryNodes({ ...of, entryId })).map(({ node }) => node.nodeId), graph.nodes.filter((node) => node.entryId === entryId).map(({ nodeId }) => nodeId), entryId);
   }

@@ -6,7 +6,8 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import { longChat, writeSession } from "../../../e2e/studio-fixtures.mjs";
-import { addNote, assignSession, contextDatabase, listSessions, readEntryNodes, readRecorded } from "../../../packages/studio-core/src/context/index.ts";
+import { createId } from "../../../packages/studio-core/src/index.ts";
+import { addNote, assignSession, contextDatabase, listSessions, readEntryNodes, readNotes, readRecorded } from "../../../packages/studio-core/src/context/index.ts";
 import { defineDatabase, migrateDatabase } from "../../../packages/studio-core/src/storage/index.ts";
 import { projectSetting } from "../../../packages/studio-core/test/support/projects.mjs";
 import { piSessions as host } from "../../../packages/studio-adapter-pi/src/index.ts";
@@ -110,11 +111,141 @@ test("notes come with the entry they stand on, and are never more than was writt
   const first = await note("e0", { text: "One screen", kind: "constraint", state: "confirmed" });
   const other = await note("e2", { text: "Two screens", kind: "constraint", state: "confirmed", contradicts: [first] });
   await note("e2", { text: "Maybe", kind: "decision" });
-  const { rows, open } = await view(chat, { open: "e2" });
-  assert.deepEqual(rows.filter(({ notes }) => notes).map(({ id, notes }) => [id, [...notes].sort()]), [["e0", ["conflict"]], ["e2", ["conflict", "proposed"]]]);
+  const { rows, notes, open } = await view(chat, { open: "e2" });
+  assert.deepEqual(rows.map(({ id }) => [id, notes.filter((mark) => mark.entry === id).map(({ says }) => says).sort()]).filter(([, says]) => says.length > 0), [["e0", ["conflict"]], ["e2", ["conflict", "proposed"]]]);
+  assert.deepEqual(notes.map(({ target, title }) => [target, title]).sort(([, a], [, b]) => (a < b ? -1 : 1)), [[{ entry: "e2" }, "Maybe"], [{ entry: "e0" }, "One screen"], [{ entry: "e2" }, "Two screens"]]);
   const { quote, conflictsWith } = open.notes.find(({ id }) => id === other);
   assert.deepEqual([quote, conflictsWith], ["第二个方向。Ships that must not meet, one screen.", ["One screen"]]);
   assert.deepEqual(open.notes.map(({ kind, says }) => [kind, says]).sort(), [["constraint", "confirmed"], ["decision", "proposed"]]);
+});
+
+const newNote = () => createId("note");
+const VIEW = (chat, open) => ({ view: { leaf: chat.leaf, ...TRIAL, ...(open ? { open } : {}) } });
+const write = ({ cwd, session }, body, status) => post("session", { cwd, session, apply: true, ...body }, status);
+const decide = (chat, note, on, change = { state: "confirmed" }, more = {}, status) => write(chat, { action: "addNote", note, on, change, ...more }, status);
+const revise = (chat, note, expected, change, more = {}, status) => write(chat, { action: "reviseNote", note, expected, change, ...more }, status);
+const forget = (chat, note, expected, more = {}, status) => write(chat, { action: "deleteNote", note, expected, ...more }, status);
+
+test("a person decides, changes, takes the place of and deletes, and each answer has the view with it", async (t) => {
+  const { studioRoot, projects, chatIn } = await setting(t);
+  const chat = chatIn("a");
+  const bytes = readFileSync(chat.path);
+  await add(chat);
+  await view(chat);
+  const { parts } = await entry(chat, "e1");
+  const [oil, ships] = ["1. The keeper has to save oil", "2. Ships that must not meet"].map((title) => ({ entry: "e1", node: parts.find((part) => part.title === title).id }));
+  const [first, second, whole] = [newNote(), newNote(), newNote()];
+  assert.deepEqual(await decide(chat, first, oil, { state: "confirmed" }, { apply: false }), { revision: 1 });
+  assert.equal((await post("session", { cwd: chat.cwd, session: chat.session, action: "addNote", note: first, on: oil, change: {} }, 400)).error.code, "INVALID_SCHEMA", "it has to be said");
+  assert.deepEqual((await view(chat)).notes, []);
+  const written = await decide(chat, first, oil, { state: "confirmed" }, VIEW(chat, "e1"));
+  assert.equal(written.revision, 1);
+  assert.deepEqual(written.view, await view(chat, { open: "e1" }), "the plan and the notes are those of the moment after");
+  assert.deepEqual(written.view.notes, [{ id: first, entry: "e1", target: oil, says: "confirmed", followUp: false, title: "1. The keeper has to save oil" }]);
+  assert.deepEqual(await decide(chat, first, oil), { revision: 1 }, "sent again");
+  assert.equal((await view(chat)).notes.length, 1);
+
+  const { view: next } = await decide(chat, second, ships, { state: "confirmed", text: "Better", supersedes: { add: [first], remove: [] } }, VIEW(chat, "e1"));
+  assert.deepEqual(next.notes.map(({ id, says }) => [id, says]).sort(), [[first, "superseded"], [second, "confirmed"]].sort());
+  assert.deepEqual(next.open.notes.map(({ id, revision, state, supersedes, supersededBy }) => [id, revision, state, supersedes, supersededBy]).sort(), [[first, 1, "confirmed", [], ["Better"]], [second, 1, "confirmed", [first], []]].sort());
+  assert.deepEqual(next.open.parts.filter(({ why }) => why === "outdated").map(({ id }) => id), [oil.node], "and the plan goes by it");
+  await decide(chat, whole, { entry: "e0" }, { text: "All of it", followUp: true });
+  const seen = await view(chat);
+  assert.deepEqual(seen.notes.find(({ id }) => id === whole).target, { entry: "e0" });
+
+  // What is not said stays, and another page that did not see it writes nothing over it.
+  assert.equal((await revise(chat, second, 1, { followUp: true })).revision, 2);
+  assert.equal(ruleOf(await revise(chat, second, 1, { text: "Mine" }, VIEW(chat), 409)), "note.changed");
+  assert.equal(ruleOf(await forget(chat, second, 1, {}, 409)), "note.changed");
+  assert.deepEqual((await entry(chat, "e1")).notes.filter(({ id }) => id === second).map(({ text, followUp, supersedes }) => [text, followUp, supersedes]), [["Better", true, [first]]]);
+  assert.equal(ruleOf(await revise(chat, first, 1, { supersedes: { add: [second], remove: [] } }, {}, 422)), "note.cycle");
+
+  assert.deepEqual(await forget(chat, first, 1, { apply: false }), { revisions: 1, referredBy: 1 });
+  assert.equal((await view(chat)).notes.length, 3);
+  const { view: left } = await forget(chat, first, 1, VIEW(chat, "e1"));
+  assert.deepEqual(left.notes.map(({ id }) => id).sort(), [second, whole].sort());
+  assert.deepEqual(left.open.notes[0].supersedes, []);
+  assert.deepEqual(await forget(chat, first, 1, {}, 404), HIDDEN);
+  assert.deepEqual(await decide(chat, first, oil, { state: "confirmed" }, {}, 404), HIDDEN, "a request that comes late does not bring it back");
+  assert.deepEqual(readFileSync(chat.path), bytes);
+  const [{ sessionId }] = await listSessions({ studioRoot, host, projectId: projects.a });
+  assert.deepEqual((await readNotes({ studioRoot, host, projectId: projects.a, sessionId })).flatMap(({ revisions }) => revisions.map(({ author }) => author)), ["human", "human", "human"]);
+});
+
+test("what a note names on another branch stays when its links are changed here", async (t) => {
+  const { chatIn } = await setting(t);
+  const chat = chatIn("a");
+  appendFileSync(chat.path, `${JSON.stringify({ ...chat.entries[0], id: "side", parentId: "e2" })}\n`);
+  await add(chat);
+  const there = { ...chat, leaf: "side" };
+  await view(there);
+  const [mine, beside, here] = [newNote(), newNote(), newNote()];
+  await decide(chat, beside, { entry: "side" });
+  await decide(chat, here, { entry: "e2" });
+  await decide(chat, mine, { entry: "e0" }, { state: "confirmed", supersedes: { add: [beside], remove: [] } });
+  assert.deepEqual((await entry(chat, "e0")).notes[0].supersedes, [], "not seen from here");
+  await revise(chat, mine, 1, { supersedes: { add: [here], remove: [] } });
+  assert.deepEqual((await entry(there, "e0")).notes[0].supersedes, [beside, here].sort());
+  await revise(chat, mine, 2, { supersedes: { add: [], remove: [here] } });
+  assert.deepEqual((await entry(there, "e0")).notes[0].supersedes, [beside]);
+});
+
+test("notes of another chat or project cannot be told from none, and nobody deletes them from here", async (t) => {
+  const { rootOf, chatIn } = await setting(t);
+  const [mine, beside, theirs] = [chatIn("a"), chatIn("a"), chatIn("b")];
+  const notes = new Map();
+  for (const chat of [mine, beside, theirs]) {
+    await add(chat);
+    await view(chat);
+    notes.set(chat, newNote());
+    await decide(chat, notes.get(chat), { entry: "e0" });
+  }
+  const { parts: [{ id: node }] } = await entry(theirs, "e1");
+  for (const chat of [mine, { ...theirs, cwd: rootOf("a") }]) {
+    for (const note of [notes.get(beside), notes.get(theirs), newNote(), "note_x"]) {
+      assert.deepEqual([await revise(chat, note, 1, { text: "x" }, {}, 404), await forget(chat, note, 1, {}, 404), await forget(chat, note, 1, { apply: false }, 404)], [HIDDEN, HIDDEN, HIDDEN]);
+    }
+    for (const on of [{ entry: "none" }, { entry: "e1", node }, { entry: "e0", node: "x" }]) assert.deepEqual(await decide(chat, newNote(), on, {}, {}, 404), HIDDEN);
+  }
+  assert.deepEqual(await decide(mine, notes.get(theirs), { entry: "e0" }, {}, {}, 404), HIDDEN);
+  assert.deepEqual(await decide(mine, newNote(), { entry: "e0" }, { contradicts: { add: [notes.get(beside)], remove: [] } }, {}, 404), HIDDEN);
+  // Deleted there, it is no less unknown here.
+  await forget(theirs, notes.get(theirs), 1);
+  assert.deepEqual(await forget(mine, notes.get(theirs), 1, {}, 404), HIDDEN);
+  for (const chat of [mine, beside]) assert.equal((await view(chat)).notes.length, 1);
+});
+
+test("a note is written though the page is gone, and its words are in no error and no log", async (t) => {
+  const { chatIn } = await setting(t);
+  const chat = chatIn("a");
+  await add(chat);
+  await view(chat);
+  const { error: log } = console;
+  const logged = [];
+  console.error = (...parts) => logged.push(parts.map(String).join(" "));
+  t.after(() => { console.error = log; });
+  const MARK = "MARKEDWORDS";
+  const note = newNote();
+  const page = new AbortController();
+  const answer = ROUTES.session.POST(new Request("http://localhost/api/studio/session", { method: "POST", signal: page.signal, headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ cwd: chat.cwd, session: chat.session, action: "addNote", apply: true, note, on: { entry: "e0" }, change: { text: MARK } }) }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  page.abort();
+  await answer;
+  assert.equal((await entry(chat, "e0")).notes[0].text, MARK);
+  // Written, though no view can follow.
+  assert.deepEqual(await revise(chat, note, 1, { state: "confirmed" }, { view: { leaf: "none", ...TRIAL } }), { revision: 2, view: null });
+  const wrong = [{ text: `${MARK}\0` }, { text: `${MARK}\ud800` }, { text: MARK.repeat(6000) }, { text: `${MARK}${"字".repeat(30_000)}` }, { kind: MARK }, { state: MARK }, { [MARK]: 1 }, { supersedes: { add: [MARK], remove: [] } }];
+  for (const change of wrong) {
+    for (const answered of [await send("session", { method: "POST", body: { cwd: chat.cwd, session: chat.session, action: "addNote", apply: true, note: newNote(), on: { entry: "e0" }, change } }), await send("session", { method: "POST", body: { cwd: chat.cwd, session: chat.session, action: "reviseNote", apply: true, note, expected: 2, change } })]) {
+      assert.ok(answered.status >= 400 && answered.status < 500, String(answered.status));
+      assert.ok(!JSON.stringify(answered.body).includes(MARK));
+    }
+  }
+  // The file was rewritten: a note cannot be put on it, and what there is stays.
+  writeFileSync(chat.path, readFileSync(chat.path, "utf8").replace("lighthouse", MARK));
+  assert.equal((await decide(chat, newNote(), { entry: "e0" }, { text: MARK }, {}, 500)).error.code, "INTEGRITY_FAILED");
+  assert.ok(!logged.join("\n").includes(MARK), logged.join("\n"));
+  assert.ok(logged.length > 0, "that something went wrong is there");
 });
 
 test("a chat of another project, of another folder and one that is not there cannot be told apart", async (t) => {
@@ -200,6 +331,10 @@ test("no session file and nothing of Pi's is written, and the server loads none 
   await add(chat);
   await view(chat, { lock: [{ entry: "e1" }], exclude: [{ entry: "e0" }], open: "e1" });
   await entry(chat, "e1");
+  const note = newNote();
+  await decide(chat, note, { entry: "e0" });
+  await revise(chat, note, 1, { text: "x" });
+  await forget(chat, note, 2);
   assert.deepEqual(everything(), before);
   assert.deepEqual(readdirSync(chat.cwd), ["project.yaml"], "nor in the project's folder");
   const loaded = Object.keys(createRequire(import.meta.url).cache);

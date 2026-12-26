@@ -7,7 +7,7 @@
 
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
-import { noteDeletion } from "#context/closings.ts";
+import { noteDeletion, type Closings } from "#context/closings.ts";
 import { changeContext, eraseDeleted, readContext, type ReadHandle } from "#context/database.ts";
 import { HISTORY, openProving, openRecorded, readEntryText } from "#context/events.ts";
 import { entryTree, findNode, placeOfNodeId } from "#context/graph.ts";
@@ -251,57 +251,76 @@ export interface NoteWriting {
   /** Without it nothing is written. */
   apply?: boolean;
 }
+/** For a caller that shows a note and lets a person change it: the revision that was shown. After another one it is refused, so that nobody's words go unseen. */
+export interface Expecting { expected?: number }
 export interface WrittenNote {
   status: "changed" | "unchanged";
   isWritten: boolean;
   /** Null for one that is not written yet. */
   noteId: StudioId<"note"> | null;
   span: SourceSpan;
+  /** Its newest one, or the one that would be. */
+  revision: number;
   /** What it says from now on. */
   content: NoteContent;
 }
 
 interface Draft { noteId: StudioId<"note"> | null; sessionId: StudioId<"session">; nodeId: string | null; span: SourceSpan }
 
+const isEqual = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
+const changedMeanwhile = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "note.changed" }] }, { message: "This note was changed meanwhile." });
+
 /** Checks a new revision against the notes there are, and writes it in the same transaction. */
-async function write({ studioRoot, projectId, change, apply = false }: Omit<NoteWriting, "by">, find: (handle: ReadHandle) => Draft): Promise<WrittenNote> {
+async function write({ studioRoot, projectId, change, apply = false, expected, newId }: Omit<NoteWriting, "by"> & Expecting & { newId?: StudioId<"note"> }, find: (handle: ReadHandle) => Draft): Promise<WrittenNote> {
   await assertReader(studioRoot, projectId);
-  const decide = (handle: ReadHandle) => {
+  const decide = (handle: ReadHandle, { deleted }: Closings) => {
     const draft = find(handle);
     // The one check for every way to write.
     sessionFor(handle, draft.sessionId, projectId);
     const notes = notesOf(handle, draft.sessionId);
     const known = notes.find((note) => note.noteId === draft.noteId);
     const content = changed(known?.now ?? EMPTY, change);
+    if (newId !== undefined) {
+      const written = notes.find((note) => note.noteId === newId);
+      if (written) {
+        // The same request once more. What was said since then stands.
+        if (!isEqual(written.span, draft.span) || !isEqual(changed(written.revisions[0], {}), content)) throw changedMeanwhile();
+        return { draft: { ...draft, noteId: newId }, content: changed(written.now, {}), revision: written.now.revision, status: "unchanged" as const };
+      }
+      // Nor does a request that comes late bring back what was deleted.
+      if (deleted.has(newId) || handle.get("SELECT 1 FROM notes WHERE note_id = ?", newId)) throw hidden();
+    }
     // One of another record, or none at all: the answer is the same.
     if (NOTE_LINKS.some((type) => content[type].some((id) => !notes.some((note) => note.noteId === id)))) throw hidden();
     if (NOTE_LINKS.some((type) => draft.noteId !== null && content[type].includes(draft.noteId))) throw invalid([{ pointer: "", rule: "note.cycle" }], "Note");
     if (draft.noteId !== null) assertNoCycle(notes, draft.noteId, content);
-    const isSame = known !== undefined && JSON.stringify(changed(known.now, {})) === JSON.stringify(content);
-    return { draft, content, revision: (known?.now.revision ?? 0) + 1, status: isSame ? "unchanged" as const : "changed" as const };
+    if (known && isEqual(changed(known.now, {}), content)) return { draft, content, revision: known.now.revision, status: "unchanged" as const };
+    if (known && expected !== undefined && known.now.revision !== expected) throw changedMeanwhile();
+    return { draft, content, revision: (known?.now.revision ?? 0) + 1, status: "changed" as const };
   };
   if (!apply) {
     const found = await readContext(studioRoot, decide);
     if (!found) throw hidden();
-    return { status: found.status, isWritten: false, noteId: found.draft.noteId, span: found.draft.span, content: found.content };
+    return { status: found.status, isWritten: false, noteId: found.draft.noteId, span: found.draft.span, revision: found.revision, content: found.content };
   }
-  return changeContext(studioRoot, (handle) => {
-    const { draft: { sessionId, nodeId, span, ...draft }, content, revision, status } = decide(handle);
-    if (status === "unchanged") return { status, isWritten: false, noteId: draft.noteId, span, content };
-    const noteId = draft.noteId ?? createId("note");
+  return changeContext(studioRoot, (handle, closings) => {
+    const { draft: { sessionId, nodeId, span, ...draft }, content, revision, status } = decide(handle, closings);
+    if (status === "unchanged") return { status, isWritten: false, noteId: draft.noteId, span, revision, content };
+    const noteId = draft.noteId ?? newId ?? createId("note");
     if (draft.noteId === null) {
       handle.run("INSERT INTO notes (note_id, session_id, entry_id, node_id, span) VALUES (?, ?, ?, ?, ?)", noteId, sessionId, (span.target as { entryId: string }).entryId, nodeId, JSON.stringify(span));
     }
     handle.run("INSERT INTO note_revisions (note_id, revision, session_id, author, recorded_at, body, kind, state, follow_up) VALUES (?, ?, ?, 'human', ?, ?, ?, ?, ?)",
       noteId, revision, sessionId, new Date().toISOString(), content.text, content.kind, content.state, content.followUp ? 1 : 0);
     for (const type of NOTE_LINKS) for (const target of content[type]) handle.run("INSERT INTO note_links (note_id, revision, type, target_id, session_id) VALUES (?, ?, ?, ?, ?)", noteId, revision, type, target, sessionId);
-    return { status, isWritten: true, noteId, span, content };
+    return { status, isWritten: true, noteId, span, revision, content };
   });
 }
 
-/** Puts a note on a node, or on any exact quote of a recorded entry, or says what that would be. */
-export async function addNote({ host, sessionId, on, by, ...writing }: NoteWriting & { host: SessionHost; sessionId: StudioId<"session">; on: { nodeId: string } | { span: SourceSpan } }): Promise<WrittenNote> {
+/** Puts a note on a node, or on any exact quote of a recorded entry, or says what that would be. With `noteId`, a new one that the caller made up, the same request can be sent again and writes once. */
+export async function addNote({ host, sessionId, on, by, noteId: newId, ...writing }: NoteWriting & { host: SessionHost; sessionId: StudioId<"session">; on: { nodeId: string } | { span: SourceSpan }; noteId?: StudioId<"note"> }): Promise<WrittenNote> {
   assertPerson(by);
+  if (newId !== undefined && !isId("note", newId)) throw invalid([{ pointer: "/noteId", rule: "id.invalid" }], "Note");
   const change = checkedChange(writing.change);
   const request = { studioRoot: writing.studioRoot, projectId: writing.projectId, sessionId };
   let span: SourceSpan;
@@ -317,7 +336,7 @@ export async function addNote({ host, sessionId, on, by, ...writing }: NoteWriti
     span = { target, sourceRevision, startByte, endByte, quoteHash };
     readSourceSpan(span, textBlockBytes(block.text));
   }
-  return write({ ...writing, change }, () => ({ noteId: null, sessionId, nodeId: "nodeId" in on ? on.nodeId : null, span }));
+  return write({ ...writing, change, newId }, () => ({ noteId: null, sessionId, nodeId: "nodeId" in on ? on.nodeId : null, span }));
 }
 
 export interface NoteRequest {
@@ -334,7 +353,7 @@ function placeOfNote(handle: ReadHandle, noteId: string) {
 }
 
 /** Writes the next revision of a note, or says what it would be. What it said before stays readable. */
-export async function reviseNote({ noteId, by, ...writing }: NoteWriting & NoteRequest): Promise<WrittenNote> {
+export async function reviseNote({ noteId, by, ...writing }: NoteWriting & NoteRequest & Expecting): Promise<WrittenNote> {
   assertPerson(by);
   return write({ ...writing, change: checkedChange(writing.change) }, (handle) => {
     const note = placeOfNote(handle, noteId);
@@ -351,13 +370,15 @@ export interface NoteDeletion {
 }
 
 /** Deletes one note with all its revisions for good, for the Studio's owner: like a session (M3-ADR-0039), it does not come back from an older backup. */
-export async function deleteNote({ studioRoot, noteId, by, apply = false }: Omit<NoteRequest, "projectId"> & { by: "human"; apply?: boolean }): Promise<NoteDeletion> {
+export async function deleteNote({ studioRoot, noteId, by, apply = false, expected }: Omit<NoteRequest, "projectId"> & Expecting & { by: "human"; apply?: boolean }): Promise<NoteDeletion> {
   assertPerson(by);
   const found = await readContext(studioRoot, (handle, { deleted }) => {
     if (deleted.has(noteId)) return { note: null };
     const { session_id: sessionId } = placeOfNote(handle, noteId);
     const { revisions, referred } = handle.get<{ revisions: number; referred: number }>(
       "SELECT (SELECT count(*) FROM note_revisions WHERE note_id = ?) AS revisions, (SELECT count(DISTINCT note_id) FROM note_links WHERE target_id = ?) AS referred", noteId, noteId)!;
+    // Each one counts one more, and none goes by itself. The log has a lock of its own, so a revision of this very moment goes, too.
+    if (expected !== undefined && revisions !== expected) throw changedMeanwhile();
     return { note: { sessionId, revisions, referredBy: referred } };
   });
   if (!found) throw hidden();

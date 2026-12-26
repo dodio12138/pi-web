@@ -1,4 +1,4 @@
-import type { ContextPart, ContextRow, ContextView, NoteSays, Reason, Sign, Target } from "@/lib/studio-context-child";
+import type { ContextMark, ContextPart, ContextRow, ContextView, NoteSays, Reason, Sign, Target } from "@/lib/studio-context-child";
 import type { MessageKey } from "@/lib/i18n/types";
 import { formatCompactCount } from "@/lib/session-stats-format";
 
@@ -84,6 +84,8 @@ export function meterOf({ window, fixed, reserve, used, available }: ContextView
 // Against what Pi sends
 
 export type Difference = "onlyPi" | "onlyPlan";
+/** What the list can be cut down to: what differs, or what the person wants to come back to. */
+export type Filter = Difference | "later";
 /** `onlyPi`: Pi sends something of it that the plan leaves out. `onlyPlan`: the plan has something that Pi does not send. */
 export function differenceOf({ sign, pi }: Pick<ContextRow, "sign" | "pi">): Difference | null {
   if (sign === undefined || pi === undefined) return null;
@@ -101,6 +103,14 @@ export function countDifferences(rows: readonly ContextRow[]): Record<Difference
   return count;
 }
 
+/** The notes by the entry that they stand on. */
+export function marksByEntry(notes: readonly ContextMark[]): ReadonlyMap<string, ContextMark[]> {
+  const found = new Map<string, ContextMark[]>();
+  for (const mark of notes) found.set(mark.entry, [...(found.get(mark.entry) ?? []), mark]);
+  return found;
+}
+export const isLater = (marks: readonly ContextMark[] | undefined): boolean => marks?.some(({ followUp }) => followUp) ?? false;
+
 // Rows
 
 /**
@@ -116,7 +126,7 @@ export function messageOf(rows: readonly ContextRow[], id: string): string | nul
   return rows[at]?.id ?? null;
 }
 
-const NOTE_ORDER: NoteSays[] = ["conflict", "disputed", "confirmed", "proposed", "superseded", "invalid"];
+export const NOTE_ORDER: NoteSays[] = ["conflict", "disputed", "confirmed", "proposed", "superseded", "invalid"];
 /** Of several notes the one that a person should know about first. */
 export const foremost = (notes: readonly NoteSays[]): NoteSays => NOTE_ORDER.find((says) => notes.includes(says)) ?? notes[0];
 

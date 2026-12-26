@@ -1,21 +1,25 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { ContextEntry, ContextNote, ContextPart, ContextRow, ContextView, NoteSays, Sign, Target } from "@/lib/studio-context-child";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { ContextEntry, ContextPart, ContextRow, ContextView, Sign, Target } from "@/lib/studio-context-child";
 import { useI18n } from "@/hooks/useI18n";
 import type { MessageKey } from "@/lib/i18n/types";
 import { formatCompactCount } from "@/lib/session-stats-format";
 import { ConfigButton } from "../SettingsUi";
 import { PencilIcon, RestoreIcon, SpinnerIcon } from "../SidebarIcons";
 import {
-  about, countDifferences, differenceOf, foremost, heightOf, messageOf, meterOf, modeOf, noteKey, pick, piKey, plain, reasonKey, relativesOf, roomOf, rowForKey, rowsInView, scrollFor, signKey, topOf,
-  type Difference, type Layout, type Mode, type Trial,
+  about, countDifferences, differenceOf, foremost, heightOf, isLater, messageOf, meterOf, modeOf, noteKey, pick, piKey, plain, reasonKey, relativesOf, roomOf, rowForKey, rowsInView, scrollFor, signKey, topOf,
+  type Filter, type Layout, type Mode, type Trial,
 } from "./context-view";
-import { Batches, Busy, ErrorText, LineForm, Notice, Scroller, StateMessage, WarningIcon, useTextDirection } from "./StudioParts";
+import { Flag, LATER, Later, NOTES, NoteSlot, heldOn, type NotesControl } from "./StudioNotes";
+import { Batches, Busy, ErrorText, Icon, LineForm, Notice, Scroller, StateMessage, WarningIcon, useTextDirection } from "./StudioParts";
 import { asClientError, studioApi, type ClientError } from "./studio-client";
 import { isInAnotherProject } from "./studio-view";
+import { isClean } from "./studio-notes";
+import { useNotesControl } from "./useNotesControl";
 import { useStudioContext } from "./useStudioContext";
 
 // What the open chat is made of, and what of it Studio would put into the next
-// request (UI-ADR-0043). It only looks: Pi sends what it always did.
+// request (UI-ADR-0043). Pi sends what it always did. All that is written here
+// is what the person says about it (UI-ADR-0045).
 
 /** The open chat, as the page knows it. */
 export interface OpenChat {
@@ -36,8 +40,6 @@ interface Props {
   onAnnounce: (text: string) => void;
 }
 
-const line = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" } as const;
-const Icon = ({ size = 15, children }: { size?: number; children: ReactNode }) => <svg width={size} height={size} viewBox="0 0 24 24" {...line} aria-hidden="true">{children}</svg>;
 const WHO: Record<ContextRow["who"], ReactNode> = {
   human: <><circle cx="12" cy="8" r="4" /><path d="M4 21c0-4.5 3.5-7 8-7s8 2.5 8 7" /></>,
   agent: <><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 8V4M9 13v2M15 13v2" /></>,
@@ -50,16 +52,6 @@ const MODES: Record<Mode, ReactNode> = {
   lock: <><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>,
   exclude: <><circle cx="12" cy="12" r="8.5" /><path d="M6 6l12 12" /></>,
 };
-/** A flag that a person put there: whole when it is settled, and open when it is not. */
-const NOTES: Record<NoteSays, ReactNode> = {
-  confirmed: <path d="M6 21V4h12l-3 4 3 4H6" fill="currentColor" />,
-  proposed: <path d="M6 21V4h12l-3 4 3 4H6" />,
-  disputed: <><path d="M6 21V4h12l-3 4 3 4H6" /><path d="M10 6.5v3" /></>,
-  superseded: <><path d="M6 21V4h12l-3 4 3 4H6" /><path d="M3 17L21 3" /></>,
-  invalid: <><path d="M6 21V4h12l-3 4 3 4H6" /><path d="M3 17L21 3" /></>,
-  conflict: <path d="M12 4l9 16H3zM12 10v4M12 17.2v.1" />,
-};
-
 /** Full, half or empty: how much of it would go in. */
 function SignMark({ sign }: { sign?: Sign }) {
   return (
@@ -70,15 +62,19 @@ function SignMark({ sign }: { sign?: Sign }) {
   );
 }
 
-function Picks({ name, target, trial, onPick, tabIndex }: { name: string; target: Target; trial: Trial; onPick: (target: Target, mode: Mode) => void; tabIndex?: number }) {
+/** What can be done with an entry or a part. `isQuotable`: a note can stand on it. */
+function Picks({ name, target, isQuotable, trial, notes, onPick, tabIndex }: { name: string; target: Target; isQuotable: boolean; trial: Trial; notes: NotesControl; onPick: (target: Target, mode: Mode) => void; tabIndex?: number }) {
   const { t } = useI18n();
   const set = modeOf(trial, target);
+  const held = heldOn(notes, target);
   return (
     <span className="studio-picks">
       {(["lock", "exclude"] as const).map((mode) => {
         const label = t(mode === "lock" ? "studio.context.lock" : "studio.context.exclude");
-        return <button key={mode} type="button" className="studio-icon-button" tabIndex={tabIndex} aria-pressed={set === mode} title={label} aria-label={`${label}: ${name}`} onClick={() => onPick(target, mode)}><Icon size={14}>{MODES[mode]}</Icon></button>;
+        return <button key={mode} type="button" className={`studio-icon-button${set === mode ? " is-on" : ""}`} tabIndex={tabIndex} aria-pressed={set === mode} title={label} aria-label={`${label}: ${name}`} onClick={() => onPick(target, mode)}><Icon size={14}>{MODES[mode]}</Icon></button>;
       })}
+      {held?.isLater && <Later />}
+      {(isQuotable || held) && <Flag held={held} name={name} isOpen={held !== null && notes.editing === held.id} tabIndex={tabIndex} onPress={() => notes.press(target, held)} />}
     </span>
   );
 }
@@ -89,13 +85,22 @@ export function StudioContext({ cwd, sessionId, chat, isShown, onAnnounce }: Pro
   /** Typed by the person, instead of what the chat's model takes. */
   const [room, setRoom] = useState<number | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
-  const [only, setOnly] = useState<Difference | null>(null);
+  const [only, setOnly] = useState<Filter | null>(null);
   const [lost, setLost] = useState<string | null>(null);
   const window = room ?? chat.contextWindow;
   /** The row to go to. An object, so that the same one can be asked for again. */
   const [wanted, setWanted] = useState<{ id: string } | null>(null);
-  const { answer, error, isLoading, entry, entryError, reload } = useStudioContext({ cwd, session: sessionId, window, trial, isShown, leaf: chat.leafId, opened });
+  const { answer, error, isLoading, entry, entryError, reload, question, accept } = useStudioContext({ cwd, session: sessionId, window, trial, isShown, leaf: chat.leafId, opened });
   const view = answer?.state === "ready" ? answer : null;
+  const marks = view?.notes;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const open = (id: string | null) => {
+    setOpened(id);
+    setLost(null);
+    // Beside the chat, one click leads to the words. Over it, that is a button of its own.
+    if (id !== null && !chat.isCovered) show(id);
+  };
+  const notes = useNotesControl({ cwd, sessionId, marks, opened, isCovered: chat.isCovered, root: rootRef, question, accept, reload, onOpen: open, onAnnounce });
 
   if (!view) {
     const failed = error && <StateMessage action={<ConfigButton onClick={reload}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></StateMessage>;
@@ -103,20 +108,14 @@ export function StudioContext({ cwd, sessionId, chat, isShown, onAnnounce }: Pro
   }
 
   const set = (target: Target, mode: Mode) => setTrial(pick(trial, target, mode, target.node === undefined ? [] : relativesOf(entry?.parts ?? [], target.node)));
-  const show = (id: string) => {
-    const message = messageOf(view.rows, id);
+  function show(id: string) {
+    const message = messageOf(view?.rows ?? [], id);
     setLost(message === null ? id : null);
     if (message !== null) chat.show(message, (found) => {
       setLost(found ? null : id);
       if (!found) onAnnounce(t("studio.context.notInChat"));
     });
-  };
-  const open = (id: string | null) => {
-    setOpened(id);
-    setLost(null);
-    // Beside the chat, one click leads to the words. Over it, that is a button of its own.
-    if (id !== null && !chat.isCovered) show(id);
-  };
+  }
   const goTo = (id: string) => setWanted({ id });
   const stepBack = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || opened === null) return;
@@ -130,15 +129,22 @@ export function StudioContext({ cwd, sessionId, chat, isShown, onAnnounce }: Pro
     setTrial(new Map());
     setRoom(null);
   };
+  // Said where it can be seen, as long as its form is not on the screen.
+  const unsaved = [...notes.drafts.values()].find(({ id, entry: of, error: reason }) => reason !== null && !(notes.editing === id && opened === of) && view.rows.some((row) => row.id === of));
   return (
-    <div className="studio-fill" hidden={!isShown} onKeyDown={stepBack}>
+    <div ref={rootRef} className="studio-fill" hidden={!isShown} onKeyDown={stepBack}>
       <Room view={view} isLoading={isLoading} isChanged={trial.size > 0 || room !== null} only={only} onOnly={setOnly} onRoom={setRoom} onReset={reset} onConflict={(id) => { setOnly(null); open(id); goTo(id); }} />
       {/* Not in the list, which begins at its end: what is on the screen is not what was asked for. */}
       {error && <div className="studio-room-error"><div className="studio-width"><Notice tone="error" action={<ConfigButton size="small" onClick={reload}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></Notice></div></div>}
-      <ContextList view={view} only={only} opened={opened} trial={trial} wanted={wanted} isShown={isShown} onOpen={open} onPick={set} foot={chat.isRunning ? t("studio.context.running") : null}>
+      {unsaved?.error && (
+        <div className="studio-room-error"><div className="studio-width">
+          <Notice tone="error" action={<ConfigButton size="small" onClick={() => { setOnly(null); if (opened !== unsaved.entry) open(unsaved.entry); setWanted({ id: unsaved.entry }); notes.show(unsaved.id); }}>{t("studio.context.note.open")}</ConfigButton>}>{t("studio.context.note.notSaved")} <ErrorText error={unsaved.error} /></Notice>
+        </div></div>
+      )}
+      <ContextList view={view} only={only} opened={opened} trial={trial} wanted={wanted} isShown={isShown} notes={notes} onOpen={open} onPick={set} foot={chat.isRunning ? t("studio.context.running") : null}>
         {(row) => (
           <EntryDetail
-            row={row} isLoading={isLoading} conflict={view.conflicts.find(({ entry }) => entry === row.id)} view={view} entry={entry} error={entryError} trial={trial} isLost={lost === row.id}
+            row={row} isLoading={isLoading} conflict={view.conflicts.find(({ entry }) => entry === row.id)} view={view} entry={entry} error={entryError} trial={trial} notes={notes} isLost={lost === row.id}
             onPick={set} onShow={chat.isCovered && messageOf(view.rows, row.id) !== null ? () => show(row.id) : null}
           />
         )}
@@ -188,8 +194,8 @@ export function ChatState({ cwd, sessionId, state, onChanged }: { cwd: string; s
 }
 
 /** How much would go in, and what is free. Hatched and with a "~": it is planned, and nobody measured it. */
-export function Room({ view: { budget, status, rows, damaged, conflicts }, isLoading, isChanged, only, onOnly, onRoom, onReset, onConflict }: {
-  view: ContextView; isLoading: boolean; isChanged: boolean; only: Difference | null; onOnly: (only: Difference | null) => void; onRoom: (room: number) => void; onReset: () => void; onConflict: (id: string) => void;
+export function Room({ view: { budget, status, rows, notes, damaged, conflicts }, isLoading, isChanged, only, onOnly, onRoom, onReset, onConflict }: {
+  view: ContextView; isLoading: boolean; isChanged: boolean; only: Filter | null; onOnly: (only: Filter | null) => void; onRoom: (room: number) => void; onReset: () => void; onConflict: (id: string) => void;
 }) {
   const { t } = useI18n();
   const dir = useTextDirection();
@@ -199,6 +205,8 @@ export function Room({ view: { budget, status, rows, damaged, conflicts }, isLoa
   const meter = meterOf(budget);
   const size = budget.window === null ? "?" : formatCompactCount(budget.window);
   const count = useMemo(() => countDifferences(rows), [rows]);
+  // Rows, as in the other two: that is what will be listed.
+  const later = useMemo(() => new Set(notes.filter(({ followUp }) => followUp).map(({ entry }) => entry)).size, [notes]);
   const close = () => {
     setAsking(false);
     setWrong(false);
@@ -238,10 +246,17 @@ export function Room({ view: { budget, status, rows, damaged, conflicts }, isLoa
             : status === "tooSmall" ? <span className="studio-room-problem"><WarningIcon />{t("studio.context.tooSmall", { needed: about(budget.used), short: about(budget.shortBy) })}</span>
             : <span dir={dir}>{t("studio.context.goesIn", { tokens: about(budget.used) })}{meter && <> · {t("studio.context.free", { tokens: about(meter.freeTokens) })}</>}</span>}
           {isLoading && <SpinnerIcon className="sidebar-spin" />}
-          <span role="group" aria-label={t("studio.context.differs")} className="studio-differences">
-            {(["onlyPi", "onlyPlan"] as const).filter((name) => count[name] > 0 || only === name).map((name) => (
-              <button key={name} type="button" className="studio-icon-button" aria-pressed={only === name} onClick={() => onOnly(only === name ? null : name)}>{t(`studio.context.${name}`)} <span className="studio-number">{count[name]}</span></button>
-            ))}
+          <span className="studio-filters">
+            {(later > 0 || only === "later") && (
+              <button type="button" className="studio-icon-button studio-filter" aria-pressed={only === "later"} title={t("studio.context.note.later")} aria-label={`${t("studio.context.note.later")}: ${later}`} onClick={() => onOnly(only === "later" ? null : "later")}>
+                <Icon size={12}>{LATER}</Icon><span className="studio-number">{later}</span>
+              </button>
+            )}
+            <span role="group" aria-label={t("studio.context.differs")} className="studio-differences">
+              {(["onlyPi", "onlyPlan"] as const).filter((name) => count[name] > 0 || only === name).map((name) => (
+                <button key={name} type="button" className="studio-icon-button studio-filter" aria-pressed={only === name} onClick={() => onOnly(only === name ? null : name)}>{t(`studio.context.${name}`)} <span className="studio-number">{count[name]}</span></button>
+              ))}
+            </span>
           </span>
         </div>
         {damaged > 0 && <p className="studio-problem">{t("studio.context.damaged", { count: damaged })}</p>}
@@ -253,12 +268,13 @@ export function Room({ view: { budget, status, rows, damaged, conflicts }, isLoa
 const rowName = (row: ContextRow, t: ReturnType<typeof useI18n>["t"]): string => (row.title === undefined ? null : plain(row.title)) ?? (row.tools ? row.tools.join(", ") : t(`studio.context.who.${row.who}`));
 
 /** All entries in the order of the chat. Only those on the screen are drawn: a chat can have 20,000. */
-function ContextList({ view, only, opened, trial, wanted, isShown, onOpen, onPick, foot, children }: {
-  view: ContextView; only: Difference | null; opened: string | null; trial: Trial; wanted: { id: string } | null; isShown: boolean; onOpen: (id: string | null) => void; onPick: (target: Target, mode: Mode) => void;
+function ContextList({ view, only, opened, trial, wanted, isShown, notes, onOpen, onPick, foot, children }: {
+  view: ContextView; only: Filter | null; notes: NotesControl; opened: string | null; trial: Trial; wanted: { id: string } | null; isShown: boolean; onOpen: (id: string | null) => void; onPick: (target: Target, mode: Mode) => void;
   foot: string | null; children: (row: ContextRow) => ReactNode;
 }) {
   const { t } = useI18n();
-  const rows = useMemo(() => (only === null ? view.rows : view.rows.filter((row) => differenceOf(row) === only)), [view, only]);
+  const { marks } = notes;
+  const rows = useMemo(() => (only === null ? view.rows : view.rows.filter((row) => (only === "later" ? isLater(marks.get(row.id)) : differenceOf(row) === only))), [view, only, marks]);
   const indexes = useMemo(() => new Map(rows.map(({ id }, index) => [id, index])), [rows]);
   const [active, setActive] = useState<string | null>(null);
   const [place, setPlace] = useState({ top: 0, height: 800, row: 36 });
@@ -346,14 +362,19 @@ function ContextList({ view, only, opened, trial, wanted, isShown, onOpen, onPic
 
   return (
     <Scroller isShown={isShown}>
-      {rows.length === 0 && <StateMessage>{t("studio.context.same")}</StateMessage>}
+      {rows.length === 0 && <StateMessage>{t(only === "later" ? "studio.context.note.noneLater" : "studio.context.same")}</StateMessage>}
       <ul ref={listRef} className="studio-context-list" style={{ height }} onKeyDown={onKeyDown}>
         {rowsInView(layout, place.top, place.height, activeIndex).map((index) => {
           const row = rows[index];
           const isOpen = row.id === opened;
           const isBlocked = view.conflicts.some(({ entry }) => entry === row.id);
           const name = rowName(row, t);
-          const picked = modeOf(trial, { entry: row.id });
+          const target = { entry: row.id };
+          const held = heldOn(notes, target);
+          // The flag stands for the note on the whole entry, and this for those on its parts.
+          const within = (marks.get(row.id) ?? []).filter(({ id }) => id !== held?.id);
+          const inside = within.map(({ says }) => says);
+          const isWaiting = !isOpen && [...notes.drafts.values()].some((draft) => draft.entry === row.id && draft.id !== held?.id && !draft.isSaving && !isClean(draft));
           return (
             <li key={row.id} aria-setsize={rows.length} aria-posinset={index + 1} style={{ top: topOf(layout, index) }} className={`${isOpen ? "is-open" : ""}${row.sign === "out" ? " is-left-out" : ""}`} onFocus={() => setActive(row.id)}>
               <div className="studio-context-row">
@@ -363,10 +384,12 @@ function ContextList({ view, only, opened, trial, wanted, isShown, onOpen, onPic
                   {name !== t(`studio.context.who.${row.who}`) && <span className="sr-only">{t(`studio.context.who.${row.who}`)}: </span>}
                   {row.who === "tool" && row.tools && <span className="studio-tool" dir="ltr">{row.tools[0]}</span>}
                   <span className="studio-name" dir="auto">{row.who === "tool" ? row.title : name}</span>
-                  {row.notes && <span className={`studio-flag is-${foremost(row.notes)}`} title={t(noteKey(foremost(row.notes)))}><Icon size={13}>{NOTES[foremost(row.notes)]}</Icon><span className="sr-only">{t(noteKey(foremost(row.notes)))}</span></span>}
+                  {isWaiting && <span className="studio-flag" title={t("studio.context.note.unsaved")}><PencilIcon size={12} /><span className="sr-only">{t("studio.context.note.unsaved")}</span></span>}
+                  {isLater(within) && <Later />}
+                  {inside.length > 0 && <span className={`studio-flag is-${foremost(inside)}`} title={t(noteKey(foremost(inside)))}><Icon size={13}>{NOTES[foremost(inside)]}</Icon><span className="sr-only">{t(noteKey(foremost(inside)))}</span></span>}
                   <span className="sr-only">{isBlocked ? t("studio.context.conflict") : row.sign ? t(signKey(row.sign)) : ""}</span>
                 </button>
-                {row.who !== "system" && <span className={`studio-row-picks${picked ? " is-set" : ""}`}><Picks name={name} target={{ entry: row.id }} trial={trial} onPick={onPick} tabIndex={index === activeIndex ? 0 : -1} /></span>}
+                {row.who !== "system" && <span className={`studio-row-picks${modeOf(trial, target) || held ? " is-set" : ""}`}><Picks name={name} target={target} isQuotable={row.isQuotable} trial={trial} notes={notes} onPick={onPick} tabIndex={index === activeIndex ? 0 : -1} /></span>}
               </div>
               {isOpen && <div ref={detailRef} className="studio-detail">{children(row)}</div>}
             </li>
@@ -379,12 +402,25 @@ function ContextList({ view, only, opened, trial, wanted, isShown, onOpen, onPic
 }
 
 /** Why it is in or out, what Pi does with it, its parts, and what the person said about it. */
-export function EntryDetail({ row, isLoading, conflict, view, entry, error, trial, isLost, onPick, onShow }: {
-  row: ContextRow; isLoading: boolean; conflict?: ContextView["conflicts"][number]; view: ContextView; entry: ContextEntry | null; error: ClientError | null; trial: Trial; isLost: boolean;
+export function EntryDetail({ row, isLoading, conflict, view, entry, error, trial, notes, isLost, onPick, onShow }: {
+  row: ContextRow; isLoading: boolean; conflict?: ContextView["conflicts"][number]; view: ContextView; entry: ContextEntry | null; error: ClientError | null; trial: Trial; notes: NotesControl; isLost: boolean;
   onPick: (target: Target, mode: Mode) => void; onShow: (() => void) | null;
 }) {
   const { t } = useI18n();
   const dir = useTextDirection();
+  const whole = heldOn(notes, { entry: row.id });
+  const { parts = [] } = entry ?? {};
+  // A single part is the entry itself.
+  const isInParts = parts.length > 1;
+  const onParts = isInParts ? parts.map((part) => heldOn(notes, { entry: row.id, node: part.id })) : [];
+  const placed = new Set([whole, ...onParts].map((held) => held?.id));
+  /** On words that were picked by themselves, or second ones on the same place. */
+  const marks = notes.marks.get(row.id) ?? [];
+  const rest = [
+    ...marks.map(({ id, says, followUp }) => ({ id, says, isLater: followUp, draft: notes.drafts.get(id) ?? null })),
+    // Of a note that somebody else deleted, or for a place where there is one by now.
+    ...[...notes.drafts.values()].filter(({ entry: of, id }) => entry !== null && of === row.id && !marks.some((mark) => mark.id === id)).map((draft) => ({ id: draft.id, says: null, isLater: false, draft })),
+  ].filter(({ id }) => !placed.has(id));
   const by = conflict?.by && conflict.by !== row.id ? view.rows.find(({ id }) => id === conflict.by) : undefined;
   return (
     <>
@@ -394,16 +430,26 @@ export function EntryDetail({ row, isLoading, conflict, view, entry, error, tria
           {row.pi && <span className="studio-pi">{t(piKey(row.pi))}</span>}
           {row.upTo !== undefined && <span className="studio-number">{about(row.upTo)}</span>}
         </p>
-        <span className="studio-detail-picks">{row.who !== "system" && <Picks name={rowName(row, t)} target={{ entry: row.id }} trial={trial} onPick={onPick} />}</span>
+        <span className="studio-detail-picks">{row.who !== "system" && <Picks name={rowName(row, t)} target={{ entry: row.id }} isQuotable={row.isQuotable} trial={trial} notes={notes} onPick={onPick} />}</span>
         {onShow && <button type="button" className="studio-icon-button" title={t("studio.context.show")} aria-label={t("studio.context.show")} onClick={onShow}><Icon size={14}><path d="M4 5h16v11H11l-5 4v-4H4zM9 10.5h6M12.5 8l2.5 2.5-2.5 2.5" /></Icon></button>}
       </div>
       {isLost && <p className="studio-problem" dir={dir}>{t("studio.context.notInChat")}</p>}
       {error ? <div role="alert" className="studio-error"><ErrorText error={error} /></div> : !entry && !isLoading && <SpinnerIcon className="sidebar-spin" />}
-      {entry && entry.notes.length > 0 && <ul className="studio-context-notes">{entry.notes.map((note) => <NoteLine key={note.id} note={note} />)}</ul>}
-      {/* A single part is the entry itself. */}
-      {entry && entry.parts.length > 1 && (
+      {whole && <NoteSlot held={whole} entry={row.id} notes={entry?.notes ?? null} control={notes} />}
+      {rest.length > 0 && (
+        <ul className="studio-context-notes">
+          {rest.map((held) => (
+            <li key={held.id}>
+              <Flag held={held} name={marks.find(({ id }) => id === held.id)?.title ?? held.draft?.now.text ?? ""} isOpen={notes.editing === held.id} onPress={() => notes.toggle(held, row.id)} />
+              {held.isLater && <Later />}
+              <NoteSlot held={held} entry={row.id} notes={entry?.notes ?? null} control={notes} isApart />
+            </li>
+          ))}
+        </ul>
+      )}
+      {entry && isInParts && (
         <ul className="studio-parts">
-          <Batches items={entry.parts}>{(part) => <PartLine key={part.id} part={part} entry={row.id} sign={part.sign ?? row.sign} trial={trial} onPick={onPick} />}</Batches>
+          <Batches items={parts}>{(part) => <PartLine key={part.id} part={part} entry={entry} sign={part.sign ?? row.sign} trial={trial} notes={notes} onPick={onPick} />}</Batches>
           {entry.more > 0 && <li className="studio-meta">+{entry.more}</li>}
         </ul>
       )}
@@ -411,33 +457,20 @@ export function EntryDetail({ row, isLoading, conflict, view, entry, error, tria
   );
 }
 
-function PartLine({ part, entry, sign, trial, onPick }: { part: ContextPart; entry: string; sign?: Sign; trial: Trial; onPick: (target: Target, mode: Mode) => void }) {
+function PartLine({ part, entry, sign, trial, notes, onPick }: { part: ContextPart; entry: ContextEntry; sign?: Sign; trial: Trial; notes: NotesControl; onPick: (target: Target, mode: Mode) => void }) {
   const { t } = useI18n();
   const name = part.title !== null ? plain(part.title) : t(part.shape === "thinking" ? "studio.context.thinking" : part.shape === "image" ? "studio.context.image" : "studio.context.who.other");
-  const target = { entry, node: part.id };
+  const target = { entry: entry.id, node: part.id };
+  const held = heldOn(notes, target);
   return (
     <li className={sign === "out" ? "is-left-out" : ""} style={{ paddingInlineStart: Math.min(part.depth, 6) * 14 }}>
-      <SignMark sign={sign} />
-      {sign && <span className="sr-only">{t(signKey(sign))}</span>}
-      <span className={part.shape === "toolCall" ? "studio-tool" : "studio-name"} dir="auto" title={part.why ? t(reasonKey(part.why)) : undefined}>{name}</span>
-      {part.isText && <span className={`studio-row-picks${modeOf(trial, target) ? " is-set" : ""}`}><Picks name={name} target={target} trial={trial} onPick={onPick} /></span>}
-    </li>
-  );
-}
-
-function NoteLine({ note }: { note: ContextNote }) {
-  const { t } = useI18n();
-  const says: NoteSays = note.conflictsWith.length > 0 ? "conflict" : note.says;
-  const others = says === "conflict" ? note.conflictsWith : note.supersededBy;
-  return (
-    <li>
-      <span className={`studio-flag is-${says}`}><Icon size={13}>{NOTES[says]}</Icon></span>
-      <div>
-        <p className="studio-meta"><span>{t(noteKey(says))}</span>{note.kind && <span>{t(`studio.context.kind.${note.kind}`)}</span>}</p>
-        {note.text && <p className={says === "superseded" || says === "invalid" ? "studio-text is-over" : "studio-text"} dir="auto">{note.text}</p>}
-        {note.quote && <blockquote dir="auto">{note.quote}</blockquote>}
-        {others.length > 0 && <p className="studio-meta">{others.map((text, index) => <Fragment key={index}><span dir="auto">{says === "conflict" ? "≠" : "→"} {text}</span></Fragment>)}</p>}
+      <div className="studio-part">
+        <SignMark sign={sign} />
+        {sign && <span className="sr-only">{t(signKey(sign))}</span>}
+        <span className={part.shape === "toolCall" ? "studio-tool" : "studio-name"} dir="auto" title={part.why ? t(reasonKey(part.why)) : undefined}>{name}</span>
+        {part.isText && <span className={`studio-row-picks${modeOf(trial, target) || held ? " is-set" : ""}`}><Picks name={name} target={target} isQuotable trial={trial} notes={notes} onPick={onPick} /></span>}
       </div>
+      {held && <NoteSlot held={held} entry={entry.id} notes={entry.notes} control={notes} />}
     </li>
   );
 }

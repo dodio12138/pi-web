@@ -26,7 +26,7 @@
 
 M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。M0 和 M1 的 Linux CI 都已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：由用户决定 M3 之后先做什么，见 [m3/acceptance.md](m3/acceptance.md)。每次恢复先核查实际 git 状态。
+**下一动作**：用户 2026-12-26 选了先补 M3：画面上写标注（UI-4，PASS），然后是 ST-306 改编译器的挑选；之后由用户决定是否开始 M4。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 

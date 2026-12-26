@@ -12,8 +12,8 @@ import { Worker } from "node:worker_threads";
 // @ts-expect-error TS5097: Node needs the extension.
 import { StudioError, toStudioError, type StudioId } from "../packages/studio-core/src/index.ts";
 import {
-  assignSession, findSession, planContext, readEntryNodes, readNotes, readOutline, recordSession,
-  type ContextPlan, type Directive, type InReason, type NodeShape, type Note, type NoteKind, type NoteState, type OutReason, type Outline, type PlanItem,
+  addNote, assignSession, deleteNote, findSession, planContext, readEntryNodes, readNotes, readOutline, recordSession, reviseNote,
+  type ContextPlan, type Directive, type InReason, type NodeShape, type Note, type NoteChange, type NoteKind, type NoteState, type OutReason, type Outline, type PlanItem,
 // @ts-expect-error TS5097: Node needs the extension.
 } from "../packages/studio-core/src/context/index.ts";
 // @ts-expect-error TS5097: Node needs the extension.
@@ -35,13 +35,30 @@ interface Chat {
   /** The session file, or null when it is not there. */
   path: string | null;
 }
+type NoteId = StudioId<"note">;
+/** Other notes that one names. The page may not see all that are named, for they can be on another branch, so it says what it changes. */
+export interface Relinking { add: NoteId[]; remove: NoteId[] }
+/** What a person changes of a note. Whatever is left out stays. */
+export type NoteWords = Pick<NoteChange, "text" | "kind" | "state" | "followUp"> & { supersedes?: Relinking; contradicts?: Relinking };
+/** Which view is asked for. */
+export type ViewOf = { leaf: string | null; open?: string } & Trial;
+/** After it is written: this view, with the note in it. */
+interface Writing { note: NoteId; view?: ViewOf }
+export type NoteRequest =
+  /** `note`: made up by the page, so that the same request sent again writes nothing more. */
+  | (Writing & { action: "addNote"; apply: boolean; on: Target; change: NoteWords })
+  /** `expected`: the revision that the page showed. */
+  | (Writing & { action: "reviseNote"; apply: boolean; expected: number; change: NoteWords })
+  /** Without `apply` it says what would go. */
+  | (Writing & { action: "deleteNote"; apply: boolean; expected: number });
 export type ContextRequest = Chat & (
   /** `move`: also out of another project. `restart`: also when the file is not what was recorded. */
   | { action: "add"; apply: boolean; move?: boolean; restart?: boolean }
   /** `leaf`: the last entry that the chat shows. `open`: one that is looked at closely, so it comes along. */
-  | ({ action: "view"; leaf: string | null; open?: string } & Trial)
+  | ({ action: "view" } & ViewOf)
   /** `isPartly`: some of it is in and some is not, so only a plan knows about its parts. */
   | ({ action: "entry"; leaf: string; entry: string; isPartly: boolean } & Trial)
+  | NoteRequest
 );
 
 export type Sign = "in" | "part" | "out";
@@ -58,10 +75,21 @@ export interface ContextRow {
   pi?: PlanItem["host"];
   /** The upper end, in tokens. */
   upTo?: number;
-  /** What its notes say, for each one. */
-  notes?: NoteSays[];
+  /** A note can stand on all of it. */
+  isQuotable: boolean;
 }
 export type NoteSays = NoteState | "conflict";
+/** A note as the list and the choice of another one show it. */
+export interface ContextMark {
+  id: NoteId;
+  entry: string;
+  /** What it stands on. Null for words that were picked by themselves. */
+  target: Target | null;
+  says: NoteSays;
+  followUp: boolean;
+  /** The first line of its text, or of what it stands on. */
+  title: string;
+}
 export interface ContextView {
   state: "ready";
   /** Counts up to here. */
@@ -69,6 +97,8 @@ export interface ContextView {
   status: ContextPlan["status"];
   budget: ContextPlan["budget"];
   rows: ContextRow[];
+  /** All that can be seen from here, in the order of the chat. */
+  notes: ContextMark[];
   /** What has to be in and cannot. `by`: the excluded entry that stands in the way. */
   conflicts: { entry: string; why: OutReason; by: string | null }[];
   /** Lines of the file that cannot be used. */
@@ -89,9 +119,17 @@ export interface ContextPart {
   why?: Reason;
 }
 export interface ContextNote {
-  id: string;
+  id: NoteId;
+  target: Target | null;
+  revision: number;
   kind: NoteKind | null;
   says: NoteState;
+  /** What the person said of it, whatever others say. */
+  state: NoteState;
+  followUp: boolean;
+  /** Those that it names and that can be seen from here. */
+  supersedes: NoteId[];
+  contradicts: NoteId[];
   text: string;
   quote: string | null;
   /** The texts of the others. */
@@ -105,6 +143,11 @@ export interface ContextEntry {
   more: number;
   notes: ContextNote[];
 }
+
+/** `view` is null when the note was written and the rest failed. */
+export type NoteAnswer = { revision: number; view?: ContextAnswer | null };
+/** What goes for good with a note: its revisions, and that others name it. */
+export type NoteFarewell = { revisions: number; referredBy: number } | { view?: ContextAnswer | null };
 
 const MAX_PARTS = 1000;
 const hidden = () => new StudioError("NOT_FOUND_OR_DENIED", {});
@@ -161,6 +204,11 @@ function byEntry({ included, omitted }: ContextPlan): Map<string, Found> {
 
 const saysOf = ({ state, conflictsWith }: Note): NoteSays => (conflictsWith.length > 0 ? "conflict" : state);
 
+/** A note on the whole entry has no `node`, as when it was put there. */
+const targetOf = ({ entryId, nodeId }: Note, whole: string | undefined): Target | null => (nodeId === null ? null : nodeId === whole ? { entry: entryId } : { entry: entryId, node: nodeId });
+const MAX_TITLE = 120;
+const titleOf = ({ now, quote }: Note) => [...((now.text.trim() || quote || "").trimStart().split(/[\r\n]/, 1)[0])].slice(0, MAX_TITLE).join("");
+
 async function view({ studioRoot, projectId, hostSessionId, path, leaf, open, ...trial }: Extract<ContextRequest, { action: "view" }>): Promise<ContextAnswer> {
   const sessionId = await findSession({ studioRoot, projectId, host, hostSessionId });
   if (path === null) {
@@ -182,23 +230,23 @@ async function view({ studioRoot, projectId, hostSessionId, path, leaf, open, ..
   const directives = directivesOf(outline, trial);
   const plan = await planContext({ ...at, branchId, cutoffEntryId, directives, budget: { window: trial.window } });
   const written = await readNotes({ ...at, branchId, cutoffEntryId });
-  const notes = new Map<string, NoteSays[]>();
-  for (const note of written) notes.set(note.entryId, [...(notes.get(note.entryId) ?? []), saysOf(note)]);
   const found = byEntry(plan);
-  const rows = entries.map(({ entryId: id, role, author, isFixed, title, tools }): ContextRow => {
+  const rows = entries.map(({ entryId: id, role, author, isFixed, title, tools, isQuotable }): ContextRow => {
     const { included = [], omitted = [] } = found.get(id) ?? {};
     const items = [...included, ...omitted];
     const reasons = new Set(items.map(({ reason }) => reason));
     return {
-      id, who: isFixed ? "system" : role === "summary" ? "summary" : role === "other" ? "other" : author ?? "other",
+      id, isQuotable, who: isFixed ? "system" : role === "summary" ? "summary" : role === "other" ? "other" : author ?? "other",
       ...(title === null ? {} : { title }), ...(tools.length > 0 ? { tools } : {}),
       ...(items.length === 0 ? {} : { sign: signOf(included.length, omitted.length), pi: items[0].host, upTo: items.reduce((sum, { tokens }) => sum + tokens.upTo, 0) }),
-      ...(reasons.size === 1 ? { why: items[0].reason } : {}), ...(notes.has(id) ? { notes: notes.get(id) } : {}),
+      ...(reasons.size === 1 ? { why: items[0].reason } : {}),
     };
   });
   const owners = new Map([...entries.map(({ nodeId, entryId }) => [nodeId, entryId] as const), ...[...trial.lock, ...trial.exclude].flatMap(({ node, entry }) => (node ? [[node, entry] as const] : []))]);
+  const wholes = new Map(entries.map(({ entryId, nodeId }) => [entryId, nodeId]));
   return {
     state: "ready", leaf: cutoffEntryId, status: plan.status, budget: plan.budget, rows, damaged: damage.length,
+    notes: written.map((note) => ({ id: note.noteId, entry: note.entryId, target: targetOf(note, wholes.get(note.entryId)), says: saysOf(note), followUp: note.now.followUp, title: titleOf(note) })),
     conflicts: plan.conflicts.map(({ id, reason, excluded }) => ({ entry: owners.get(id)!, why: reason, by: excluded === null ? null : owners.get(excluded) ?? null })),
     ...(entries.some(({ entryId }) => entryId === open) ? { open: entryOf(open!, await readEntryNodes({ ...at, entryId: open! }), found.get(open!), written) } : {}),
   };
@@ -227,7 +275,8 @@ function entryOf(id: string, nodes: Awaited<ReturnType<typeof readEntryNodes>>, 
   return {
     id, parts: parts.slice(0, MAX_PARTS), more: Math.max(0, parts.length - MAX_PARTS),
     notes: notes.filter((note) => note.entryId === id).map((note): ContextNote => ({
-      id: note.noteId, kind: note.now.kind, says: note.state, text: note.now.text, quote: note.quote, conflictsWith: textsOf(note.conflictsWith), supersededBy: textsOf(note.supersededBy),
+      id: note.noteId, target: targetOf(note, whole?.node.nodeId), revision: note.now.revision, kind: note.now.kind, says: note.state, state: note.now.state, followUp: note.now.followUp,
+      supersedes: note.now.supersedes, contradicts: note.now.contradicts, text: note.now.text, quote: note.quote, conflictsWith: textsOf(note.conflictsWith), supersededBy: textsOf(note.supersededBy),
     })),
   };
 }
@@ -243,11 +292,63 @@ async function entry({ studioRoot, projectId, hostSessionId, leaf, entry: id, is
   return entryOf(id, await readEntryNodes({ ...at, entryId: id }), plan ? byEntry(plan).get(id) : undefined, await readNotes({ ...at, branchId, cutoffEntryId }));
 }
 
+const relinked = (now: readonly NoteId[], { add, remove }: Relinking = { add: [], remove: [] }): NoteId[] => [...new Set([...now.filter((id) => !remove.includes(id)), ...add])];
+
+/**
+ * Writes for the person who pressed the button, and says so (`by`). The note has
+ * to be one of this chat and this project, also when it is to be deleted, which
+ * otherwise only asks for the Studio's owner.
+ */
+async function writeNote(request: Chat & NoteRequest): Promise<NoteAnswer | NoteFarewell> {
+  const { studioRoot, projectId, hostSessionId, path, note: noteId, apply } = request;
+  const sessionId = await findSession({ studioRoot, projectId, host, hostSessionId });
+  if (sessionId === null) throw hidden();
+  const at = { studioRoot, projectId, sessionId, host };
+  const known = request.action === "addNote" ? undefined : (await readNotes(at)).find((note) => note.noteId === noteId);
+  let answer: NoteAnswer | NoteFarewell;
+  if (request.action === "addNote") {
+    const { on, change: { supersedes, contradicts, ...change } } = request;
+    const nodes = await readEntryNodes({ ...at, entryId: on.entry });
+    const nodeId = (on.node === undefined ? nodes[0] : nodes.find(({ node }) => node.nodeId === on.node))?.node.nodeId;
+    if (nodeId === undefined) throw hidden();
+    const { revision } = await addNote({ ...at, by: "human", noteId, on: { nodeId }, change: { ...change, supersedes: relinked([], supersedes), contradicts: relinked([], contradicts) }, apply });
+    answer = { revision };
+  } else if (request.action === "reviseNote") {
+    const { expected, change: { supersedes, contradicts, ...change } } = request;
+    if (!known) throw hidden();
+    const links = { ...(supersedes && { supersedes: relinked(known.now.supersedes, supersedes) }), ...(contradicts && { contradicts: relinked(known.now.contradicts, contradicts) }) };
+    const { revision } = await reviseNote({ studioRoot, projectId, by: "human", noteId, expected, change: { ...change, ...links }, apply });
+    answer = { revision };
+  } else {
+    const deletion = { studioRoot, by: "human" as const, noteId };
+    if (!known) {
+      // Asked again after it was deleted: whatever of it is still in the files goes. The answer does not tell this from a note of somebody else.
+      if (apply && (await deleteNote(deletion)).note === null) await deleteNote({ ...deletion, apply });
+      throw hidden();
+    }
+    const { note } = await deleteNote({ ...deletion, expected: request.expected, apply });
+    answer = apply || note === null ? {} : { revisions: note.revisions, referredBy: note.referredBy };
+  }
+  if (!apply || request.view === undefined) return answer;
+  // It is written, whatever becomes of the rest.
+  return { ...answer, view: await view({ studioRoot, projectId, hostSessionId, path, action: "view", ...request.view }).catch((error: unknown) => { logOf(error); return null; }) };
+}
+
+/** For the server's log only. An error that was not foreseen may repeat the words of a note, so of that only its name and place are kept. */
+function logOf(error: unknown): void {
+  if (!(error instanceof Error)) return console.error("Unknown error");
+  const { stack = "", message } = error;
+  const frames = stack.slice(stack.indexOf(message) + message.length).split("\n").filter((text) => /^\s+at /.test(text));
+  console.error([error instanceof StudioError ? `${error.code}: ${message}` : error.name, ...frames].join("\n"));
+  if (error.cause !== undefined) logOf(error.cause);
+}
+
 function work(request: ContextRequest): Promise<object> {
   switch (request.action) {
     case "add": return add(request);
     case "view": return view(request);
     case "entry": return entry(request);
+    default: return writeNote(request);
   }
 }
 
@@ -265,8 +366,7 @@ async function main() {
     finish(await work(JSON.parse(Buffer.concat(chunks).toString("utf8")) as ContextRequest), 0);
   } catch (error) {
     const known = toStudioError(error);
-    // Not foreseen, so its text may hold anything: for the server's log only.
-    if (known.code === "UNKNOWN" || known.code === "INTEGRITY_FAILED") console.error(error);
+    if (known.code === "UNKNOWN" || known.code === "INTEGRITY_FAILED") logOf(error);
     finish(known.toPublic(), 3);
   }
 }

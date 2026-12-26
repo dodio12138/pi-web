@@ -277,6 +277,76 @@ try {
   await button("Undo what you tried").click();
   assert.deepEqual(readFileSync(chatFile).subarray(0, chatBytes.length), chatBytes, "Pi's file is as it was");
 
+  // What the person says of it, by keyboard: one press decides.
+  const written = (id) => panel.locator("li", { has: page.locator(`> div > [data-row="${id}"]`) });
+  const onEntry = (id, name) => written(id).locator(".studio-context-row").getByRole("button", { name });
+  const press = async (locator, key = "Enter") => {
+    await tabTo(locator);
+    await page.keyboard.press(key);
+  };
+  await line(lastEntry).focus();
+  await page.keyboard.press("Home");
+  await hasFocus("e0");
+  await press(onEntry("e0", /^This is decided/));
+  await onEntry("e0", /^Confirmed/).waitFor();
+  assert.equal(await panel.locator(".studio-note-form").count(), 0, "and nothing is asked");
+  // The next press is for the words. Enter saves them, unless it belongs to the input method.
+  await page.keyboard.press("Enter");
+  const words = panel.locator(".studio-note-form textarea");
+  await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+  await page.keyboard.type("One light");
+  await words.evaluate((field) => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true })));
+  assert.equal(await words.inputValue(), "One light");
+  await page.route("**/api/studio/session", (route) => route.abort(), { times: 1 });
+  await page.keyboard.press("Enter");
+  await panel.getByText("The note was not saved.").waitFor();
+  // Whatever becomes of the page, the words are still there.
+  await page.reload();
+  await panel.locator(".studio-segments button").nth(2).click();
+  await line(lastEntry).waitFor();
+  await quiet();
+  await line(lastEntry).focus();
+  await page.keyboard.press("Home");
+  await hasFocus("e0");
+  // It had been sent, so the page asks once more by itself.
+  await onEntry("e0", /^Confirmed/).waitFor();
+  await page.keyboard.press("Enter");
+  await panel.locator(".studio-note-text", { hasText: "One light" }).waitFor();
+  await page.keyboard.press("Enter");
+  // Another mind: the new one takes the old one's place, and is to be looked at again.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await hasFocus("e2");
+  await press(onEntry("e2", /^This is decided/));
+  await onEntry("e2", /^Confirmed/).waitFor();
+  await page.keyboard.press("Enter");
+  await words.waitFor();
+  await page.keyboard.type("Two lights");
+  await press(button("Come back to this"));
+  await press(button("More"));
+  await press(button("Takes its place: One light"));
+  await words.focus();
+  await page.keyboard.press("Enter");
+  await onEntry("e0", /^Superseded/).waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label")?.startsWith("Confirmed"));
+  await button("Come back to this: 1").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".studio-context-list > li").length === 1);
+  await page.keyboard.press("Enter");
+  // Deleting takes a second step, which Enter does not take.
+  await press(onEntry("e2", /^Confirmed/));
+  await words.waitFor();
+  await press(button("Delete for good"));
+  await panel.getByText("No backup brings it back. Versions: 2.").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Cancel");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  assert.equal(await panel.locator(".studio-note-farewell .config-button-danger").getAttribute("aria-disabled"), "false");
+  await page.keyboard.press("Space");
+  await onEntry("e2", /^This is decided/).waitFor();
+  await onEntry("e0", /^Confirmed/).waitFor();
+  assert.deepEqual(readFileSync(chatFile).subarray(0, chatBytes.length), chatBytes, "and Pi's file is as it was");
+
   // Another chat, another project: nothing of the first is left on the screen.
   await page.getByText("other", { exact: true }).first().click();
   await page.getByText("Chat in other").first().click();
