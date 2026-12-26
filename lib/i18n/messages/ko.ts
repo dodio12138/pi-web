@@ -646,7 +646,7 @@ export const koLocale: LocalePlugin = {
     "studio.task.file.settings": "도구가 스스로 읽음",
     "studio.task.file.instructions": "에이전트 지침",
     "studio.task.file.testGone": "삭제된 테스트",
-    "studio.task.file.testLess": "줄어든 테스트",
+    "studio.task.file.testLess": "기존 테스트를 고침",
     "studio.task.file.binary": "텍스트 아님",
     "studio.task.file.tooLarge": "1 MB 초과",
     "studio.task.file.notShown": "한꺼번에 보이기엔 너무 많음",

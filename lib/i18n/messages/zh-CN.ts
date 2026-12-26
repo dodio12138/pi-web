@@ -646,7 +646,7 @@ export const zhCNLocale: LocalePlugin = {
     "studio.task.file.settings": "工具会自己读它",
     "studio.task.file.instructions": "给 Agent 的指示",
     "studio.task.file.testGone": "删掉的测试",
-    "studio.task.file.testLess": "变少的测试",
+    "studio.task.file.testLess": "动了原有的测试",
     "studio.task.file.binary": "不是文本",
     "studio.task.file.tooLarge": "超过 1 MB",
     "studio.task.file.notShown": "太多，没有一起显示",

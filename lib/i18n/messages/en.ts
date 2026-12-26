@@ -646,7 +646,7 @@ export const enMessages = {
   "studio.task.file.settings": "Tools read it by themselves",
   "studio.task.file.instructions": "Tells agents what to do",
   "studio.task.file.testGone": "A test that is gone",
-  "studio.task.file.testLess": "A test with fewer lines",
+  "studio.task.file.testLess": "Changes lines of an existing test",
   "studio.task.file.binary": "Not text",
   "studio.task.file.tooLarge": "Larger than 1 MB",
   "studio.task.file.notShown": "Too much to show at once",

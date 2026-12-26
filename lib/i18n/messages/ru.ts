@@ -646,7 +646,7 @@ export const ruLocale: LocalePlugin = {
     "studio.task.file.settings": "Инструменты читают его сами",
     "studio.task.file.instructions": "Указания агентам",
     "studio.task.file.testGone": "Удалённый тест",
-    "studio.task.file.testLess": "Тест стал короче",
+    "studio.task.file.testLess": "Изменены строки старого теста",
     "studio.task.file.binary": "Не текст",
     "studio.task.file.tooLarge": "Больше 1 МБ",
     "studio.task.file.notShown": "Слишком много сразу",

@@ -646,7 +646,7 @@ export const arLocale: LocalePlugin = {
     "studio.task.file.settings": "تقرؤه الأدوات تلقائيًا",
     "studio.task.file.instructions": "تعليمات للوكلاء",
     "studio.task.file.testGone": "اختبار محذوف",
-    "studio.task.file.testLess": "اختبار نقصت أسطره",
+    "studio.task.file.testLess": "غُيّرت أسطر من اختبار قائم",
     "studio.task.file.binary": "ليس نصًا",
     "studio.task.file.tooLarge": "أكبر من 1 م.ب",
     "studio.task.file.notShown": "أكثر من أن يُعرض دفعة واحدة",
