@@ -594,7 +594,7 @@ function graphLines({ nodes, edges }) {
 }
 
 const IN_REASONS = {
-  fixed: "instructions and tools", newestMessage: "your newest message", locked: "locked", goesWith: "something else needs it", priority: "your priority", note: "your note", recent: "recent", sharedWords: "shares words with your newest message",
+  fixed: "instructions and tools", newestMessage: "your newest message", locked: "locked", goesWith: "something else needs it", priority: "your priority", note: "your note", recent: "recent", sharedWords: "it, or what it answers, shares words with your newest message",
 };
 const OUT_REASONS = {
   excluded: "you excluded it", withExcluded: "made from something you excluded, or inseparable from it", unfinishedCall: "a tool call without its result", noCall: "a result without its call", brokenOff: "the answer broke off", notKnown: "an unknown kind of entry",

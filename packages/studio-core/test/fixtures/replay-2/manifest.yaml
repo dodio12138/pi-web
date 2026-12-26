@@ -1,0 +1,40 @@
+# 第二组语料的约定（M3-ADR-0046）。第一组和它的约定在 ../replay/，没有改动。
+# 作者没有看过影子编译、它的规则和任何结果。
+corpus:
+  version: 1
+  digest: sha256:c17ad11406175ba792233782c10b76889e1fd7be728601233fb045d8b51356e4
+  # 每第二个会话留出，由主管保存在仓库之外，代码冻结以后只运行一次（2026-12-26），然后放进来。现在它们也是看过的了。
+  sessions: 16
+  questionsEach: 4
+  heldOut: [n02, n04, n06, n08, n10, n12, n14, n16]
+
+# 与第一组相同：办法、公平的约定、硬门槛、每个数怎样算，都照 ../replay/manifest.yaml。
+budgets: [512, 2048, 8192]
+bm25: { k1: 1.2, b: 0.75 }
+
+# 逐字引用主管 2026-12-26 写的标准，写在运行任何一个新问题之前。
+standard: |
+  # ST-306: the standard, written 2026-12-26 before any new question was run
+
+  Strategies as in M3-ADR-0044: B newest that fits, C BM25, D compiler without notes, E compiler with notes. Budgets 512, 2,048, 8,192. "Full" = all gold evidence of a question in the plan.
+
+  New corpus by an author who has not seen the compiler, its rules or the results: 16 sessions, 4 questions each. Every second one is held out by the supervisor, outside the repo, and run once, at the end.
+
+  Passed, on the 32 held-out questions, for D (without notes):
+  1. At each budget: full(D) >= full(C) - 1, and the sum over the three budgets: D >= C.
+  2. At each budget: full(D) >= full(B).
+  3. On the old corpus (48 questions, all seen): no budget worse than rules version 1 (27, 36, 44), and E not worse than D by more than 1.
+  4. All hard gates hold; the time for 20,000 entries stays within 1.5 times of today's.
+
+  If it is not passed: the result is reported as it is, the held-out half is not used again for tuning, and rules version 1 stays unless the new one is no worse anywhere on it.
+
+# 规则第 1 版在先看的 32 题上，改动编译以前量的。每格是证据齐全的题数。
+rulesVersion1:
+  "512": { B: 7, C: 11, D: 9, E: 9 }
+  "2048": { B: 17, C: 23, D: 22, E: 22 }
+  "8192": { B: 32, C: 32, D: 32, E: 32 }
+
+changes:
+  - after: 留出的一半运行一次之后
+    what: 放进留出的 8 个会话，摘要、会话数和 heldOut 随着改
+    why: 以后每次测试都检查它们的硬门槛和计划；办法、标准和编译的代码都没有变

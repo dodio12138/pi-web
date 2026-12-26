@@ -468,7 +468,7 @@ export const arLocale: LocalePlugin = {
     "studio.context.why.priority": "قدّمتَه على غيره",
     "studio.context.why.note": "وضعتَ عليه ملاحظة",
     "studio.context.why.recent": "حديث",
-    "studio.context.why.sharedWords": "فيه كلمات من أحدث رسائلك",
+    "studio.context.why.sharedWords": "كلماته مرتبطة بأحدث رسائلك",
     "studio.context.why.excluded": "طلبتَ استبعاده",
     "studio.context.why.withExcluded": "يحوي أو يحتاج شيئًا استبعدتَه",
     "studio.context.why.unfinishedCall": "استدعاء أداة بلا نتيجة",

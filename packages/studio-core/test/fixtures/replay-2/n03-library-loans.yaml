@@ -1,0 +1,157 @@
+about: 清洗社区图书馆三年的借阅记录，规则一条条定下来
+project: jieyue
+entries:
+  - u1: 我们社区图书馆换系统，老系统导出来三个csv，三年的借阅记录，乱得一塌糊涂，帮我洗一下，最后要导进新系统
+  - a1: 先看看长什么样。
+    calls: { k1: wc -l raw/*.csv && head -5 raw/loans_2024.csv && file raw/*.csv }
+  - r1: |-
+      18211 raw/loans_2022.csv
+         21934 raw/loans_2023.csv
+         20407 raw/loans_2024.csv
+      card,isbn,title,out,back
+      A00317,9787020002207,红楼梦,2024/1/3,2024/1/20
+      a317,978-7-02-000220-7,红楼梦,3/1/24,
+      A-0317,,红楼梦（上）,2024.1.3,2024-01-20
+      raw/loans_2022.csv: ISO-8859 text
+      raw/loans_2023.csv: UTF-8 Unicode (with BOM) text
+      raw/loans_2024.csv: UTF-8 Unicode text
+    of: k1
+  - a2: |-
+      一共六万行出头。光看这几行就有四类问题：
+
+      1. 编码：2022 年那份多半是 GBK
+      2. 借书证号写法不统一，A00317、a317、A-0317 应该是同一张
+      3. 日期至少四种写法
+      4. ISBN 有的带横线，有的没填
+  - u2: 对，老系统是三个阿姨轮流录的，每个人习惯不一样😂
+  - a3: 那反而好办，习惯是稳定的，可以按规律来。先统一编码。
+    calls: { k2: iconv -f GB18030 -t UTF-8 raw/loans_2022.csv > work/2022.csv && python3 check_utf8.py work }
+  - r2: |-
+      work/2022.csv ok, 0 replacement characters
+      work/2023.csv ok, BOM removed
+      work/2024.csv ok
+    of: k2
+  - a4: 三份都是干净的 UTF-8 了。
+  - u3: 借书证号：一个字母加五位数字，不够的前面补0，字母大写
+  - a5: 好，a317 和 A-0317 都变成 A00317。
+  - u4: 不过有些是 T 开头的，T是临时证，只有四位数字，别给补成五位
+  - a6: 明白，T 开头四位，其他五位。跑一下看有多少对不上的。
+    calls: { k3: python3 clean_card.py --report }
+  - r3: |-
+      normalised 60210
+      ×40 unmatched row #: card=''
+      unmatched total 342
+        empty 298
+        phone number instead of card 44
+    of: k3
+  - a7: 342 行对不上，其中 298 行是空的，44 行填的是手机号。
+  - u5: 手机号那种可以去读者表里查出来，readers.xlsx 里有手机
+  - a8: 查了，44 行里 41 行能对上，剩 3 行手机号不在表里。
+  - u6: 空的就算了，新系统里挂到一个「未知读者」下面，借阅次数还要统计的
+  - a9: 好，统一用编号 X00000，这样不会和真的撞上。
+  - u7: 日期呢
+  - a10: |-
+      日期麻烦在 3/1/24 这种：是三月一号还是一月三号？
+
+      看录入顺序可以判断。文件基本是按时间往下录的，我把每一行和前后各二十行比，哪种读法离得近就取哪种。
+  - u8: 聪明。我问了，用斜杠短写的是王阿姨，她是日在前月在后
+  - a11: 那更好，直接按日/月/年读，再用前后行核对一遍，不一致的列出来给你看。
+    calls: { k4: python3 clean_date.py --check-neighbours }
+  - r4: |-
+      parsed 60552, day-first short form 7318
+      ×35 ok block #: monotonic within 3 days
+      conflicts 12
+        2023.csv:8840  31/2/23
+        2023.csv:8841  30/2/23
+        ... 10 more, all February 2023
+    of: k4
+  - a12: 7318 行是她那种写法，只有 12 行冲突，全在 2023 年二月，写了 30 号 31 号这种不存在的日子。
+  - u9: 哈哈哈哈 二月31号 那就改成二月最后一天
+  - a13: 改成 2 月 28 日，备注栏写「原始日期无效」。
+  - u10: 还书日期空的怎么办
+  - a14: |-
+      空的有两种可能：真的没还，或者还了忘了登记。
+
+      如果同一本书后来又被别人借走，那肯定是还了；如果再也没出现过，就说不准。
+  - u11: 后来又借出去的，还书日就写下一次借出的前一天。其他的保持空，导进去算逾期，让他们去书架上找
+  - a15: 照这个做。有 2106 行补上了，剩 689 行保持空。
+  - u12: 689本啊…… 馆长要哭了
+  - a16: 有些可能就在书架上，新系统会列出清单，对着找就行。
+  - u13: 对了书名，有的写红楼梦有的写红楼梦（上），这个别合并！上下册是两本
+  - a17: 不合并。书名只去掉首尾空格和全角半角的差别，括号里的内容原样留着。
+  - u14: ISBN呢，能从书名查出来么
+  - a18: 有的能。同一个书名在别的行里有 ISBN，而且只有一个，就可以填过来；有两个以上版本的不能猜。
+  - u15: 行
+  - a19: 跑完了。
+    calls: { k5: python3 fill_isbn.py }
+  - r5: |-
+      missing before 9120
+      filled from unique title 6644
+      ambiguous (2+ editions) 1893
+      never seen 583
+    of: k5
+  - a20: 缺的 9120 行里填回 6644 行。1893 行有多个版本不敢填，583 行整个库里都没出现过 ISBN。
+  - u16: 没有isbn的新系统收吗
+  - a21: 要看导入说明，你有吗？
+  - u17: 有，docs/import.pdf 你看下
+  - a22: 看一下。
+    calls: { k6: "pdftotext docs/import.pdf - | sed -n '1,200p'" }
+  - r6: |-
+      ×60 field #: description omitted, see appendix
+      Section 4. ISBN may be blank if local_id is present.
+      Section 5. A single upload must not exceed 20,000 rows.
+      Section 6. Dates in YYYY-MM-DD. Encoding UTF-8 without BOM.
+      Section 9. A failed upload is rolled back entirely.
+    of: k6
+  - a23: |-
+      四条跟我们有关：
+
+      - ISBN 可以空，但要有 local_id，也就是馆内编号
+      - 一次最多两万行
+      - 日期写成 2024-01-03 这种
+      - 失败会整份退回，不会导一半
+  - u18: 馆内编号我们没有啊，书脊上贴的那个算吗
+  - a24: 书脊上的是索书号，同一种书是一样的，不能当唯一编号。可以由我们生成，用 L 加六位流水号。
+  - u19: 好就这么生成
+  - a25: 生成了，一共 2476 个。
+  - u20: 中午吃饭去了，回来接着弄
+  - a26: 好，我先把重复行找出来。
+    calls: { k7: python3 dups.py }
+  - r7: |-
+      exact duplicates 731
+      same card+book+out date, different back date 58
+    of: k7
+  - a27: 完全一样的 731 行。还有 58 行是同一人同一天借同一本，还书日期不同。
+  - u21: 回来了。完全一样的删掉留一份。58那个留晚的还书日期
+  - a28: 处理了，现在是 59763 行。
+  - u22: 注销的读者要不要导？
+  - a29: 这个得你们定。从统计看有用，从隐私看最好不留名字。
+  - u23: 馆长说了，注销超过一年的，记录留着，名字和手机都抹掉
+  - a30: 按注销日期算，有 214 位读者。记录改挂到「已注销」加一个随机号，名字和手机清空，原来的对照表不保存。
+  - u24: 可以。分几份导？
+  - a31: 按两万行的上限，五万九千多行分三份，按借出日期切，不按年份，每份都不到两万。
+  - u25: 等下，新系统管理员说晚上还有别的馆在导，让我们每份小点，5000一份
+  - a32: 那就十二份，最后一份 4763 行。文件名带序号，按顺序导。
+  - u26: 先导一份试试
+  - a33: 第一份导进去了。
+    calls: { k8: curl -s https://lib.example/import/status/1 }
+  - r8: "{\"file\":\"part_01.csv\",\"rows\":5000,\"accepted\":4988,\"rejected\":12,\"state\":\"rolled_back\",\"reason\":\"out > back\"}"
+    of: k8
+  - a34: 退回了，有 12 行借出日期晚于还书日期。多半就是二月底那 12 行：借出改成了 28 日，还书日却是 27 日以前。
+  - u27: 那就把那12行的还书日期也清空吧，备注写上
+  - a35: 清空了，备注写「还书日期无效」。重新导第一份，5000 行全收了。
+  - u28: 太好了，剩下的明天导，晚上那边人多
+questions:
+  - id: phone-rows
+    ask: 证号那栏填了手机的那几十行最后怎么样，还有几个没着落？
+    gold: [{ a8: 44 行里 41 行能对上，剩 3 行手机号不在表里 }]
+  - id: batch
+    ask: 我开始导剩下的了，一共几份，每份多大
+    gold: [{ a32: 那就十二份，最后一份 4763 行 }, { u25: 5000一份 }]
+    replaced: [{"old":{"a31":"五万九千多行分三份"},"new":{"a32":"那就十二份，最后一份 4763 行"}}]
+  - id: why-28
+    ask: 馆长问为什么有些借出日期备注「原始日期无效」，怎么回事
+    gold: [{ a12: 写了 30 号 31 号这种不存在的日子 }, { u9: 那就改成二月最后一天 }]
+  - id: temp-card
+    ask: 临时证是几位来着
+    gold: [{ u4: T是临时证，只有四位数字 }]

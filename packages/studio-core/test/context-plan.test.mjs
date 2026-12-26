@@ -215,17 +215,27 @@ test("ST-304: notes come with what they stand on, outdated ones do not, and of a
   assert.equal(reasonsOf(plan([noteOn(rust, 1)], [exclude(rust.nodeId)]).omitted)[noteId(1)], "withExcluded", "it says something about the excluded text");
 });
 
-test("ST-304: priority goes first, then by turns the newest and what shares a rare word, and of a long text the pieces that do", () => {
-  const long = `# 渲染\n\n${"无关的话。".repeat(80)}\n\n- Vulkan 的结论`;
-  const history = historyOf([header(), reply("old", null, "Vulkan 已经测过"), reply("long", "old", long), ...Array.from({ length: 12 }, (_, index) => reply(`n${index}`, index ? `n${index - 1}` : "long", `的确如此 ${index}`)), user("u", "n11", "vulkan 的确行吗")]);
-  const plan = checkedPlan({ history, budget: room(110) });
-  assert.deepEqual(reasonsOf(plan.included), { old: "sharedWords", "long - Vulkan 的结论": "sharedWords", n10: "recent", n11: "recent", u: "newestMessage" });
-  assert.equal(reasonsOf(plan.omitted)["long # 渲染"], "noRoom");
-  const only = (directive) => reasonsOf(checkedPlan({ history, directives: [{ mode: "auto", ...directive }], budget: room(110) }).included);
-  assert.equal(only({ id: idOf(history, "n3"), priority: 1 }).n3, "priority");
-  assert.deepEqual(only({ id: idOf(history, "n3"), priority: 0 }), reasonsOf(plan.included), "0 is the usual one");
-  assert.equal(only({ id: idOf(history, "old"), priority: -1 }).old, undefined, "after all others");
-  assert.equal(only({ id: idOf(history, "long"), minFidelity: "raw" })["long - Vulkan 的结论"], undefined);
+test("ST-304, ST-306: priority goes first, then a quarter for the newest, then what shares the most for its size, and of a long text the pieces that do", () => {
+  const long = `# 渲染\n\n${Array.from({ length: 60 }, (_, index) => `- 的 ${index}`).join("\n")}\n- Vulkan 的结论`;
+  const said = ["Vulkan 已经测过", long, ...Array.from({ length: 12 }, (_, index) => `嗯，好 ${index}`), "Vulkan 的结论呢"];
+  const history = historyOf([header(), ...said.map((text, index) => (index % 2 ? reply : user)(`e${index}`, index ? `e${index - 1}` : null, text))]);
+  const at = (window, ...directives) => checkedPlan({ history, directives, budget: room(window) });
+  const size = (entryId) => at(1e6).included.find((item) => item.entryId === entryId).tokens.upTo;
+  assert.deepEqual([size("e14"), size("e13"), size("e12"), size("e0")], [20, 17, 17, 20]);
+  // Beside the question there are 72: a quarter holds the newest, but not the one before it as well.
+  const plan = at(92);
+  assert.deepEqual(reasonsOf(plan.included), { e0: "sharedWords", "e1 - Vulkan 的结论": "sharedWords", "e1 - 的 0": "sharedWords", e13: "recent", e14: "newestMessage" });
+  assert.equal(reasonsOf(plan.omitted)["e1 # 渲染"], "noRoom");
+  assert.equal(reasonsOf(at(20 + 4 * 34).included).e12, "recent");
+  assert.equal(reasonsOf(at(20 + 4 * 34 - 1).included).e12, undefined);
+  const only = (id, more) => reasonsOf(at(92, { id: idOf(history, id), mode: "auto", ...more }).included);
+  assert.equal(only("e3", { priority: 1 }).e3, "priority");
+  assert.deepEqual(only("e3", { priority: 0 }), reasonsOf(plan.included), "0 is the usual one");
+  assert.equal(only("e0", { priority: -1 }).e0, undefined, "after all others");
+  assert.equal(only("e1", { minFidelity: "raw" })["e1 - Vulkan 的结论"], undefined);
+  // Each of the three shares one word and takes as much room, but only the oldest shares one that no other has.
+  const alike = historyOf([header(), user("a", null, "ecs"), user("b", "a", "gpu"), user("c", "b", "gpu"), user("q", "c", "ecs gpu")]);
+  assert.deepEqual(reasonsOf(checkedPlan({ history: alike, budget: room(12 + 10) }).included), { a: "sharedWords", q: "newestMessage" });
 });
 
 test("ST-304: words are shared where the search would find them", () => {
@@ -235,20 +245,23 @@ test("ST-304: words are shared where the search would find them", () => {
   let found = 0;
   for (let round = 0; round < 5000; round += 1) {
     const [word, text] = [pick(["引擎", "vulkan", "渲染", "x1", "é", "擎引"]), written()];
-    const isShared = sharedWords(word)(text).length > 0;
+    // Of a word in Chinese its first character has the first number, and the pair the next.
+    const isShared = sharedWords(word)(text).includes(/^[a-zé]/.test(word) ? 0 : 1);
     assert.equal(isShared, textFinder(word)(text) !== null, JSON.stringify([word, text]));
     found += isShared ? 1 : 0;
   }
   assert.ok(found > 500, `${found}`);
-  assert.deepEqual([sharedWords("引 。 "), sharedWords("")], [null, null], "one Chinese character says too little");
-  assert.deepEqual(sharedWords("用引擎，用 Vulkan")("VULKAN 引擎"), [1, 2]);
+  assert.deepEqual([sharedWords(" 。 "), sharedWords("")], [null, null]);
+  // 用, 用引, 引, 引擎, 擎, vulkan.
+  const shared = sharedWords("用引擎，用 Vulkan");
+  assert.deepEqual([shared("VULKAN 引擎"), shared("擎，引"), shared("用擎"), shared("VULKAN 引擎", [0, 3])], [[2, 3, 4, 5], [2, 4], [0, 4], [3]]);
 });
 
 test("ST-304: of long texts without end only the first ones are split", () => {
   const many = Array.from({ length: 80 }, (_, index) => reply(`n${index}`, index ? `n${index - 1}` : null, `${"长".repeat(3000)}\n\n引擎`));
   const plan = checkedPlan({ history: historyOf([header(), ...many, user("u", "n79", "引擎")]), budget: room(5000) });
   const inPieces = plan.included.filter(({ fidelity }) => fidelity === "excerpt").map(({ entryId }) => entryId);
-  assert.deepEqual(inPieces, many.slice(-50).map(({ id }) => id), "those whose turn comes first");
+  assert.deepEqual(inPieces, many.slice(-20).map(({ id }) => id), "those whose turn comes first");
   assert.ok(plan.budget.used < 1000, "there was room for more");
 });
 

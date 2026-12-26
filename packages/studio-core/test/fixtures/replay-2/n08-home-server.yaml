@@ -1,0 +1,154 @@
+about: Moving a family's files, photos and backups to a home server; notes and one compaction
+project: attic
+entries:
+  - u1: I have an old desktop in the attic and want it to be our home server. Photos, films, backups of the laptops. I've used Linux but I'm not an admin
+  - a1: What's in the box? CPU, memory, disks.
+  - u2: i5-6500, 16 gigs, one 250GB ssd and two 4TB drives that are new
+  - a2: |-
+      That's plenty. A plan:
+
+      - Debian on the SSD
+      - The two 4 TB drives as a mirror, so one can die without losing anything
+      - Everything as containers, with one compose file you can read
+
+      Mirror means 4 TB usable, not 8. And a mirror isn't a backup, we'll get to that.
+  - u3: zfs or btrfs or what
+  - a3: ZFS. The mirror is well proven there, and it tells you when a file has rotted instead of handing it to you silently.
+  - u4: ok installing debian now, brb
+  - a4: Take the minimal install with only the SSH server.
+  - u5: in. it's called attic, ip 192.168.1.40
+  - a5: Reserve that address in your router, otherwise it will change one day and everything breaks at once.
+  - u6: done
+  - a6: Let me see the disks.
+    calls: { k1: "ssh attic lsblk -o NAME,SIZE,MODEL,SERIAL" }
+  - r1: |-
+      sda 232.9G SSD-250 S1AA
+      sdb   3.6T HDD-4T ZC11
+      sdc   3.6T HDD-4T ZC12
+    of: k1
+  - a7: I'll create the pool with the serial numbers, not sdb and sdc, because those letters can swap at boot.
+    calls: { k2: ssh attic sudo zpool create -o ashift=12 tank mirror /dev/disk/by-id/ata-HDD-4T_ZC11 /dev/disk/by-id/ata-HDD-4T_ZC12 && zpool status tank }
+  - r2: |-
+      pool: tank
+       state: ONLINE
+        mirror-0  ONLINE
+          ata-HDD-4T_ZC11  ONLINE
+          ata-HDD-4T_ZC12  ONLINE
+      errors: No known data errors
+    of: k2
+  - a8: "Pool is up. I made three datasets: photos, films, backups. Compression on for backups only, films don't shrink."
+  - u7: so for the photos my wife uses an iphone and I'm on android, it has to work for both and she must not have to think about it
+  - a9: "Immich does that: an app on each phone that uploads in the background. She installs it once and signs in."
+  - u8: will it delete stuff from her phone??
+  - a10: No. It copies. Deleting from the phone is a separate button that she'd have to press herself.
+  - u9: good because if I lose the baby pictures I'm a dead man
+  - a11: "Understood: baby pictures are the thing we protect most. They'll exist on her phone, on the mirror and off site."
+  - u10: yes. off site is important, house could burn down
+  - a12: |-
+      Options for off site:
+
+      1. An encrypted copy to a cloud bucket, about 6 dollars per TB each month
+      2. A drive at your parents', swapped by hand now and then
+      3. A small machine at someone's house
+
+      Only photos and documents need it. Films can be downloaded again.
+  - u11: 1. I'd never remember to swap. How much is it for us
+  - a13: How big are the photos?
+  - u12: let me check... 610 GB both of us together
+  - a14: So under 4 dollars a month now.
+  - u13: fine
+  - a15: "I'll use restic for it. It encrypts before sending, so the provider sees nothing. The password: if you lose it the backup is worthless, so write it on paper and keep it out of the house too."
+  - u14: it's in my desk and at my brothers
+  - a16: "Good. Schedule: every night at 3, keep 7 daily, 4 weekly and 12 monthly copies."
+  - u15: can we do 2am? the kid wakes at 3 and I watch stuff on the server then lol
+  - a17: Two it is.
+  - u16: films. Jellyfin right
+  - a18: Yes. Your i5 can convert 1080p on its graphics part without effort. 4K HDR it can't, so keep those for the TV that plays them directly.
+  - u17: TV is from 2019, plays 4k fine I think
+  - a19: Then it will play directly and the server only sends the file.
+  - u18: how do I reach it from outside
+  - a20: |-
+      I would not open ports on the router. Use Tailscale: each device joins your private network and nothing is visible from the internet.
+
+      The cost: anyone who needs access has to install it. For the family that's fine.
+  - u19: my mother in law wants to see the photos though, she is NOT installing a vpn
+  - a21: For her, a shared album link. That needs one thing reachable from outside, so let me think about how to do that without exposing Immich itself.
+  - u20: can we just print them for her haha
+  - a22: "Honestly not the worst idea. Alternative: a script that puts the shared album on a small static page elsewhere, every Sunday."
+  - u21: yes do that. sunday evening
+  - a23: Every Sunday at 18:00, only the album named "Grandma", resized, behind a long random address.
+  - c1: |-
+      Home server "attic", Debian on an SSD, two 4 TB drives as a ZFS mirror, three datasets.
+      Immich for photos, Jellyfin for films, Tailscale for access from outside.
+      restic to a cloud bucket every night, encrypted.
+      A static page for the mother-in-law, made weekly from one album.
+    keeps: u18
+  - u22: laptops now. two macs and a windows one
+  - a24: Macs can use Time Machine over the network. I'll make a share with a quota, otherwise Time Machine eats the whole disk. The Windows one gets its own restic.
+  - u23: quota 500 each
+  - a25: "Set: 500 GB for each Mac."
+    calls: { k3: "ssh attic zfs list -o name,used,avail,quota" }
+  - r3: |-
+      NAME                 USED  AVAIL  QUOTA
+      tank                 1.02T  2.49T  none
+      tank/photos           611G  2.49T  none
+      tank/films            388G  2.49T  none
+      tank/backups/mac1    18.2G   482G   500G
+      tank/backups/mac2     3.1G   497G   500G
+    of: k3
+  - a26: Both are writing already. 2.49 TB free.
+  - u24: does it tell me if something breaks? last NAS we had was dead for 4 months before I noticed
+  - a27: |-
+      Three alarms, to your phone:
+
+      - a disk error, or the mirror runs on one leg
+      - the nightly backup didn't finish
+      - free space below 15%
+
+      The backup one works the other way round: a service expects a sign of life every night and complains if none comes. So it also catches the case where the whole machine is off.
+  - u25: oh thats clever. do it
+  - a28: Done, and I tested it by skipping one night on purpose.
+  - u26: yes got the message at 9 this morning, scared me
+  - a29: Sorry, should have warned you.
+  - u27: "np. noise: it's in the attic above the bedroom and the disks click"
+  - a30: Let the drives spin down after 30 minutes? They'd wake up for the nightly backup and make the noise once.
+  - u28: try it
+  - a31: Set. Also moved Immich's database to the SSD, otherwise the disks never rest.
+  - u29: much better, wife approves
+  - a32: Next, updates. I'd have Debian install security fixes by itself, but containers only when you say so, because Immich changes its database now and then.
+  - u30: once a month I can do that. first sunday
+  - a33: "I'll put a reminder on the first Sunday, with the steps: read the release notes, snapshot, pull, restart, look at one photo."
+  - u31: have we ever tested actualy restoring?
+  - a34: Not yet, and until then it's only a hope. Let me restore one folder from the cloud into a scratch place.
+    calls: { k4: ssh attic restic restore latest --include /tank/photos/2019/06 --target /tmp/restore && diff -r /tank/photos/2019/06 /tmp/restore/tank/photos/2019/06 && echo same }
+  - r4: |-
+      restoring <Snapshot 4be1> to /tmp/restore
+      ×30 restored IMG_06#.jpg
+      Summary: Restored 1184 files (6.812 GiB) in 9:41
+      same
+    of: k4
+  - a35: 1184 files, all identical to the originals. It took under ten minutes for 6.8 GB, so all your photos would take around fifteen hours.
+  - u32: I can live with that
+  - a36: I'd repeat this test twice a year. Shall I put it in the calendar next to the updates?
+  - u33: yes january and july
+  - a37: Added.
+  - u34: power cut last night, it didn't come back on by itself
+  - a38: That's a setting in the BIOS, usually "restore on AC power loss". Set it to "on". ZFS itself is fine with a hard stop.
+  - u35: found it. works
+notes:
+  - { id: n1, at: { u9: if I lose the baby pictures I'm a dead man }, text: most important, kind: constraint, state: confirmed }
+  - { id: n2, at: { u14: it's in my desk and at my brothers }, text: restic password, kind: fact, state: confirmed }
+questions:
+  - id: spin
+    ask: what did we do about the clicking again? it's back since I moved the drives
+    gold: [{ a30: Let the drives spin down after 30 minutes }, { a31: "moved Immich's database to the SSD, otherwise the disks never rest" }]
+  - id: backup-hour
+    ask: when does the nightly copy run? I want to schedule the router reboot around it
+    gold: [{ a17: Two it is }]
+    replaced: [{"old":{"a16":"every night at 3"},"new":{"a17":"Two it is"}}]
+  - id: restore-time
+    ask: if both disks died, how long to get all the pictures back
+    gold: [{ a35: all your photos would take around fifteen hours }]
+  - id: key
+    ask: desk is empty after the move and I can't find the paper with the restic password. where else is it?
+    gold: [{ u14: at my brothers }]

@@ -468,7 +468,7 @@ export const ruLocale: LocalePlugin = {
     "studio.context.why.priority": "Вы поставили его вперёд",
     "studio.context.why.note": "На нём ваша заметка",
     "studio.context.why.recent": "Недавнее",
-    "studio.context.why.sharedWords": "Общие слова с вашим последним сообщением",
+    "studio.context.why.sharedWords": "По словам связано с вашим последним сообщением",
     "studio.context.why.excluded": "Вы исключили его",
     "studio.context.why.withExcluded": "Содержит или требует то, что вы исключили",
     "studio.context.why.unfinishedCall": "Вызов инструмента без результата",

@@ -1,0 +1,143 @@
+about: A small pottery studio's booking website, from the first page to going live
+project: claybarn
+entries:
+  - u1: I run a pottery studio with my sister and our website is a facebook page. I want an actual site where people can see classes and book a wheel. Never done this before so go slow
+  - a1: "Happy to. Before picking tools: do you want people to pay on the site, or only reserve and pay when they arrive?"
+  - u2: reserve only. We've had people pay and then the kiln broke and refunds were a nightmare
+  - a2: "Good, that keeps it much simpler. Then the site needs three things: a page about you, a list of classes, and a form that holds a place. How many wheels are there?"
+  - u3: 8 wheels but one of them is mine and I'm not sharing it lol
+  - a3: So seven bookable places per class.
+  - u4: yep
+  - a4: |-
+      I'd go for a plain static site with one small server function for bookings. No CMS, no accounts. You edit one text file to change the classes.
+
+      The trade-off: whoever edits the file can break it with a missing comma. I'll add a check that tells you which line is wrong before anything is published.
+  - u5: my sister will edit it, she's careful. Fine
+  - a5: I'll set up the folders.
+    calls: { k1: npm create astro@latest claybarn -- --template minimal && ls claybarn }
+  - r1: |-
+      astro.config.mjs
+      package.json
+      public
+      src
+      tsconfig.json
+    of: k1
+  - a6: Done. I'll start with the class list because everything else hangs off it.
+  - u6: "classes are: Tuesday evening beginners, thursday evening \"bring a project\", Saturday morning kids"
+  - a7: What are the times and prices?
+  - u7: Tue 6.30-9 £38, Thu 6.30-9 £30, Sat 10-11.30 £18 per kid and an adult has to stay
+  - a8: |-
+      All in `classes.yaml`:
+
+      - Tuesday beginners, 18:30–21:00, £38
+      - Thursday bring a project, 18:30–21:00, £30
+      - Saturday kids, 10:00–11:30, £18, adult stays
+
+      I put the note about the adult next to the price, since that's what parents look at.
+  - u8: "nice. colours: we have a sign outside, it's a sort of dark green with cream letters. can the site look like that"
+  - a9: If you can send the paint name or a photo I'll match it.
+  - u9: "its called \"Bottle Kiln\" haha, sister says the hex on the tin site is #23402F"
+  - a10: "Took #23402F for the background of the header and the buttons, with a cream of #F6EFDF. Contrast is 10.3 to 1, so it's readable for everyone."
+  - u10: ooh that looks like us!!
+  - a11: Next, photos. How many do you have?
+  - u11: like 200 from my phone. I dumped them in the photos folder
+  - a12: I'll look at sizes first.
+    calls: { k2: "ls -l photos | awk '{print $5, $9}' | sort -rn | head -60" }
+  - r2: |-
+      ×55 48#1022 IMG_20#.HEIC
+      total 212 files, 1.1G
+    of: k2
+  - a13: They're all HEIC and around five megabytes each. Browsers other than Safari can't show HEIC, so I'll convert the ones you choose to AVIF with a JPEG fallback. Please pick about a dozen; two hundred would make the page slow and nobody scrolls that far.
+  - u12: ok picked 11, they're in photos/yes
+  - a14: Converted. The whole gallery is now 640 KB, and pictures below the fold load only when you scroll to them.
+  - u13: one is sideways
+  - a15: The rotation was stored as a flag in the file and got dropped. I now apply it before converting, so all eleven are upright.
+  - u14: good. booking form now. name, email, how many people, which class. anything else?
+  - a16: |-
+      I'd add two things and nothing more:
+
+      1. A phone number, optional, for the case where the kiln breaks an hour before
+      2. One free text line, "anything we should know", for allergies or a wrist injury
+
+      Every further field costs you a few bookings.
+  - u15: yes to both. max people per booking should be 4, otherwise someone books the whole class for a hen party and doesn't show
+  - a17: Maximum of four. For bigger groups the form shows "write to us" with your address.
+  - u16: perfect
+  - a18: What happens when a class is full?
+  - u17: waiting list! people cancel all the time
+  - a19: |-
+      Then the flow is: when places run out the button changes to "join the waiting list". If someone cancels, the first on the list gets an email with a link, and has a limited time to say yes before it goes to the next.
+
+      How long should they have?
+  - u18: a day? no hang on, if it's for the same evening a day is useless. 12 hours, and if the class is less than a day away then 2 hours
+  - a20: Twelve hours normally, two hours when the class starts within a day.
+  - u19: can you test that without emailing real people
+  - a21: Yes, mail goes to a local folder in test mode.
+    calls: { k3: npm test -- booking }
+  - r3: |-
+      PASS booking.test.ts
+        ✓ holds seven places per class
+        ✓ refuses a party of 5
+        ✓ waiting list offers to the next person after 12 h
+        ✓ waiting list offers to the next person after 2 h when class is tomorrow
+        ✗ cancels by link twice
+            expected 200, received 500
+      Tests: 1 failed, 4 passed
+    of: k3
+  - a22: "One real bug: clicking the cancel link a second time crashes. It should just say \"already cancelled\". Fixing it."
+  - u20: good catch, I would totally click twice
+  - a23: Fixed, all five pass.
+  - u21: where do the bookings actualy live? can I see them
+  - a24: In a small database file on the server. You get a private page with one table per class, and a button that downloads the list as a spreadsheet for the register.
+  - u22: I print the register so thats great
+  - a25: I'll make the print version large and with an empty box to tick.
+  - u23: hosting. cheap please
+  - a26: |-
+      Two sensible options:
+
+      - A small virtual server, about £4 a month, you own everything, but updates are on you
+      - A hosted platform, free at your size, the database is theirs and there's a limit of requests you will never reach
+
+      For two people who make pots I'd choose the hosted one.
+  - u24: hosted then. domain is claybarn.example, sister bought it ages ago, it's on her account
+  - a27: She has to add one DNS record; I'll write her the exact text to paste.
+  - u25: she did it I think? can you check
+  - a28: Checking.
+    calls: { k4: dig +short claybarn.example CNAME; dig +short www.claybarn.example CNAME }
+  - r4: |-
+      (empty)
+      sites.hoster.example.
+    of: k4
+  - a29: The `www` one is right. The bare name has no record yet, so claybarn.example without www doesn't work. She needs the second line of what I sent.
+  - u26: ahh she thought it was the same line twice
+  - a30: Easy to think that, they differ by one character.
+  - u27: ok done now. also mum asks if there can be a page about her glazes
+  - a31: Sure. What should be on it?
+  - u28: just six photos and the names, she'll send them. no hurry
+  - a32: I'll leave a hidden draft page for it, not linked from the menu until the photos are there.
+  - u29: cancellation policy, we should write one. people can cancel free up to 48 hours before, after that we'd like them to still pay but we can't really force it
+  - a33: |-
+      Since you don't take payment online, I'd write it as a request:
+
+      "Plans change. Tell us at least 48 hours before and that's the end of it. Later than that we've already prepared your clay, so we ask you to pay half."
+  - u30: love it. half is good
+  - a34: It's on the booking page and in the confirmation email.
+  - u31: can the reminder email go out the day before?
+  - a35: Yes, at 10 in the morning the day before, with the address, where to park and "wear something you don't mind ruining".
+  - u32: parking is behind the feed shop NOT in front, they get really cross
+  - a36: Changed to "park behind the feed shop, please not in front".
+  - u33: brilliant. lets go live on monday
+  - a37: "I'll run through a last check on Sunday: form, waiting list, reminder, print, and the site on a phone."
+questions:
+  - id: offer-time
+    ask: someone just cancelled for tonight's class, how long does the next person have to answer?
+    gold: [{ u18: if the class is less than a day away then 2 hours }]
+  - id: late
+    ask: A lady cancelled this morning for tomorrow. What did we say we'd ask for?
+    gold: [{ a33: we ask you to pay half }]
+  - id: green
+    ask: sister is getting aprons printed and needs the exact colours from the site
+    gold: [{ a10: "#23402F for the background of the header and the buttons, with a cream of #F6EFDF" }]
+  - id: glaze-page
+    ask: mums photos arrived! what did we say goes on that page
+    gold: [{ u28: just six photos and the names }, { a32: not linked from the menu until the photos are there }]

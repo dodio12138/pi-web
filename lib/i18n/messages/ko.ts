@@ -468,7 +468,7 @@ export const koLocale: LocalePlugin = {
     "studio.context.why.priority": "우선하기로 정함",
     "studio.context.why.note": "메모를 달아 둠",
     "studio.context.why.recent": "최근 것",
-    "studio.context.why.sharedWords": "최근 메시지와 같은 낱말이 있음",
+    "studio.context.why.sharedWords": "최신 메시지와 단어가 관련됨",
     "studio.context.why.excluded": "빼기로 정함",
     "studio.context.why.withExcluded": "빼기로 한 것을 담고 있거나 필요로 함",
     "studio.context.why.unfinishedCall": "결과가 없는 도구 호출",

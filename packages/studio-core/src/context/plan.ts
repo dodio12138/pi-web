@@ -25,9 +25,11 @@ import { sizeOf } from "#protocol/text-size.ts";
 import { sharedWords } from "#storage/search-text.ts";
 
 /** Another way to choose needs another number. */
-export const PLAN_RULES = 1;
+export const PLAN_RULES = 2;
 /** From so many entries that are too long pieces are taken, in their turn. Splitting them all could take minutes and all memory, for a room that is nearly full. */
-const MAX_IN_PIECES = 50;
+const MAX_IN_PIECES = 20;
+/** This part of the room is for the newest, before anything is chosen by its words. */
+const FOR_THE_NEWEST = 1 / 4;
 export const FIDELITIES = ["raw", "excerpt"] as const;
 /** `raw`: the whole entry. `excerpt`: some of its nodes, each word for word. Summaries may come to stand beside them (L2 to L4 of the specification). */
 export type Fidelity = (typeof FIDELITIES)[number];
@@ -69,7 +71,7 @@ export interface PlanInput extends PlanRequest {
   notes: readonly StoredNote[];
 }
 
-/** `goesWith`: something else that is in does not go without it. */
+/** `goesWith`: something else that is in does not go without it. `sharedWords`: it, or what it answers, has words of the newest message. */
 export type InReason = "fixed" | "newestMessage" | "locked" | "goesWith" | "priority" | "note" | "recent" | "sharedWords";
 /**
  * `withExcluded`: made from something excluded, or inseparable from it. `unfinishedCall`: a tool call without its result.
@@ -459,7 +461,7 @@ export function planOf(input: PlanInput): ContextPlan {
   const shortBy = available === null ? 0 : Math.max(0, used - available);
   const status = conflicts.length > 0 ? "conflict" : shortBy > 0 ? "tooSmall" : "planned";
 
-  // 6. The rest: by priority, then what the person put a note on, and then by turns the newest and what shares words with the newest message.
+  // 6. The rest: by priority, then what the person put a note on, then the newest up to a part of the room, then what shares words with the newest message, and then the newest again.
   if (status === "planned" && available !== null) {
     const priorities = new Map<Unit | PlanNote, number>();
     const rawOnly = new Set<Unit>();
@@ -474,13 +476,22 @@ export function planOf(input: PlanInput): ContextPlan {
     const wordsIn = sharedWords(newestText);
     const texts = (list: readonly Entry[]) => list.flatMap(({ content }) => content.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])));
     const units = [...new Set(entries.filter((entry) => !isFixed(entry)).map((entry) => entry.unit))]
-      .map((unit) => ({ unit, at: unit.entries.at(-1)!.index, words: wordsIn ? [...new Set(texts(unit.entries).flatMap(wordsIn))] : [] }))
-      .sort((a, b) => b.at - a.at);
-    /** In how many units each word stands: the fewer, the more it says. */
+      .map((unit) => ({ unit, at: unit.entries.at(-1)!.index, size: unit.entries.reduce((sum, { tokens }) => sum + tokens.upTo, 0), words: wordsIn ? [...new Set(texts(unit.entries).flatMap((text) => wordsIn(text)))] : [] }));
+    /** In how many units each word stands. It counts for one in all of them together, so the fewer, the more it says. */
     const spread = new Map<number, number>();
     for (const { words } of units) for (const word of words) spread.set(word, (spread.get(word) ?? 0) + 1);
-    const rarest = new Map(units.map(({ unit, words }) => [unit, Math.min(...words.map((word) => spread.get(word)!))]));
-    const byWords = units.filter(({ words }) => words.length > 0).sort((a, b) => rarest.get(a.unit)! - rarest.get(b.unit)! || b.words.length - a.words.length || b.at - a.at);
+    const worthOf = (words: readonly number[]) => words.reduce((sum, word) => sum + 1 / spread.get(word)!, 0);
+    // What the shared words are worth for the room that it takes: by itself, or read together with what it answers.
+    const lastOf = new Map<string | null, { worth: number; size: number }>();
+    const weighed = units.map((one) => {
+      const [{ content: { role, author } }] = one.unit.entries;
+      const own = { worth: worthOf(one.words), size: one.size };
+      const asked = role === "message" ? lastOf.get(author === "human" ? "agent" : "human") : undefined;
+      if (role === "message") lastOf.set(author, own);
+      return { ...one, density: Math.max(own.worth / own.size, asked ? (own.worth + asked.worth) / (own.size + asked.size) : 0) };
+    });
+    const recent = weighed.sort((a, b) => b.at - a.at);
+    const related = recent.filter(({ density }) => density > 0).sort((a, b) => b.density - a.density || b.at - a.at);
 
     const isDone = new Set<Unit>();
     let inPieces = 0;
@@ -506,22 +517,33 @@ export function planOf(input: PlanInput): ContextPlan {
         // What stands beside something left out goes in as a whole; of a text that is too long, the pieces with the words.
         if (free.length === 0 || (!isWhole && offer(free.map((tree) => ({ entry, tree })), reason)) || !wordsIn) continue;
         const pieces = (list: readonly NodeTree[]): NodeTree[] => list.flatMap((tree) => (tree.parts.length > 0 ? pieces(tree.parts) : [tree]));
-        const held = pieces(free).filter((tree) => wordsIn(textAt(entry, tree)).length > 0);
+        // Those that say the most for their size first, by the same rule as the messages. No letter takes less than half a token.
+        const held = pieces(free).filter(({ place: at }) => FRAME + (at!.end - at!.start) / 2 <= available - used)
+          .map((tree) => ({ tree, worth: worthOf(wordsIn(textAt(entry, tree), words)) })).filter(({ worth }) => worth > 0)
+          .map(({ tree, worth }) => ({ tree, upTo: nodeTokens(entry, tree).upTo, worth })).sort((a, b) => b.worth / b.upTo - a.worth / a.upTo);
         // At once, which is much faster, unless notes on them bring more along than there is room for.
         let left = available - used;
-        const fitting = held.filter((tree) => { const { upTo } = nodeTokens(entry, tree); if (upTo > left) return false; left -= upTo; return true; });
-        if (fitting.length > 0 && !offer(fitting.map((tree) => ({ entry, tree })), reason)) for (const tree of held) if (hasRoom()) offer([{ entry, tree }], reason);
+        const fitting = held.filter(({ upTo }) => { if (upTo > left) return false; left -= upTo; return true; });
+        if (fitting.length > 0 && !offer(fitting.map(({ tree }) => ({ entry, tree })), reason)) for (const { tree } of held) if (hasRoom()) offer([{ entry, tree }], reason);
       }
     };
     const levels = [...new Set([0, ...priorities.values()])].sort((a, b) => b - a);
-    const [marked, recent, related] = [[...notes.values()].reverse(), units, byWords];
+    const marked = [...notes.values()].reverse();
     for (const level of levels) {
       for (const note of marked) if (priorityOf(note) === level && !chosenNotes.has(note)) offer([{ note }], level > 0 ? "priority" : "note");
-      const turns = [recent, related].map((list) => list.filter(({ unit }) => priorityOf(unit) === level));
-      for (let turn = 0; turn < Math.max(turns[0].length, turns[1].length) && hasRoom(); turn += 1) {
-        if (turns[0][turn]) offerUnit(turns[0][turn], "recent");
-        if (turns[1][turn]) offerUnit(turns[1][turn], "sharedWords");
+      const [newestFirst, bestFirst] = [recent, related].map((list) => list.filter(({ unit }) => priorityOf(unit) === level));
+      const upTo = used + (available - used) * FOR_THE_NEWEST;
+      for (const { unit } of newestFirst) {
+        if (!hasRoom()) break;
+        if (unit.never !== null || unit.unlessLocked !== null) continue;
+        const step = stepFor([{ entry: unit.entries[0], tree: null }], level > 0 ? "priority" : "recent", false);
+        if ("failed" in step) continue;
+        if (used + step.upTo > upTo) break;
+        take(step);
+        isDone.add(unit);
       }
+      for (const one of bestFirst) if (hasRoom()) offerUnit(one, "sharedWords");
+      for (const one of newestFirst) if (hasRoom()) offerUnit(one, "recent");
     }
   }
   /** All that a summary was made from, over the summaries before it. */

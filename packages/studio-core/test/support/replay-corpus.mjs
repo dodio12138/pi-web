@@ -8,15 +8,17 @@ import { createSourceSpan, decodeYaml, textBlockBytes, utf16RangeToBytes } from 
 import { BRANCH, SESSION, historyOf, idOf, noteId } from "./plans-of-sessions.mjs";
 
 export const REPLAY = new URL("../fixtures/replay/", import.meta.url);
-const names = () => readdirSync(REPLAY).filter((name) => /^s\d+-.*\.yaml$/.test(name)).sort();
-const read = (name) => readFileSync(new URL(name, REPLAY), "utf8");
+/** The second set, by another author (M3-ADR-0046). Each set has a manifest and recorded plans of its own. */
+export const REPLAY_2 = new URL("../fixtures/replay-2/", import.meta.url);
+const names = (folder) => readdirSync(folder).filter((name) => /^[a-z]\d+-.*\.yaml$/.test(name)).sort();
+const read = (name, folder) => readFileSync(new URL(name, folder), "utf8");
 
 /** SHA-256 over the names and texts of all files but the manifest, which holds it. */
-export function corpusDigest() {
-  const files = readdirSync(REPLAY).filter((name) => name.endsWith(".yaml") && name !== "manifest.yaml").sort();
-  return `sha256:${createHash("sha256").update(JSON.stringify(files.map((name) => [name, read(name)]))).digest("hex")}`;
+export function corpusDigest(folder = REPLAY) {
+  const files = readdirSync(folder).filter((name) => name.endsWith(".yaml") && name !== "manifest.yaml").sort();
+  return `sha256:${createHash("sha256").update(JSON.stringify(files.map((name) => [name, read(name, folder)]))).digest("hex")}`;
 }
-export const readManifest = () => decodeYaml(read("manifest.yaml"));
+export const readManifest = (folder = REPLAY) => decodeYaml(read("manifest.yaml", folder));
 
 /** `×90 row #` stands for ninety lines, numbered from 1, so that a long output can be read here. */
 const grown = (text) => text.replace(/^×(\d+) (.*)$/gm, (_, count, line) => Array.from({ length: Number(count) }, (__, index) => line.replaceAll("#", String(index + 1))).join("\n"));
@@ -33,12 +35,12 @@ function lineOf([id, given], { calls, of, keeps }, parent) {
 }
 
 /** `work: work-a` stands for the entries of that file, `u1` as `u1w`. */
-const workOf = ({ work }) => decodeYaml(read(`${work}.yaml`)).entries.map(({ calls, of, ...said }) => ({
+const workOf = ({ work }) => decodeYaml(read(`${work}.yaml`, REPLAY)).entries.map(({ calls, of, ...said }) => ({
   ...Object.fromEntries(Object.entries(said).map(([id, text]) => [`${id}w`, text])), ...(of ? { of: `${of}w` } : {}), ...(calls ? { calls: Object.fromEntries(Object.entries(calls).map(([id, command]) => [`${id}w`, command])) } : {}),
 }));
 
-function sessionOf(name) {
-  const { about, project, entries, notes = [], questions } = decodeYaml(read(name));
+function sessionOf(name, index, folder) {
+  const { about, project, entries, notes = [], questions } = decodeYaml(read(name, folder));
   let last = null;
   const lines = entries.flatMap((one) => (one.work ? workOf(one) : [one])).map(({ after, calls, of, keeps, ...said }) => {
     const [first] = Object.entries(said);
@@ -46,11 +48,10 @@ function sessionOf(name) {
     last = line.id;
     return line;
   });
-  const number = names().indexOf(name) + 1;
   return {
     name: name.replace(".yaml", ""), about, project,
     // Every question is a branch of its own, so none sees another one.
-    lines: [header({ id: `00000000-0000-4000-8000-${String(number).padStart(12, "0")}` }), ...lines, ...questions.map(({ id, ask, after }) => user(`q-${id}`, after ?? last, ask))],
+    lines: [header({ id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}` }), ...lines, ...questions.map(({ id, ask, after }) => user(`q-${id}`, after ?? last, ask))],
     notes: notes.map(({ at, ...note }) => ({ ...note, ...placed(at) })),
     questions: questions.map(({ gold, not = {}, replaced = [], lock = [], exclude = [], ...question }) => ({
       ...question, name: `${name.slice(0, 3)}/${question.id}`, leaf: `q-${question.id}`, gold: gold.map(placed), replaced: replaced.map(({ old, new: now }) => ({ old: placed(old), now: placed(now) })),
@@ -59,7 +60,7 @@ function sessionOf(name) {
     })),
   };
 }
-export const readCorpus = () => names().map(sessionOf);
+export const readCorpus = (folder = REPLAY) => names(folder).map((name, index) => sessionOf(name, index, folder));
 
 /** What the file says of each entry, read without the adapter: its texts by block, and what it calls or answers. */
 export function rawEntries(lines) {

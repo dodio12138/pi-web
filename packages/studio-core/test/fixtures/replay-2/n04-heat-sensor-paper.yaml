@@ -1,0 +1,136 @@
+about: 中英混合：一篇城市热岛传感器论文，改结构、补实验、回审稿意见
+project: heatpaper
+entries:
+  - u1: 我在写一篇 workshop paper，关于用便宜的温度传感器测 urban heat island，deadline 1月19号，AoE。先帮我看看 outline
+  - a1: 贴过来吧，或者告诉我文件在哪。
+  - u2: paper/main.tex
+  - a2: 我读一下。
+    calls: { k1: texcount -inc -sub=section paper/main.tex }
+  - r1: |-
+      Words in text: 3912
+        Introduction 811
+        Related work 1102
+        Method 640
+        Results 702
+        Discussion 498
+        Conclusion 159
+    of: k1
+  - a3: |-
+      结构上 related work 太重，1100 词，比 method 多将近一倍。Workshop 的评委更想知道你怎么做的。
+
+      另外 abstract 里说了三个 contribution，正文只看到两个：校准方法和数据集。第三个「open hardware」没有落点。
+  - u3: 第三个确实没写，硬件是我师弟做的，他还没整理完。删掉，就说两个 contributions
+  - a4: 删了，introduction 结尾的 list 也同步改成两条。
+  - u4: 页数限制是6页不含references，现在多少
+  - a5: 编译看看。
+    calls: { k2: latexmk -pdf paper/main.tex >/dev/null 2>&1; pdfinfo paper/main.pdf | grep Pages; grep -c "Overfull" paper/main.log }
+  - r2: |-
+      Pages: 9
+      7
+    of: k2
+  - a6: 九页，参考文献占一页半，正文超了大约一页半。还有 7 处 overfull。
+  - u5: related work 砍到半页，剩下你看着压
+  - a7: |-
+      压了三处：related work 留 480 词，按「卫星、固定站、低成本」三类各一段；Figure 2 和 3 合成一个双栏图；method 里的公式推导移到 appendix。
+
+      现在正文 6 页差两行。
+  - u6: appendix 算页数吗
+  - a8: CFP 里写的是 "up to two pages of appendix, reviewed at the discretion of the committee"，不算在六页里，但评委可以不看。所以关键的东西不能只放那里。
+  - u7: ok。那 drift 的公式要留在正文，其他可以去 appendix
+  - a9: 好，公式 (3) 挪回来了，正文正好六页。
+  - u8: 传感器数量全文统一一下，有的地方写50有的写48。实际是部署了50个坏了2个，分析用48
+  - a10: 统一成：deployment 处写 50，results 和之后全部写 48，并在 method 加一句说明两个 failed within the first week。
+  - u9: 不是第一周，一个是第三天进水，另一个是八月被人偷了 lol
+  - a11: 哈哈，那改成 "one failed due to water ingress on day 3 and one was stolen in August"。
+  - u10: 可以，stolen 挺真实的
+  - a12: Results 里 RMSE 是 0.42°C，abstract 写的是 0.4，要不要统一？
+  - u11: 我重跑过校准，数字可能都变了，你跑一下 scripts/calib.py 看最新的
+  - a13: 跑一下。
+    calls: { k3: python scripts/calib.py --all }
+  - r3: |-
+      ×48 sensor #: slope 0.99 offset 0.31 ok
+      raw RMSE        1.27
+      after offset    0.58
+      after drift     0.37
+      n_sensors 48, n_days 112
+    of: k3
+  - a14: 最新的是：raw 1.27，只校 offset 0.58，加上 drift 0.37。正文和 abstract 都是旧的。
+  - u12: 那都换成新的。两位小数
+  - a15: 换了，abstract、Table 2、discussion 三处。
+  - u13: related work 那个 Chen 2021 引用对吗，我记得是 2020
+  - a16: bib 里是 2021，DOI 指向的页面我没有联网去核，你手上有 PDF 的话看一下首页。
+  - u14: 看了，online 是 2020 正式是 2021，就用2021
+  - a17: 好，不动。
+  - u15: 写作风格：老板不喜欢 "novel"，也不要 "significantly" 除非有 p value
+  - a18: 全文找到 novel 四处、significantly 六处。novel 全删；significantly 留一处，因为那里报了 p < 0.01，其他改成具体数字。
+  - u16: 👌 然后 Figure 1 那张地图太丑了，能重画吗
+  - a19: |-
+      可以。现在的问题是底图颜色太花，传感器的点看不见。我建议：
+
+      - 底图用浅灰，只留河和主路
+      - 点的颜色表示夜间平均温差，用一条单色渐变，不用彩虹
+      - 加比例尺和指北
+  - u17: 好的，记得 colorblind friendly
+  - a20: 用的是从浅黄到深红的单向渐变，灰度打印也能看出顺序。
+  - u18: 颜色的范围呢
+  - a21: 0 到 4.5°C，最高的一个点是 4.3，在火车站旁边的停车场。
+  - u19: 对那个停车场很夸张，我去装的时候鞋底都要化了
+  - a22: 这个可以写进 discussion 的，当然不写鞋底。
+  - u20: 哈哈。写一句吧，说 parking lot next to the station 最热
+  - a23: 加了。
+  - u21: 标题想换。现在是 "A Low-Cost Approach to Urban Heat Island Measurement"，太平了
+  - a24: |-
+      几个选项：
+
+      1. "Fifty Cheap Thermometers: Measuring a City's Heat at Street Level"
+      2. "Drift Matters: Calibrating Low-Cost Sensors for Urban Heat"
+      3. "Street-Level Heat from Sensors That Cost Less Than Lunch"
+
+      第二个最稳，直接说出贡献。
+  - u22: 我喜欢3但是老板会杀了我。用2吧
+  - a25: 用第二个了。
+  - u23: Method 里采样间隔写了吗
+  - a26: 写了 "every 10 minutes"，和代码里的 600 秒一致。
+  - u24: 数据集要放出来，license 用什么
+  - a27: 数据一般用 CC BY 4.0，代码用 MIT。传感器坐标要不要模糊一下？有些装在别人家阳台上。
+  - u25: 对！阳台那些要模糊，round 到100米
+  - a28: 有 17 个装在私人住宅，坐标取整到 100 米，其他保留原样。README 里写明了哪些处理过。
+  - u26: 数据放 Zenodo，但是 double blind 的，投稿时不能给链接
+  - a29: 那正文写 "The dataset will be released upon acceptance"，同时把仓库名里你们学校的缩写去掉。Acknowledgements 也先注释掉。
+  - u27: acknowledgements 里有基金号，camera ready 再加回来，别忘了
+  - a30: 我在那段前面留了 TODO(camera-ready) 的注释。
+  - u28: 再帮我查下有没有泄露身份的地方
+  - a31: 搜一下。
+    calls: { k4: grep -nEi "our (previous|earlier) work|university|github.com|\\\\thanks" paper/*.tex }
+  - r4: |-
+      paper/main.tex:31:\thanks{Corresponding author}
+      paper/main.tex:142:In our previous work~\cite{self2024} we deployed
+      paper/appendix.tex:20:https://github.com/cityheat-lab/firmware
+    of: k4
+  - a32: |-
+      三处：
+
+      - 31 行的 \thanks 删掉
+      - 142 行 "our previous work" 改成第三人称
+      - appendix 里的 GitHub 链接换成匿名镜像，或者先拿掉
+  - u29: 链接先拿掉。其他按你说的
+  - a33: 改完了，又编译了一遍，6 页正文加 1 页 appendix，overfull 剩 0。
+  - u30: 老板刚回邮件：limitation 要单独一段，别藏在 discussion 里。主要就两点，只有一个夏天的数据，还有参考站只有一个
+  - a34: |-
+      加了一段 Limitations，80 词：只覆盖一个夏天的 112 天，无法说明冬季；所有 drift 的估计都依赖同一个 reference station，它自己的误差会传给全部传感器。
+
+      为此从 introduction 删了两句，页数没变。
+  - u31: 完美，今晚发给合作者看一遍
+questions:
+  - id: rmse
+    ask: cover letter 要写一句 calibration 的效果，从多少降到多少？
+    gold: [{ a14: raw 1.27，只校 offset 0.58，加上 drift 0.37 }]
+  - id: camera
+    ask: paper 中了！！camera ready 之前当时说好要补回来的有哪些
+    gold: [{ u27: acknowledgements 里有基金号，camera ready 再加回来 }, { a29: The dataset will be released upon acceptance }]
+  - id: two-missing
+    ask: reviewer 问为什么 50 个只分析了 48 个，怎么回
+    gold: [{ u9: 一个是第三天进水，另一个是八月被人偷了 }]
+  - id: words
+    ask: 新写的这段 boss 有什么用词上的忌讳来着
+    gold: [{ u15: 老板不喜欢 "novel"，也不要 "significantly" 除非有 p value }]

@@ -5,6 +5,7 @@
 //     plans the corpus again and compares with test/fixtures/replay/plans.json; --write records it anew
 //   ... context-replay.mjs compare [--all]
 //     the five ways side by side; without --all the sessions that were held back stay out
+//   Both take --corpus <folder> for another set than test/fixtures/replay: one with a manifest.yaml of its own, such as test/fixtures/replay-2.
 //   ... context-replay.mjs digest [--reversed]
 //     one digest over the plans of the corpus and of random sessions, for another process to compare
 //   ... context-replay.mjs record --studio <root> --session <id> --branch <id> --at <entry> --budget <tokens> [--project <id>] [--lock <node or note>]... [--exclude <node or note>]...
@@ -14,6 +15,8 @@
 //
 // Exit codes: 0 the same, or the rules have another version; 1 it is different, and nothing explains it; 2 the command line is wrong; 3 there is no answer, or the input is another one.
 import { readFileSync, writeFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { planContext } from "../src/context/index.ts";
 import { COUNTER_RULES } from "../src/context/tokens.ts";
@@ -27,23 +30,23 @@ import { digestOf, plannedCorpus, recordOf, rulesText, verdictOf } from "../test
 import { outcomeOf, quantile, strategiesFor, summaryOf } from "../test/support/replay-strategies.mjs";
 import { seededRandom } from "../test/support/random.mjs";
 
-const PLANS = new URL("plans.json", REPLAY);
 const RULES = rulesText({ plan: PLAN_RULES, nodes: GRAPH_RULES, counter: COUNTER_RULES });
 const TIMES = 5;
 
-/** Plans the whole corpus again. `plans`: what was recorded. */
-export function replayCorpus(plans, corpus, { budgets }) {
+/** Plans the whole corpus again. `plans`: what was recorded. `digest`: that of the corpus. */
+export function replayCorpus(plans, corpus, { budgets }, digest = corpusDigest()) {
   const found = [];
   const seen = new Set();
   for (const { name, plan } of plannedCorpus(corpus, budgets)) {
     seen.add(name);
     const before = plans.cases[name] ?? { digest: null, rows: [] };
-    found.push({ name, ...verdictOf({ before, now: recordOf(plan), rules: [plans.rules, rulesText(plan.rules)], input: [plans.corpus, corpusDigest()] }) });
+    found.push({ name, ...verdictOf({ before, now: recordOf(plan), rules: [plans.rules, rulesText(plan.rules)], input: [plans.corpus, digest] }) });
   }
   for (const name of Object.keys(plans.cases)) if (!seen.has(name)) found.push({ name, status: "otherInput", said: "This question is not there any more." });
   return found;
 }
-export const readPlans = () => JSON.parse(readFileSync(PLANS, "utf8"));
+const plansOf = (folder) => new URL("plans.json", folder);
+export const readPlans = (folder = REPLAY) => JSON.parse(readFileSync(plansOf(folder), "utf8"));
 
 /** One digest over many plans. The order in which they are made, and in which each object has its keys, must not matter. */
 export function digestOfAll({ budgets, random }, isReversed) {
@@ -100,7 +103,7 @@ export function comparisonLines(results, budgets) {
 const TEXT = { type: "string" };
 const LIST = { type: "string", multiple: true };
 const COMMANDS = {
-  corpus: { write: { type: "boolean" } }, compare: { all: { type: "boolean" } }, digest: { reversed: { type: "boolean" } },
+  corpus: { write: { type: "boolean" }, corpus: TEXT }, compare: { all: { type: "boolean" }, corpus: TEXT }, digest: { reversed: { type: "boolean" } },
   record: { studio: TEXT, session: TEXT, branch: TEXT, at: TEXT, budget: TEXT, project: TEXT, lock: LIST, exclude: LIST }, again: { studio: TEXT, project: TEXT },
 };
 const NEEDS = { record: ["studio", "session", "branch", "at", "budget"], again: ["studio"] };
@@ -124,24 +127,25 @@ export async function main(argv, { out, err }) {
     err(`${error.message}\n`);
     return 2;
   }
-  const manifest = readManifest();
+  const folder = values.corpus ? pathToFileURL(`${resolve(values.corpus)}${sep}`) : REPLAY;
+  const manifest = readManifest(folder);
   if (command === "digest") {
     out(`${digestOfAll(manifest, values.reversed)}\n`);
     return 0;
   }
   if (command === "compare") {
-    const corpus = readCorpus().filter(({ name }) => values.all || !manifest.corpus.heldOut.includes(name.slice(0, 3)));
-    out(`${[`Node ${process.version}, ${process.platform} ${process.arch}, ${RULES}, ${corpusDigest()}`, "", ...comparisonLines(compare(corpus, manifest), manifest.budgets)].join("\n")}\n`);
+    const corpus = readCorpus(folder).filter(({ name }) => values.all || !manifest.corpus.heldOut.includes(name.slice(0, 3)));
+    out(`${[`Node ${process.version}, ${process.platform} ${process.arch}, ${RULES}, ${corpusDigest(folder)}`, "", ...comparisonLines(compare(corpus, manifest), manifest.budgets)].join("\n")}\n`);
     return 0;
   }
   if (command === "corpus") {
     if (values.write) {
-      const cases = Object.fromEntries([...plannedCorpus(readCorpus(), manifest.budgets)].map(({ name, plan }) => [name, recordOf(plan)]));
-      writeFileSync(PLANS, `${JSON.stringify({ corpus: corpusDigest(), rules: RULES, cases }, null, 1)}\n`);
+      const cases = Object.fromEntries([...plannedCorpus(readCorpus(folder), manifest.budgets)].map(({ name, plan }) => [name, recordOf(plan)]));
+      writeFileSync(plansOf(folder), `${JSON.stringify({ corpus: corpusDigest(folder), rules: RULES, cases }, null, 1)}\n`);
       out(`Recorded ${Object.keys(cases).length} plans.\n`);
       return 0;
     }
-    const found = replayCorpus(readPlans(), readCorpus(), manifest);
+    const found = replayCorpus(readPlans(folder), readCorpus(folder), manifest, corpusDigest(folder));
     const count = (status) => found.filter((one) => one.status === status).length;
     for (const { name, status, said } of found) if (status !== "same") out(`${name}: ${said}\n`);
     out(`${found.length} plans: ${count("same")} the same, ${count("different")} different, ${count("otherRules")} by other rules, ${count("otherInput")} of another corpus.\n`);

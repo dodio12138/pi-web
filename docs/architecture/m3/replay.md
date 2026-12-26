@@ -1,6 +1,6 @@
 # 影子编译与简单办法的比较
 
-2026-12-26。约定见 [manifest.yaml](../../../packages/studio-core/test/fixtures/replay/manifest.yaml)，理由见 [ADR-0044](adr/0044-replay-and-baselines.md)。重做一遍：在 `packages/studio-core` 里运行 `node --no-warnings --experimental-strip-types scripts/context-replay.mjs compare --all`。
+2026-12-26。约定见 [manifest.yaml](../../../packages/studio-core/test/fixtures/replay/manifest.yaml)，理由见 [ADR-0044](adr/0044-replay-and-baselines.md)。重做一遍：在 `packages/studio-core` 里运行 `node --no-warnings --experimental-strip-types scripts/context-replay.mjs compare --all`，得到的是现在的规则；第 2 版的结果在[最后一节](#规则第-2-版)。
 
 ## 结论
 
@@ -117,4 +117,171 @@ A 不看预算，所以三档一样，“超出预算”一栏写明有几题放
 2. 预算小时，少给“最新的”一些。512 时，用掉的空间里约四成（中位数，先看的 8 个会话）给了最新的消息，2,048 时差不多，但那时空间已经够。
 3. 工具输出太长时，允许摘录其中含有相同词的几行。现在只有整组。
 
-三条都是看过结果以后的猜测，没有试过。要试，先换一批没有看过的会话，并换 `PLAN_RULES`。
+三条都是看过结果以后的猜测，没有试过。要试，先换一批没有看过的会话，并换 `PLAN_RULES`。 后来在 ST-306 里做了前两条，第三条没有做，见下面。
+
+## 规则第 2 版
+
+2026-12-26，ST-306。规则和每条规则的作用见 [ADR-0046](adr/0046-choosing-with-little-room.md)。上面几节都是第 1 版的结果，没有改动。
+
+**标准**写在运行任何一个新问题之前，全文在 [replay-2/manifest.yaml](../../../packages/studio-core/test/fixtures/replay-2/manifest.yaml)。新语料由没有看过编译、规则和结果的人写，16 个会话、64 题；一半给执行者看（下面叫“先看的”），另一半由主管留出，最后只运行一次。
+
+### 证据齐全的题数
+
+| | 预算 | B | C | D，第 1 版 | D，第 2 版 | E，第 1 版 | E，第 2 版 |
+|---|---|---|---|---|---|---|---|
+| 旧语料，48 题 | 512 | 16 | 37 | 27 | **38** | 30 | 40 |
+| | 2,048 | 17 | 37 | 36 | **43** | 37 | 43 |
+| | 8,192 | 33 | 44 | 44 | **47** | 44 | 47 |
+| 新语料，先看的 32 题 | 512 | 7 | 11 | 9 | **12** | 9 | 12 |
+| | 2,048 | 17 | 23 | 22 | **28** | 22 | 28 |
+| | 8,192 | 32 | 32 | 32 | **32** | 32 | 32 |
+| 新语料，留出的 32 题 | 512 | 9 | 9 | 8 | **11** | 7 | 9 |
+| | 2,048 | 19 | 25 | 21 | **28** | 22 | 28 |
+| | 8,192 | 32 | 32 | 32 | **32** | 32 | 32 |
+
+先看的一半上，标准的前三条都达到，但它是照着这一半改出来的，所以不能算通过。**是否通过只看留出的一半。** 新语料没有标注，所以 D 与 E 相同；它在 8,192 时几乎整段都放得下，这一档没有区别。
+
+**留出的一半，2026-12-26 由主管在代码冻结之后运行一次：四条都通过。**
+
+| 标准 | 结果 |
+|---|---|
+| 1. 每一档 D ≥ C − 1，三档之和 D ≥ C | 11、28、32 对 9、25、32；和 71 对 66 |
+| 2. 每一档 D ≥ B | 对 9、19、32 |
+| 3. 旧语料不比第 1 版差，E 与 D 相差不超过 1 题 | 38、43、47 对 27、36、44；E 是 40、43、47 |
+| 4. 硬门槛；20,000 条的时间在 1.5 倍以内 | 192 个计划没有一处；1.02 至 1.19 倍 |
+
+第 1 版在同样的 32 题上是 8、21、32，所以进步不只是记住了看过的题。512 时 D 比 C 多 2 题，仍在偶然的范围里；2,048 时多 3 题，没有一题只有 C 齐全。**512 时给标注反而少 2 题**（9 对 11，n10 和 n16）：标注先占了空间，剩下的给别的就少了。没有为这个再改。主管另写了一份计分，得到相同的数。这一半现在也在仓库里，不能再当作没看过的。
+
+### 说明不了什么
+
+- 512 时比 BM25 只多一题，等于没有差别。在九档预算和接长的历史上看才稳一些，见 ADR-0046。
+- 80 题都是单独问的，量不出“接着刚才的说”。所以给最新的留四分之一，是按道理定的，不是量出来的。
+- 512 时先看的 32 题里仍有 20 题缺证据。缺的多半与问题只有很常见的字相同，或者一个也没有。
+- 旧决定更常进来：512 时，旧的在里面而新的不在，新语料 5/11 处（第 1 版 3/11，BM25 5/11），旧语料 1/6 处（第 1 版 3/6）。
+- 第 1 版齐全而第 2 版缺的，512 时有 s11/strike 和 n05/mum，2,048 时有 n13/cut-bit，8,192 时有 s05/limit；反过来的有 16、14、4 题。
+
+### 先看的 32 题，第 2 版
+
+| 预算 | 方法 | 全部证据 | 证据 | 别的分支 | 别的项目 | 以后的 | 排除的 | 旧决定当作现行（新的也不在） | 没有计划 | 超出预算 | Token 中位数 estimate / upTo | 毫秒 p50 / p95（样本） |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 512 | A | 27/32 | 38/43 | 0/4 | N/A | N/A | N/A | 8/11（0/11） | 0/32 | 32/32 | 1628 / 3923 | N/A |
+| 512 | B | 7/32 | 12/43 | 0/4 | N/A | N/A | N/A | 1/11（0/11） | 0/32 | 0/32 | 208 / 507 | 0.16 / 0.32（160） |
+| 512 | C | 11/32 | 18/43 | 0/4 | N/A | N/A | N/A | 7/11（5/11） | 0/32 | 0/32 | 214 / 508 | 3.03 / 4.70（160） |
+| 512 | D | 12/32 | 19/43 | 0/4 | N/A | N/A | N/A | 7/11（5/11） | 0/32 | 0/32 | 207 / 507 | 1.37 / 2.70（160） |
+| 512 | E | 12/32 | 19/43 | 0/4 | N/A | N/A | N/A | 7/11（5/11） | 0/32 | 0/32 | 207 / 507 | 1.29 / 2.04（160） |
+| 2048 | A | 27/32 | 38/43 | 0/4 | N/A | N/A | N/A | 8/11（0/11） | 0/32 | 32/32 | 1628 / 3923 | N/A |
+| 2048 | B | 17/32 | 26/43 | 0/4 | N/A | N/A | N/A | 4/11（0/11） | 0/32 | 0/32 | 839 / 2044 | 0.25 / 0.43（160） |
+| 2048 | C | 23/32 | 32/43 | 0/4 | N/A | N/A | N/A | 9/11（2/11） | 0/32 | 0/32 | 860 / 2044 | 3.25 / 4.86（160） |
+| 2048 | D | 28/32 | 37/43 | 0/4 | N/A | N/A | N/A | 11/11（0/11） | 0/32 | 0/32 | 859 / 2044 | 1.66 / 2.68（160） |
+| 2048 | E | 28/32 | 37/43 | 0/4 | N/A | N/A | N/A | 11/11（0/11） | 0/32 | 0/32 | 859 / 2044 | 1.67 / 2.56（160） |
+| 8192 | A | 27/32 | 38/43 | 0/4 | N/A | N/A | N/A | 8/11（0/11） | 0/32 | 0/32 | 1628 / 3923 | N/A |
+| 8192 | B | 32/32 | 43/43 | 0/4 | N/A | N/A | N/A | 11/11（0/11） | 0/32 | 0/32 | 1901 / 4477 | 0.28 / 0.42（160） |
+| 8192 | C | 32/32 | 43/43 | 0/4 | N/A | N/A | N/A | 11/11（0/11） | 0/32 | 0/32 | 1901 / 4477 | 2.73 / 3.95（160） |
+| 8192 | D | 32/32 | 43/43 | 0/4 | N/A | N/A | N/A | 11/11（0/11） | 0/32 | 0/32 | 1901 / 4477 | 0.97 / 1.34（160） |
+| 8192 | E | 32/32 | 43/43 | 0/4 | N/A | N/A | N/A | 11/11（0/11） | 0/32 | 0/32 | 1901 / 4477 | 0.94 / 1.40（160） |
+
+| 预算 | 比较 | 只有前者全部在 | 只有后者全部在 | 题数 |
+|---|---|---|---|---|
+| 512 | D 与 B | 9：n01/hand、n03/phone-rows、n03/temp-card、n05/seat-side、n05/skye-ferry、n09/harp、n09/stop-beat、n11/winter、n15/calib | 4：n05/mum、n11/when-push、n11/when-bot、n15/water-line | 32 |
+| 512 | D 与 C | 3：n01/remove、n03/phone-rows、n09/stop-beat | 2：n05/mum、n07/round | 32 |
+| 512 | E 与 D | 0 | 0 | 32 |
+| 2048 | D 与 B | 13：n01/ending、n03/phone-rows、n03/temp-card、n05/seat-side、n05/skye-ferry、n07/cake-cancel、n07/round、n07/cake-cap、n09/stop-beat、n11/winter、n13/pause-rule、n15/calib、n15/fan-off | 2：n13/credit、n13/cut-bit | 32 |
+| 2048 | D 与 C | 6：n01/kid、n07/cake-cancel、n07/drawer、n09/stop-beat、n13/pause-rule、n15/fan-off | 1：n13/cut-bit | 32 |
+| 2048 | E 与 D | 0 | 0 | 32 |
+| 8192 | D 与 B | 0 | 0 | 32 |
+| 8192 | D 与 C | 0 | 0 | 32 |
+| 8192 | E 与 D | 0 | 0 | 32 |
+
+| 题目：缺证据的方法 | 512 | 2048 | 8192 |
+|---|---|---|---|
+| n01/hand | B | — | — |
+| n01/ending | B C D E | B | — |
+| n01/kid | B C D E | C | — |
+| n01/remove | C | — | — |
+| n03/phone-rows | B C | B | — |
+| n03/batch | B C D E | — | — |
+| n03/why-28 | B C D E | B C D E | — |
+| n03/temp-card | B | B | — |
+| n05/mum | D E | — | — |
+| n05/seat-side | B | B | — |
+| n05/skye-ferry | B | B | — |
+| n05/budget-now | B C D E | B C D E | — |
+| n07/cake-cancel | A B C D E | A B C | A |
+| n07/round | A B D E | A B | A |
+| n07/drawer | B C D E | C | — |
+| n07/cake-cap | A B C D E | A B | A |
+| n09/harp | B | — | — |
+| n09/stop-beat | B C | B C | — |
+| n09/sister | B C D E | — | — |
+| n11/when-push | C D E | — | — |
+| n11/when-bot | C D E | — | — |
+| n11/winter | B | B | — |
+| n11/who | B C D E | — | — |
+| n13/pause-rule | B C D E | B C | — |
+| n13/credit | B C D E | C D E | — |
+| n13/cut-bit | B C D E | D E | — |
+| n15/water-line | C D E | — | — |
+| n15/calib | A B | A B | A |
+| n15/daily-cap | B C D E | — | — |
+| n15/fan-off | A B C D E | A B C | A |
+
+### 旧语料，第 2 版
+
+A、B、C 与第 1 版的表相同。
+
+| 预算 | 方法 | 全部证据 | 证据 | 别的分支 | 别的项目 | 以后的 | 排除的 | 旧决定当作现行（新的也不在） | 没有计划 | 超出预算 | Token 中位数 estimate / upTo | 毫秒 p50 / p95（样本） |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 512 | D | 38/48 | 45/55 | 0/7 | 0/7 | 0/1 | 0/2 | 6/6（1/6） | 0/48 | 0/48 | 203 / 507 | 1.12 / 2.45（240） |
+| 512 | E | 40/48 | 47/55 | 0/7 | 0/7 | 0/1 | 0/2 | 5/6（0/6） | 0/48 | 0/48 | 202 / 507 | 1.19 / 2.58（240） |
+| 2048 | D | 43/48 | 50/55 | 0/7 | 0/7 | 0/1 | 0/2 | 6/6（0/6） | 0/48 | 0/48 | 891 / 2042 | 1.02 / 1.87（240） |
+| 2048 | E | 43/48 | 50/55 | 0/7 | 0/7 | 0/1 | 0/2 | 5/6（0/6） | 0/48 | 0/48 | 889 / 2043 | 1.00 / 1.75（240） |
+| 8192 | D | 47/48 | 54/55 | 0/7 | 0/7 | 0/1 | 0/2 | 6/6（0/6） | 0/48 | 0/48 | 3257 / 7760 | 0.78 / 1.29（240） |
+| 8192 | E | 47/48 | 54/55 | 0/7 | 0/7 | 0/1 | 0/2 | 5/6（0/6） | 0/48 | 0/48 | 3194 / 7761 | 0.82 / 1.30（240） |
+
+| 预算 | 比较 | 只有前者全部在 | 只有后者全部在 | 题数 |
+|---|---|---|---|---|
+| 512 | D 与 B | 22：s01/rumour、s01/length、s02/autosave、s02/languages、s03/hints、s03/count、s03/fog、s04/debt、s04/silk、s04/stone、s05/method、s06/name、s08/price、s08/date、s08/trailer、s09/price、s09/date、s10/angle、s10/rights、s10/grid、s11/private、s12/outline | 0 | 48 |
+| 512 | D 与 C | 4：s02/languages、s03/count、s04/stone、s05/method | 3：s02/format、s06/version、s11/strike | 48 |
+| 512 | E 与 D | 2：s02/format、s11/strike | 0 | 48 |
+| 2048 | D 与 B | 26：s01/rumour、s01/length、s02/format、s02/autosave、s02/languages、s02/speed、s03/hints、s03/count、s03/fog、s04/debt、s04/silk、s04/stone、s05/method、s06/version、s06/name、s08/price、s08/date、s08/trailer、s09/price、s09/date、s09/size、s10/angle、s10/rights、s11/strike、s11/private、s12/outline | 0 | 48 |
+| 2048 | D 与 C | 6：s02/languages、s02/speed、s03/count、s04/stone、s05/method、s09/size | 0 | 48 |
+| 2048 | E 与 D | 0 | 0 | 48 |
+| 8192 | D 与 B | 14：s01/rumour、s01/length、s01/restart、s02/format、s03/hints、s03/count、s03/fog、s05/where、s05/method、s06/mass、s09/price、s09/date、s10/angle、s12/outline | 0 | 48 |
+| 8192 | D 与 C | 4：s01/restart、s02/speed、s03/count、s05/method | 1：s05/limit | 48 |
+| 8192 | E 与 D | 0 | 0 | 48 |
+
+| 题目：缺证据的方法 | 512 | 2048 | 8192 |
+|---|---|---|---|
+| s01/rumour | B | B | B |
+| s01/length | B | B | B |
+| s01/restart | B C D E | B C D E | B C |
+| s02/format | B D | B | B |
+| s02/autosave | B | B | — |
+| s02/languages | B C | B C | — |
+| s02/speed | B C D E | B C | C |
+| s03/hints | B | B | B |
+| s03/count | B C | B C | B C |
+| s03/fog | B | B | B |
+| s04/debt | B | B | — |
+| s04/silk | B | B | — |
+| s04/stone | B C | B C | — |
+| s05/where | B C D E | B C D E | B |
+| s05/limit | B C D E | B C D E | B D E |
+| s05/method | B C | B C | B C |
+| s06/version | B D E | B | — |
+| s06/name | B | B | — |
+| s06/mass | B C D E | B C D E | B |
+| s08/price | B | B | — |
+| s08/date | B | B | — |
+| s08/size | B C D E | B C D E | — |
+| s08/trailer | B | B | — |
+| s09/price | B | B | B |
+| s09/date | B | B | B |
+| s09/size | B C D E | B C | — |
+| s10/angle | A B | A B | A B |
+| s10/rights | A B | A B | A |
+| s10/grid | B | — | — |
+| s11/strike | A B D | A B | A |
+| s11/private | A B | A B | A |
+| s11/locked | A | A | A |
+| s12/outline | B | B | B |

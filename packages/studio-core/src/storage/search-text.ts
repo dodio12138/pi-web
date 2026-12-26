@@ -93,20 +93,30 @@ function patternOf(word: string): { pattern: RegExp; parts: string[] } {
 }
 
 /** So many different words of what a person wrote are looked for, the first ones. */
-const MAX_WORDS = 32;
+const MAX_WORDS = 64;
 
 /**
  * Which words of one text stand in others, by the rules of `textFinder`: words
- * in letters, and pairs of Chinese characters, since nothing says where a word
- * ends there. Gives the numbers of the words it finds. Null when there is none.
+ * in letters, and Chinese characters and pairs of them, since nothing says where
+ * a word ends there. Gives the numbers of the words it finds, of those that are
+ * asked for. Null when there is none.
  */
-export function sharedWords(input: string): ((text: string) => number[]) | null {
-  const words = [...new Set(tokens(input.slice(0, 4 * MAX_QUERY_LENGTH)))].filter((word) => !CJK.test(word) || [...word].length > 1).slice(0, MAX_WORDS)
-    .map((word) => ({ word, pattern: new RegExp(patternOf(word).pattern.source, "u") }));
+export function sharedWords(input: string): ((text: string, among?: readonly number[]) => number[]) | null {
+  const list = [...new Set(tokens(input.slice(0, 4 * MAX_QUERY_LENGTH)))].slice(0, MAX_WORDS);
+  // Chinese is found wherever it stands, and needs no look at what is beside it. The first character of a pair is listed before the pair.
+  const words = list.map((word) => (CJK.test(word) ? { word, first: list.indexOf([...word][0]), pattern: null } : { word, first: -1, pattern: new RegExp(patternOf(word).pattern.source, "u") }));
   if (words.length === 0) return null;
-  return (text) => {
+  const all = [...words.keys()];
+  return (text, among = all) => {
     const whole = plain(text);
-    return words.flatMap(({ word, pattern }, index) => (whole.includes(word) && pattern.test(whole) ? [index] : []));
+    // Without its first character a pair need not be looked for, which in a long text takes time.
+    const missing = new Set<number>();
+    return among.filter((index) => {
+      const { word, first, pattern } = words[index];
+      const isIn = !missing.has(first) && whole.includes(word) && (pattern === null || pattern.test(whole));
+      if (!isIn) missing.add(index);
+      return isIn;
+    });
   };
 }
 

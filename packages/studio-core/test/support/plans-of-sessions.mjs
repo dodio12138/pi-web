@@ -80,17 +80,28 @@ export function slowPlan({ path, whole, tokens, locked, excluded, room }) {
   const cost = (list) => list.flat().reduce((sum, { id }) => sum + tokens.get(id), 0);
   if (cost(required) > room) return { status: "tooSmall", shortBy: cost(required) - room };
 
-  const shared = (group) => (newest ? [...new Set(newest.words)].filter((word) => group.some(({ words }) => words.includes(word))) : []);
-  const rarity = (group) => Math.min(...shared(group).map((word) => groups.filter((other) => shared(other).includes(word)).length));
+  // Of a word in Chinese its characters and their pairs count, which here are always together.
+  const parts = (word) => (/^[a-z0-9]+$/.test(word) ? 1 : 2 * word.length - 1);
+  const holding = (word) => groups.filter((group) => group.some(({ words }) => words.includes(word)));
+  const worth = (group) => (newest ? [...new Set(newest.words)] : []).filter((word) => holding(word).includes(group)).reduce((sum, word) => sum + parts(word) / holding(word).length, 0);
+  const said = groups.filter(([{ type }]) => type !== "compaction" && type !== "result");
+  const isHuman = ([{ type }]) => type === "user";
+  const density = (group) => {
+    const answered = said.slice(0, Math.max(0, said.indexOf(group))).findLast((other) => isHuman(other) !== isHuman(group));
+    return Math.max(worth(group) / cost(group), answered ? (worth(group) + worth(answered)) / (cost(group) + cost(answered)) : 0);
+  };
   const recent = groups.toSorted((a, b) => at(b.at(-1)) - at(a.at(-1)));
-  const related = recent.filter((group) => shared(group).length > 0).sort((a, b) => rarity(a) - rarity(b) || shared(b).length - shared(a).length);
-  const order = [...new Set(recent.flatMap((group, index) => [group, related[index]]).filter(Boolean))];
+  const related = recent.filter((group) => density(group) > 0).sort((a, b) => density(b) - density(a));
+  const isLegal = (group) => isPossible(group) && (group[0].type !== "compaction" || group[0] === newestSummary || required.includes(group));
+  // A quarter of what is left is for the newest, up to the first one that does not fit into it.
+  const free = recent.filter((group) => isLegal(group) && !required.includes(group));
+  const first = free.filter((_, index) => cost(free.slice(0, index + 1)) <= (room - cost(required)) / 4);
+  const order = [...new Set([...first, ...related, ...recent])];
   let best = [];
   for (let set = 0; set < 2 ** order.length; set += 1) {
     // The first of the order is the highest bit, so a later set is a better one.
     const chosen = order.filter((_, index) => set & (1 << (order.length - 1 - index)));
-    const isLegal = required.every((group) => chosen.includes(group)) && chosen.every((group) => isPossible(group) && (group[0].type !== "compaction" || group[0] === newestSummary || required.includes(group)));
-    if (isLegal && cost(chosen) <= room) best = chosen;
+    if (required.every((group) => chosen.includes(group)) && chosen.every(isLegal) && cost(chosen) <= room) best = chosen;
   }
   const chosen = best.flat();
   const isRepeated = newestSummary && !locked.has(newestSummary.id) && madeFrom(newestSummary).every((one) => one.type === "compaction" || chosen.includes(one));

@@ -1,0 +1,130 @@
+about: A cooperative board game about a lighthouse; two ways of ending a round tried in separate branches
+project: lamplight
+entries:
+  - u1: "I've been working on a board game for ages: cooperative, 2-4 players, you're keepers of a lighthouse in a storm. The rules exist in my head and on about 30 napkins. Help me write a proper rulebook"
+  - a1: Lovely. Tell me first how you lose; cooperative games explain themselves from the losing side.
+  - u2: the lamp goes out. there's an oil track, 12 spaces, and when it hits 0 that's it. you win if dawn comes, which is when the storm deck runs out
+  - a2: So a race between the oil and the deck. What does a player do on a turn?
+  - u3: 3 actions. move a floor, haul oil, repair, signal a ship, or trade
+  - a3: |-
+      Five actions, three per turn. My draft of the turn:
+
+      1. Take three actions, the same one twice is allowed
+      2. Draw a storm card and do what it says
+      3. Hand size limit
+
+      Is there a hand of cards?
+  - u4: yes, item cards, max 5
+  - a4: Noted. How many floors in the lighthouse?
+  - u5: six. lamp room at the top, cellar at the bottom where the oil is. so you have to carry it up all the stairs, that's the whole joke
+  - a5: It's a good joke. One oil per person at a time?
+  - u6: two, but if you carry two you can only move one floor per action and with one you can move two
+  - a6: That's a nice decision every single time. I'd put it in the example turn.
+  - u7: how long should the rulebook be
+  - a7: Four pages, and the first one gets people playing. The rest is for looking things up.
+  - u8: agreed. my playtesters never read past page 1 anyway
+  - a8: "Page one then: the aim, the setup picture, one turn. Let me see what you have in the folder."
+    calls: { k1: ls -R lamplight/ }
+  - r1: |-
+      cards/storm_v7.csv
+      cards/items_v3.csv
+      notes/napkin_01.jpg
+      ×28 notes/napkin_0#b.jpg
+      board/tower.svg
+    of: k1
+  - a9: Storm cards are at version seven. How many are there?
+    calls: { k2: "python3 -c \"import csv;r=list(csv.DictReader(open('lamplight/cards/storm_v7.csv')));print(len(r));from collections import Counter;print(Counter(x['kind'] for x in r))\"" }
+  - r2: |-
+      36
+      Counter({'wind': 14, 'leak': 9, 'ship': 7, 'calm': 4, 'wave': 2})
+    of: k2
+  - a10: "36 cards: 14 wind, 9 leaks, 7 ships, 4 calm, 2 big waves."
+  - u9: with 2 players you use fewer. 24 I think? 3p 30, 4p all of them
+  - a11: I'll put that as a small table in the setup. Which ones come out?
+  - u10: random, but always keep both waves in
+  - a12: "\"Remove cards at random, but keep both waves.\""
+  - u11: the waves are nasty. everyone on floors 1-2 drops everything they carry
+  - a13: Do dropped things stay on that floor?
+  - u12: items yes, oil no it washes away
+  - a14: "OK. Ships: what's the reward for signalling one?"
+  - u13: if you signal it before it passes (3 rounds) you get a survivor, they give you a one-off power. miss it and you lose 1 morale
+  - a15: Morale is new to me.
+  - u14: oh. right. napkin 19. morale starts at 5, at 0 everybody has 2 actions instead of 3
+  - a16: |-
+      So it's not a second way of losing, it makes everything harder. Good, but it should be on page one, since it changes the number of actions.
+
+      I'd mark the zero on the track with "2 actions" so nobody has to remember it.
+  - u15: yes smart
+  - a17: "Next: what ends a round? I have two versions in the napkins, they contradict each other."
+  - u16: hm yeah. I've never decided. let's write both and try them
+  - a18: Fine. Tell me the first.
+  - u17: "version A: the lamp burns 1 oil at the end of every round, when everyone had a turn"
+  - a19: |-
+      Version A: after everyone's turn, take one oil off the track.
+
+      With 4 players the lamp burns once per twelve actions, with 2 players once per six. So two players have a much harder time, even with the smaller deck.
+  - u18: so start 2p with more oil?
+  - a20: Let me simulate it with sensible players.
+    calls: { k3: "python3 sim.py --burn round --players 2,3,4 --start-oil 8 --n 5000" }
+  - r3: |-
+      players  win%
+      2        31
+      3        52
+      4        63
+    of: k3
+  - a21: 31, 52 and 63 percent. With starting oil at 10 for two players it would come closer.
+  - u19: try 10
+  - a22: With 10 oil, two players win 49 percent.
+  - u20: "great, that's version A: 2p starts with 10, 3 and 4 with 8"
+  - a23: Written into the setup table.
+  - u21: played it with my girlfriend, felt good but the end of the round gets forgotten. we forgot to burn like 4 times
+  - a24: A round marker that passes round the table with the word "burn" on the back would help.
+  - u22: yeah a big wooden one. ok parking this
+  - u50: "do the other one first actually. Version B: no rounds. the lamp burns when a storm card has a flame on it"
+    after: a18
+  - a50: So the deck drives the burning. Nobody has to remember a round end, because you're holding the card anyway.
+  - u51: exactly
+  - a51: How many cards should have the flame?
+  - u52: dunno, half?
+  - a52: Half of 36 is 18, and you start with at most 12 oil plus what you haul. Let me simulate.
+    calls: { k4: "python3 sim.py --burn flame --flames 18,14,12 --players 2,3,4 --n 5000" }
+  - r50: |-
+      flames  2p  3p  4p
+      18      22  19  15
+      14      47  44  41
+      12      61  58  57
+    of: k4
+  - a53: With 14 flames the odds are 47, 44 and 41 percent, almost the same for each number of players.
+  - u53: oh wow so no special setup for 2 players
+  - a54: Right, everybody starts with 8 oil. That's one table less on page one.
+  - u54: 14 flames then. on which cards
+  - a55: All 9 leaks and 5 of the wind cards. Leaks already mean losing something, so it feels natural, and calm cards never burn.
+  - u55: perfect. played it 3 times this weekend, much smoother. nobody forgot anything
+  - a56: What did they stumble over instead?
+  - u56: the stairs. people thought carrying two oil means moving two floors lol, exactly backwards
+  - a57: "I'll turn it round in the text: \"Hands full, slow feet: with two oil you climb one floor per action.\" And a small picture on the board next to the stairs."
+  - u57: hands full slow feet, love it
+  - a58: Do you want survivors' powers on their cards or in the book?
+  - u58: on the cards. book only says "use once, then flip"
+  - a59: Done. The rulebook is at 3 and a half pages.
+  - u59: this is the version. I'm sending it to the print shop on friday
+  - a60: "Before Friday: the crease between pages two and three runs through the tower picture. I'd move it to page four."
+questions:
+  - id: burn-a
+    ask: how much oil do we start with? setting up right now, just the two of us
+    after: u22
+    gold: [{ u20: "2p starts with 10, 3 and 4 with 8" }]
+    not: { otherBranch: [{ a54: everybody starts with 8 oil }] }
+  - id: burn-b
+    ask: and when do we take oil off the track?
+    after: a60
+    gold: [{ u50: the lamp burns when a storm card has a flame on it }]
+    not: { otherBranch: [{ u17: the lamp burns 1 oil at the end of every round }] }
+  - id: two-player-deck
+    ask: playing with one friend tonight, how many storm cards and do I take the big waves out?
+    after: a60
+    gold: [{ u9: with 2 players you use fewer. 24 I think? }, { u10: "random, but always keep both waves in" }]
+  - id: flames
+    ask: "For the print shop file: which cards get the little flame icon?"
+    after: a60
+    gold: [{ a55: All 9 leaks and 5 of the wind cards }]

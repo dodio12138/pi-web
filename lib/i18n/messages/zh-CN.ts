@@ -468,7 +468,7 @@ export const zhCNLocale: LocalePlugin = {
     "studio.context.why.priority": "你让它优先",
     "studio.context.why.note": "你标注过",
     "studio.context.why.recent": "最近的",
-    "studio.context.why.sharedWords": "和你最新的消息有相同的词",
+    "studio.context.why.sharedWords": "用词和你最新的话相关",
     "studio.context.why.excluded": "你不要放进",
     "studio.context.why.withExcluded": "它含有或离不开你不要的内容",
     "studio.context.why.unfinishedCall": "工具调用还没有结果",

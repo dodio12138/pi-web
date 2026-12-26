@@ -414,7 +414,7 @@ npm test          # 在本目录；根目录的 npm test 也会运行这些测�
 npm run test:solver  # 构建 Rust 求解程序，运行全部求解测试，不允许跳过；需要 cargo，可用 CARGO=<路径> 指定
 node --experimental-strip-types scripts/resolver-random.mjs [个数] [种子]  # 更多随机对照，默认约一分钟
 node --experimental-strip-types scripts/resolver-measure.mjs               # 规模测量
-node --no-warnings --experimental-strip-types scripts/context-replay.mjs   # 重算语料的计划，与记录的比较；compare --all 与简单的办法比较
+node --no-warnings --experimental-strip-types scripts/context-replay.mjs   # 重算语料的计划，与记录的比较；compare --all 与简单的办法比较；--corpus test/fixtures/replay-2 换成第二组
 node scripts/clean-checkout.mjs  # 只用 git 会收录的文件，在临时目录里跑两个包的测试
 npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
@@ -426,5 +426,5 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。
 - `test/fixtures/sqlite/` 中检索语料的预期结果先于测量写定，不要按结果去改它。
 - `test/fixtures/canonical/digests.json` 是在包外算出的金标，不要用本包的输出去更新它。`test/fixtures/registry/golden.json` 也是，由同目录的 `golden.py` 生成。
-- `test/fixtures/replay/` 的约定写在 `manifest.yaml`，先于比较写定；改了语料或约定，都要在它的 `changes` 里写原因。`plans.json` 由脚本记录。
+- `test/fixtures/replay/` 和 `replay-2/`（[ADR-0046](../../docs/architecture/m3/adr/0046-choosing-with-little-room.md)）的约定各写在自己的 `manifest.yaml`，先于比较写定；改了语料或约定，都要在它的 `changes` 里写原因。`plans.json` 由脚本记录。
 - 新的 `ContentStore` 要通过 `test/support/content-store-contract.mjs`。

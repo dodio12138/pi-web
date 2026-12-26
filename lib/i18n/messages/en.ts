@@ -468,7 +468,7 @@ export const enMessages = {
   "studio.context.why.priority": "You put it first",
   "studio.context.why.note": "You put a note on it",
   "studio.context.why.recent": "Recent",
-  "studio.context.why.sharedWords": "Shares words with your newest message",
+  "studio.context.why.sharedWords": "Its words relate to your newest message",
   "studio.context.why.excluded": "You leave it out",
   "studio.context.why.withExcluded": "It holds or needs something you leave out",
   "studio.context.why.unfinishedCall": "A tool call without a result",

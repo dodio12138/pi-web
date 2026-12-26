@@ -19,20 +19,24 @@ import { contextSetting } from "./support/contexts.mjs";
 import { temporaryDirectory } from "./support/databases.mjs";
 import { BRANCH, SESSION, noteId } from "./support/plans-of-sessions.mjs";
 import { SEED, seededRandom } from "./support/random.mjs";
-import { corpusDigest, inputFor, rawEntries, readCorpus, readManifest, wrongMarks } from "./support/replay-corpus.mjs";
+import { REPLAY, REPLAY_2, corpusDigest, inputFor, rawEntries, readCorpus, readManifest, wrongMarks } from "./support/replay-corpus.mjs";
 import { brokenGates } from "./support/replay-gates.mjs";
 import { randomCase } from "./support/replay-random.mjs";
-import { digestOf, firstDifference, plannedCorpus, recordOf, verdictOf } from "./support/replay-record.mjs";
+import { digestOf, firstDifference, plannedCorpus, recordOf, rulesText, verdictOf } from "./support/replay-record.mjs";
 import { bm25, outcomeOf, strategiesFor, summaryOf } from "./support/replay-strategies.mjs";
 
 const manifest = readManifest();
 const corpus = readCorpus();
+/** Both sets (M3-ADR-0046), each with a manifest and recorded plans of its own. */
+const SETS = [REPLAY, REPLAY_2].map((folder) => ({ folder, corpus: readCorpus(folder), manifest: readManifest(folder) }));
 const session = (name) => corpus.find((one) => one.name.startsWith(name));
 
 test("ST-305: every mark of the corpus stands where it says, and the manifest is about this corpus", () => {
-  assert.deepEqual(wrongMarks(corpus), []);
-  assert.equal(manifest.corpus.digest, corpusDigest(), "a changed corpus is another version: say so in the manifest's changes");
-  assert.deepEqual([corpus.length, ...new Set(corpus.map(({ questions }) => questions.length))], [manifest.corpus.sessions, manifest.corpus.questionsEach]);
+  for (const { folder, corpus: sessions, manifest: { corpus: said } } of SETS) {
+    assert.deepEqual(wrongMarks(sessions), []);
+    assert.equal(said.digest, corpusDigest(folder), "a changed corpus is another version: say so in the manifest's changes");
+    assert.deepEqual([sessions.length, ...new Set(sessions.map(({ questions }) => questions.length))], [said.sessions, said.questionsEach]);
+  }
   assert.equal(manifest.corpus.heldOut.length * 3, corpus.length);
   const wrongWith = (name, change) => {
     const copy = structuredClone(corpus);
@@ -51,7 +55,7 @@ const gatesOf = ({ raw, leaf, input, budget }, plan) => brokenGates({ raw, leaf,
 
 test("ST-305, C02, C04, C05: no plan of the corpus or of a random session breaks a hard gate", { timeout: 60_000 }, (t) => {
   let count = 0;
-  for (const { name, session: { lines }, question, budget, input, plan } of plannedCorpus(corpus, manifest.budgets)) {
+  for (const { name, session: { lines }, question, budget, input, plan } of SETS.flatMap((set) => [...plannedCorpus(set.corpus, set.manifest.budgets)])) {
     const raw = rawEntries(lines);
     verifyPlan(input, plan);
     assert.deepEqual(gatesOf({ raw, leaf: question.leaf, input, budget }, plan), [], name);
@@ -63,7 +67,7 @@ test("ST-305, C02, C04, C05: no plan of the corpus or of a random session breaks
     assert.ok(outcomeOf(question, raw, budget, { ...plan, items: plan.included, ms: 0 }).forbidden.every(({ isIn }) => !isIn), name);
     count += 2;
   }
-  assert.equal(count, 2 * 48 * 3);
+  assert.equal(count, 2 * 3 * SETS.reduce((sum, set) => sum + set.manifest.corpus.sessions * set.manifest.corpus.questionsEach, 0));
 
   t.diagnostic(`seed ${SEED}`);
   const random = seededRandom();
@@ -171,11 +175,16 @@ test("ST-305, C02, C03, C08: read from the Studio, in whatever order it was fill
 });
 
 test("ST-305, C09: the recorded plans come out the same, here and in another process that takes everything in another order", { timeout: 60_000 }, async () => {
-  assert.deepEqual(replayCorpus(readPlans(), corpus, manifest).filter(({ status }) => status !== "same"), []);
-  assert.equal(Object.keys(readPlans().cases).length, 48 * 3);
+  for (const { folder, corpus: sessions, manifest: said } of SETS) {
+    assert.deepEqual(replayCorpus(readPlans(folder), sessions, said, corpusDigest(folder)).filter(({ status }) => status !== "same"), []);
+    assert.equal(Object.keys(readPlans(folder).cases).length, said.corpus.sessions * said.corpus.questionsEach * 3);
+  }
   const script = fileURLToPath(new URL("../scripts/context-replay.mjs", import.meta.url));
   const { stdout } = await promisify(execFile)(process.execPath, ["--no-warnings", "--experimental-strip-types", script, "digest", "--reversed"], { env: { ...process.env, TZ: "Asia/Kolkata", LANG: "tr_TR.UTF-8", LC_ALL: "tr_TR.UTF-8" } });
   assert.equal(stdout.trim(), digestOfAll(manifest, false));
+  let said = "";
+  assert.equal(await main(["corpus", "--corpus", fileURLToPath(REPLAY_2)], { out: (text) => { said += text; }, err: assert.fail }), 0);
+  assert.match(said, /^(\d+) plans: \1 the same, /, "the command takes the other set, too");
 });
 
 test("ST-305: replaying says the first difference, and takes neither other rules nor another input for a fault", () => {
@@ -199,9 +208,9 @@ test("ST-305: replaying says the first difference, and takes neither other rules
   assert.ok(plan.included.some(({ title }) => title === question.ask));
   assert.doesNotMatch(JSON.stringify(before), /[\u4e00-\u9fff]/, "no text of the session");
 
-  const plans = { corpus: corpusDigest(), rules: "plan 1, nodes 1, counter 1", cases: { "s02/format@512": now, gone: before } };
+  const plans = { corpus: corpusDigest(), rules: rulesText(plan.rules), cases: { "s02/format@512": now, gone: before } };
   const statuses = (more) => replayCorpus({ ...plans, ...more }, [{ ...session("s02"), questions: [question] }], { budgets: [512] }).map(({ status }) => status);
-  assert.deepEqual([statuses({}), statuses({ rules: "plan 0" }), statuses({ corpus: "" })], [["different", "otherInput"], ["otherRules", "otherInput"], ["otherInput", "otherInput"]]);
+  assert.deepEqual([statuses({}), statuses({ rules: "plan 1, nodes 1, counter 1" }), statuses({ corpus: "" })], [["different", "otherInput"], ["otherRules", "otherInput"], ["otherInput", "otherInput"]]);
 });
 
 test("ST-305: a session of the Studio is recorded without its text and replayed, as long as it may be read", async (t) => {
@@ -226,7 +235,7 @@ test("ST-305: a session of the Studio is recorded without its text and replayed,
   writeFileSync(path, JSON.stringify({ ...kept, rows: kept.rows.with(3, "+ x") }));
   assert.match(await run(["again", path], 1), /First difference: line 4\n {2}recorded: \+ x\n {2}now: /);
   writeFileSync(path, JSON.stringify({ ...kept, rules: "plan 0", rows: [] }));
-  assert.match(await run(["again", path], 0), /The rules are others now: plan 0, then plan 1/);
+  assert.match(await run(["again", path], 0), /The rules are others now: plan 0, then plan 2/);
   writeFileSync(path, text);
   const { noteId: added } = await addNote({ ...at, projectId: projects.harbor, sessionId, by: "human", on: { nodeId }, change: { text: "新的" }, apply: true });
   assert.match(await run(["again", path], 3), /The input is another one now: no notes, then note_/);

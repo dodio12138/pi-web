@@ -1,0 +1,137 @@
+about: A cart robot learning to dock at its charger, with thresholds that change after tests
+project: trundle
+entries:
+  - u1: Our little warehouse cart needs to dock itself on the charger. ROS 2 Jazzy, diff drive, lidar + one front camera. It currently gets to about half a metre in front and then we push it by hand, which is embarrasing
+  - a1: "Which part is unreliable: finding the dock, or the last approach?"
+  - u2: the last bit. nav gets it there fine
+  - a2: |-
+      Then I'd split it: navigation stops at a staging pose, and a separate controller does the final approach from a marker on the dock, not from the map. The map is good to maybe five centimetres, contacts usually need one or two.
+
+      What tolerance do the charging contacts have?
+  - u3: mechanical guy says ±15 mm sideways, and it needs to be within 4 degrees or the left pad doesn't touch
+  - a3: OK, 15 mm and 4 degrees. Is there a marker on the dock already?
+  - u4: nope we can print an apriltag
+  - a4: A 36h11 tag, 120 mm wide, centred at the camera's height. That should give a few millimetres of error at half a metre.
+  - u5: camera is 23cm off the floor
+  - a5: Then the centre of the tag goes at 230 mm. Print it on matte paper; gloss gives glare from the ceiling lights.
+  - u6: printed and taped. let me launch it
+  - a6: I'll watch the detections.
+    calls: { k1: ros2 topic echo /tag_detections --once && ros2 topic hz /tag_detections }
+  - r1: |-
+      id: 7
+      pose: {x: 0.012, y: -0.004, z: 0.531}
+      average rate: 14.8
+        min: 0.061s max: 0.102s std dev: 0.009s window: 60
+    of: k1
+  - a7: It sees tag 7 at 0.53 m, about 15 times a second. Enough for a slow approach.
+  - u7: nice. so controller?
+  - a8: |-
+      A simple one:
+
+      1. Compute where the tag is relative to the contacts
+      2. Steer towards a point on the line straight out of the dock, so it lines up first and then drives in
+      3. Slow down with distance, and stop when the charger reports voltage or the bumper trips
+
+      I'd run it at 0.08 m/s for the last 30 cm.
+  - u8: go for it
+  - a9: Written as a separate node, `dock_approach`. It takes over from the navigation only after a service call, and gives back control when it's done or gives up.
+  - u9: giving up when?
+  - a10: If it can't see the tag for 1.5 seconds, or after 40 seconds in total, it backs up to the staging pose and tries again.
+  - u10: how many tries
+  - a11: Three, then it raises an alarm and stays put.
+  - u11: ok testing. 20 runs
+  - a12: I'll log them.
+    calls: { k2: python3 tools/dock_trials.py --n 20 }
+  - r2: |-
+      ×13 run #: docked, lateral 6 mm, yaw 1.8 deg
+      run 14: FAIL lost tag at 0.21 m
+      run 15: FAIL lost tag at 0.22 m
+      run 16: docked, lateral 9 mm, yaw 2.2 deg
+      run 17: FAIL lost tag at 0.20 m
+      run 18: docked, lateral 7 mm, yaw 2.0 deg
+      run 19: docked, lateral 11 mm, yaw 3.1 deg
+      run 20: FAIL lost tag at 0.21 m
+      success 16/20
+    of: k2
+  - a13: |-
+      16 of 20. All four failures are the same: the tag disappears at about 21 cm. At that range a 120 mm tag no longer fits in the picture when the cart is a bit off to one side.
+
+      Two fixes: a second, smaller tag inside the first one's border, or driving the last 20 cm blind on the wheel encoders.
+  - u12: smaller tag sounds more robust. blind makes me nervous, the floor is dusty
+  - a14: Agreed. I'll nest a 40 mm tag, id 8, next to the big one, and switch to it below 30 cm.
+  - u13: next to it? not in the middle?
+  - a15: The middle of a 36h11 tag carries data, so covering it breaks the big one. There's a special layout with a hole in the centre, but the detector you have installed doesn't support it.
+  - u14: gotcha
+  - a16: "The offset between the two is in `dock.yaml`: small tag 90 mm to the right of the big one's centre."
+  - u15: printed, taped, measured 92 actually
+  - a17: Changed to 92.
+  - u16: "meanwhile the battery thing: when should it decide to go home?"
+  - a18: What does the pack do under load? If the voltage sags, a percentage alone will send it home too early.
+  - u17: it's LiFePO4 so voltage is basically flat and useless. BMS gives us percentage
+  - a19: Then use the BMS value. I'd go home at 25% and refuse new jobs below that.
+  - u18: 25 ok
+  - a20: And when is it full enough to leave again?
+  - u19: 80, last bit takes ages
+  - a21: Leave at 80%, unless nothing is waiting, then keep charging.
+  - u20: rerun the 20
+  - a22: Running.
+    calls: { k3: python3 tools/dock_trials.py --n 20 }
+  - r3: |-
+      ×19 run #: docked, lateral 5 mm, yaw 1.6 deg
+      run 20: FAIL timeout 40 s
+      success 19/20
+    of: k3
+  - a23: "19 of 20. The one failure is a timeout, not the tag: it wiggled left and right near the end and never settled."
+  - u21: yeah I saw that, looked like it was dancing
+  - a24: That's the steering gain being too high at low speed. I scaled the gain with speed and added a dead band of 3 mm.
+  - u22: also bump timeout, 40 is tight when it starts from an angle. make it 60
+  - a25: Timeout is 60 s now.
+  - u23: lunch, then we do 50 runs with people walking around
+  - a26: "One thing before that: what should it do if someone stands between it and the dock?"
+  - u24: stop. and wait. not go around, there's no room
+  - a27: Then the lidar check during docking is a plain stop at 25 cm to anything that isn't the dock itself. The dock's outline is masked out.
+  - u25: good, legal wants a beep too
+  - a28: Two short beeps when it stops, one every ten seconds while waiting. The waiting time doesn't count towards the timeout.
+  - u26: 🎉 ok we're back, start the 50
+  - a29: Started.
+    calls: { k4: python3 tools/dock_trials.py --n 50 --people }
+  - r4: |-
+      ×46 run #: docked, lateral 5 mm, yaw 1.5 deg
+      run 47: docked after 2 tries
+      run 48: docked after 2 tries
+      run 49: FAIL e-stop pressed by operator
+      run 50: docked, lateral 6 mm, yaw 1.4 deg
+      success 49/50, median 21 s
+    of: k4
+  - a30: 49 of 50, and the one failure is a human pressing the e-stop.
+  - u27: that was Tom. he leaned on it
+  - a31: I'll count it as Tom's failure then.
+  - u28: "lol. one thing: at 8 cm/s it's sooo slow, the ops people complain. can we go faster?"
+  - a32: With the scaled gain it should hold up to 0.12 m/s. Above that the camera's delay of about 90 ms starts to matter.
+  - u29: do 0.12
+  - a33: Set. The stop distance for people goes up with it, from 25 to 35 cm.
+  - u30: makes sense
+  - a34: Ten quick runs at the new speed all docked, worst lateral 9 mm, median 16 s.
+  - u31: also the mechanical guy moved the pads, new brackets, he says now we have ±10 sideways not 15. angle same
+  - a35: |-
+      Then our worst run at 9 mm is too close to the edge. I tightened the lateral check: if it's more than 6 mm off at 10 cm from the dock, it backs out and retries instead of pushing on.
+
+      That will cost a second try now and then.
+  - u32: fine
+  - a36: The new limit is in `dock.yaml` too, so nobody has to rebuild when brackets change again.
+  - u33: and they will. ok commit this, tomorrow the second cart
+questions:
+  - id: tolerance
+    ask: what sideways error can the contacts take now? writing it on the drawing for cart 2
+    gold: [{ u31: now we have ±10 sideways not 15 }]
+    replaced: [{"old":{"u3":"±15 mm sideways"},"new":{"u31":"now we have ±10 sideways not 15"}}]
+  - id: why-tag2
+    ask: New guy asks why there are two tags on the dock instead of one big one
+    gold: [{ a13: a 120 mm tag no longer fits in the picture when the cart is a bit off to one side }]
+  - id: leave-home
+    ask: at what charge does it head back, and when does it go out again
+    gold: [{ a19: go home at 25% and refuse new jobs below that }, { a21: "Leave at 80%, unless nothing is waiting" }]
+  - id: person-stop
+    ask: how close does it get before stopping for a person
+    gold: [{ a33: from 25 to 35 cm }]
+    replaced: [{"old":{"a27":"a plain stop at 25 cm"},"new":{"a33":"from 25 to 35 cm"}}]
