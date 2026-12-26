@@ -301,9 +301,10 @@ export function AppShell() {
   const handleSessionScrollPositionChange = useCallback((sessionId: string, position: ChatScrollPosition) => {
     sessionScrollPositionsRef.current.set(sessionId, position);
   }, []);
-  const [searchTarget, setSearchTarget] = useState<{ sessionId: string; entryId: string; blockIndex?: number } | null>(null);
-  const handleSearchTargetHandled = useCallback((target: { sessionId: string; entryId: string }) => {
+  const [searchTarget, setSearchTarget] = useState<{ sessionId: string; entryId: string; blockIndex?: number; onHandled?: (found: boolean) => void } | null>(null);
+  const handleSearchTargetHandled = useCallback((target: NonNullable<typeof searchTarget>, found: boolean) => {
     setSearchTarget((current) => current === target ? null : current);
+    target.onHandled?.(found);
   }, []);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
@@ -448,13 +449,28 @@ export function AppShell() {
   const {
     branchTree, branchActiveLeafId, branchLabels, branchSwitchLocked,
     systemPrompt, systemTools, systemInfoLoading,
-    sessionStats, contextUsage, hasTurns,
+    sessionStats, contextUsage, hasTurns, shownLeafId,
   } = useSyncExternalStore(
     toolbarFeed?.subscribe ?? subscribeToNothing,
     () => toolbarFeed?.getState() ?? EMPTY_CHAT_TOOLBAR_STATE,
     () => EMPTY_CHAT_TOOLBAR_STATE,
   );
   const sessionHasBranches = hasSessionBranches(branchTree);
+  // What Studio's view of the open chat goes by (fork only).
+  const studioChat = {
+    leafId: shownLeafId,
+    contextWindow: contextUsage?.contextWindow ?? null,
+    isRunning: Boolean(selectedSession && runningSessionIds.has(selectedSession.id)),
+    /** On a phone the panel covers it. */
+    isCovered: isMobile,
+    /** Scrolls to an entry, and says whether the chat shows it. */
+    show: (entryId: string, onHandled: (found: boolean) => void) => {
+      if (selectedSession) setSearchTarget({ sessionId: selectedSession.id, entryId, onHandled: (found) => {
+        if (found && isMobile) setRightPanelOpen(false);
+        onHandled(found);
+      } });
+    },
+  };
 
   const handleBranchLeafChange = useCallback((leafId: string | null) => {
     toolbarFeedRef.current?.changeLeaf(leafId);
@@ -3616,7 +3632,7 @@ export function AppShell() {
           )}
           {studioOpen && (
             <div hidden={activeFileTabId !== STUDIO_TAB_ID} style={{ width: "100%", height: "100%" }}>
-              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={projectTrustCwd} sessionId={selectedSession?.id ?? null} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} />
+              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={projectTrustCwd} sessionId={selectedSession?.id ?? null} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} chat={studioChat} />
             </div>
           )}
           {terminalTabs.map((tab) => (

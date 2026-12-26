@@ -7,6 +7,7 @@
 // Nothing of it is stored. The same history gives the same graph, and an ID says
 // where the node stands, so it stays the same while the session grows.
 
+import type { ReadHandle } from "#context/database.ts";
 import { HISTORY, openProving } from "#context/events.ts";
 import { splitMarkdown, type BlockShape, type TextBlock } from "#context/markdown.ts";
 import { hidden, readFor, type SessionRequest } from "#context/sessions.ts";
@@ -246,4 +247,78 @@ export async function readGraph({ host, branchId, ...request }: GraphOptions): P
   // Asked again now that it is read: the session may have been taken out meanwhile.
   await readFor(request, () => null);
   return graph;
+}
+
+export interface OutlineEntry {
+  entryId: string;
+  /** The node that speaks for all of it. */
+  nodeId: string;
+  role: NonNullable<EntryContent["role"]>;
+  author: EntryContent["author"];
+  /** The host's own instructions, which are no part of the conversation. */
+  isFixed: boolean;
+  /** The first line of its text, shortened. */
+  title: string | null;
+  /** The tools that it calls, or the one whose result it is. */
+  tools: string[];
+}
+
+export interface Outline {
+  /** The branch that `entryId` stands on. */
+  branchId: StudioId<"branch">;
+  /** The last entry that belongs to it: after the one asked for come those that only record a setting. */
+  cutoffEntryId: string;
+  entries: OutlineEntry[];
+}
+
+export interface EntryOptions extends SessionRequest {
+  host: SessionHost;
+  entryId: string;
+}
+
+/** The branch that a recorded entry stands on. */
+function branchOfEntry(handle: ReadHandle, sessionId: string, entryId: string): StudioId<"branch"> {
+  const event = handle.get<{ branch_id: StudioId<"branch"> }>("SELECT branch_id FROM source_events WHERE session_id = ? AND host_event_id = ? AND seq > 0", sessionId, entryId);
+  if (!event) throw hidden();
+  return event.branch_id;
+}
+
+/** What led to one entry, a line for each: no text is split, so it is quick also where the graph is not. */
+export async function readOutline({ host, entryId, ...request }: EntryOptions): Promise<Outline> {
+  const { row, branchId, events, at } = await readFor(request, (handle, found) => {
+    const id = branchOfEntry(handle, request.sessionId, entryId);
+    const rows = handle.all<{ host_event_id: string }>(HISTORY, request.sessionId, id, request.sessionId);
+    return { row: found, branchId: id, events: rows, at: rows.findIndex((one) => one.host_event_id === entryId) };
+  });
+  const file = await openProving(host, row);
+  const { sessionId } = request;
+  const entries: OutlineEntry[] = [];
+  let cutoffEntryId = entryId;
+  for (const [index, { host_event_id: id }] of events.entries()) {
+    const { role, author, parts, result, fixed } = file.contentOf(id);
+    if (index > at && role !== null) break;
+    cutoffEntryId = id;
+    if (role === null) continue;
+    const text = parts.find((part) => part.kind === "text" && part.text.trim() !== "");
+    entries.push({
+      entryId: id, nodeId: nodeIdOf(sessionId, id, role === "other" ? "unknown" : role), role, author, isFixed: fixed !== undefined && role !== "summary", title: text?.kind === "text" ? titleOf(text.text) : null,
+      tools: result ? [titleOf(result.name)] : parts.flatMap((part) => (part.kind === "toolCall" ? [titleOf(part.name)] : [])),
+    });
+  }
+  await readFor(request, () => null);
+  return { branchId, cutoffEntryId, entries };
+}
+
+/** The nodes of one entry as the graph has them, each before what it contains, and how deep it stands. */
+export async function readEntryNodes({ host, entryId, ...request }: EntryOptions): Promise<{ node: GraphNode; depth: number }[]> {
+  const { row, branchId } = await readFor(request, (handle, found) => ({ row: found, branchId: branchOfEntry(handle, request.sessionId, entryId) }));
+  const tree = entryTree(request.sessionId, { entryId, branchId, content: (await openProving(host, row)).contentOf(entryId) });
+  await readFor(request, () => null);
+  const listed: { node: GraphNode; depth: number }[] = [];
+  const list = ({ node, parts }: NodeTree, depth: number) => {
+    listed.push({ node, depth });
+    for (const part of parts) list(part, depth + 1);
+  };
+  if (tree) list(tree, 0);
+  return listed;
 }

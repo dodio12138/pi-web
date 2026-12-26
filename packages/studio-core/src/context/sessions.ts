@@ -68,6 +68,14 @@ export interface SessionRequest {
   sessionId: StudioId<"session">;
 }
 
+/** The record that a project has now of a host's session. Null when it has none, wherever the session is instead. */
+export async function findSession({ studioRoot, projectId, host, hostSessionId }: { studioRoot: string; projectId: StudioId<"project">; host: SessionHost; hostSessionId: string }): Promise<StudioId<"session"> | null> {
+  await assertReader(studioRoot, projectId);
+  const row = await readContext(studioRoot, (handle) => handle.get<Pick<SessionRow, "session_id">>(
+    "SELECT session_id FROM sessions WHERE host = ? AND host_session_id = ? AND project_id = ? AND ended_at IS NULL", host.name, hostSessionId, projectId));
+  return row?.session_id ?? null;
+}
+
 const fileIsGone = (cause: unknown) => new StudioError("SOURCE_UNAVAILABLE", { reason: "missingContent" }, {
   message: "The session file is not there, or cannot be read. If it was moved, assign it to the project again from its new place.", cause,
 });

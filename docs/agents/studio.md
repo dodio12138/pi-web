@@ -1,6 +1,6 @@
 # Studio (fork only)
 
-Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-skills.ts`, `lib/studio-session.ts`, `lib/studio-lock-file.ts` and its other callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`, `lib/subagent-input.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes), `0036-studio-tab.md` (the tab, `components/studio/`) and `0037-skills-for-pi.md` (sessions).
+Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-skills.ts`, `lib/studio-session.ts`, `lib/studio-context.ts`, `lib/studio-context-child.ts`, `lib/studio-lock-file.ts` and its other callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`, `lib/subagent-input.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes), `0036-studio-tab.md` (the tab, `components/studio/`), `0037-skills-for-pi.md` (sessions) and `0043-context-view.md` (the view of the open chat).
 
 Nothing of this goes upstream: keep changes to files that upstream owns as small as they are.
 
@@ -22,6 +22,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - Whether something waits is known only from a preview, never from the overview alone. A preview takes seconds with hundreds of applied files: show what was known before, and never let it be applied. `Apply` sends the digest of the preview that belongs to the choices on the screen.
 - A running apply lives in `studio-runs.ts`, outside the components and in `sessionStorage`; do not tie it to the tab.
 - Focus: name the element with `data-studio-focus` and call `focusOn(name)`; it waits until the element is on the page. Buttons that a person has just pressed get `aria-disabled`, not `disabled`, which would drop the focus. Escape goes one step back and must be marked as handled, or it stops the agent.
+- The pixel skin has one size of text, 12px without bold: a rule at the end of `studio.css` sets it for the whole tab, with its square lamps and ruled gauge. A new row that is a button with an icon goes into the exceptions of the hover rule in `app/skin-pixel.css`, or the whole row lights up. Look at a new part with `pi-skin` set to `pixel`, too.
 - The top bar's labels go below 950 px, and below 1030 px while Studio's button is there. Measure again when a label changes.
 
 ## Skills in a session
@@ -34,8 +35,19 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 ## The lock file
 - A project's lock is a POSIX lock on `.studio/write-lock.sqlite`, held by this process while it applies. Closing any other handle of that file in this process releases it (M2-ADR-0030). So code that opens a file of a project by a path from outside asks `isStudioLockFile()` first, with links resolved. Child processes may open it. For pi's `read`, `edit` and `write` the session's extension asks, with the path as pi's `read` would find it; a new built-in tool that opens files in this process belongs into `OPENING_TOOLS`. Tools of other extensions are not covered.
 
-## Sessions in the Studio (command line only so far)
-- `packages/studio-core/src/context/` keeps which Pi session belongs to which project, and its events, in `.studio/db/context.sqlite` ([ADR 0038](../architecture/m3/adr/0038-sessions-in-studio.md)). No route, component or session of Pi Web uses it yet.
+## The view of the open chat
+- `packages/studio-core/src/context/` never runs in this process. `runContext()` in `lib/studio-context.ts` starts `lib/studio-context-child.ts` for one request, with limits, and kills it with the request. The one action that writes for a person (`add`) gets no signal.
+- The child runs from source in `next dev` and in tests, and as `.next/server/studio-context.js` in a build, which `next.config.ts` adds as a webpack entry. So it imports relative files with their extension, and neither `@/` nor anything of Next.js. Nothing in the server may import it but its types.
+- It prints one JSON to stdout and nothing else. Exit code 0 is an answer and 3 Studio's public error; anything else goes to the server's log.
+- The browser names a chat by Pi's ID and an entry by its ID, and `sessionFile()` checks that the chat ran in the folder. Every question is asked for that folder's project. A chat of another project is only taken after a second request with `move`.
+- The page gets a line for each entry and never a graph. What belongs to one entry comes when it is opened, or with the next plan (`open`).
+- `shownLeafId` of the toolbar feed says how far the chat is shown. Not `branchActiveLeafId`, which an append leaves behind.
+- What a person locks or leaves out is state of `StudioContext` and stored nowhere. Two that contradict each other are an error to Studio, so `pick()` drops the older.
+- The list draws only the rows in view, by arithmetic: every row has the height `--studio-row` of `studio.css`, and one of them may be open. The focused row stays drawn.
+- Numbers are upper ends with a "~", hatched and dashed. What a provider counted belongs into the chat's own ring only.
+
+## Sessions in the Studio
+- `packages/studio-core/src/context/` keeps which Pi session belongs to which project, and its events, in `.studio/db/context.sqlite` ([ADR 0038](../architecture/m3/adr/0038-sessions-in-studio.md)). Pi Web uses it only through the child process above; writing notes, search, deleting and backups are on the command line only.
 - It is authoritative: never drop, rebuild or recreate it. A new table is a new migration, and an existing database then has to be upgraded by the person (`session upgrade`) before it opens; `differences()` also runs on one that is not upgraded yet. A table that points at a session also belongs into `settle()`, or deleting fails its check. No virtual table: a search index goes into a rebuildable database of its own, and restoring refuses one here.
 - What was taken out or deleted also stands in `.studio/local/sessions/` ([ADR 0039](../architecture/m3/adr/0039-deletion-and-backups.md)), because an older database may be put back. Reach the database only through `readContext()` and `changeContext()`: they bring it in line with that log first. Deleting writes the log before the database, taking out the database before the log.
 - No old copy of the database may be put below `.studio/`: a deletion has to be gone from every file there.
@@ -48,7 +60,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - What Pi sends is said by facts of the adapter's `contentOf()` (`isKeptBack`, `edit`, `firstKeptEntryId`, `fixed`) and compared with the SDK in `sdk-parity.test.mjs`. What cannot be quoted has a size there and never its text. A plan changes nothing: Pi still sends what it excludes.
 - `sessionFor()` alone decides who may read a session. After reading the file, ask again. A grant between projects does not open one.
 - A path stands in `sessions.path` only. `ListedSession.path` and `Assignment.folder` are for the person at the machine: no answer of a route may hold them.
-- Before this runs inside Pi Web's process, the rule above for the lock file has to cover `context.sqlite`, too: closing another handle of it in the same process drops SQLite's locks.
+- Were this ever to run inside Pi Web's process, the rule above for the lock file would have to cover `context.sqlite`, too: closing another handle of it in the same process drops SQLite's locks.
 
 ## Tests
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.

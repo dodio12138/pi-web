@@ -1432,6 +1432,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // read's, as the tree the navigator finds it in does; /clone copies this one
   // while the view still ends with that append and no read moved the leaf.
   const appendedLeafRef = useRef<{ base: string | null; lastEntryId: string; leafId: string } | null>(null);
+  /** The last entry the view shows: that of an append, else the last full read's leaf. */
+  const readShownLeafId = useCallback(() => {
+    const appended = appendedLeafRef.current;
+    return appended?.base === activeLeafId && appended.lastEntryId === entryIdsRef.current.at(-1) ? appended.leafId : activeLeafId;
+  }, [activeLeafId]);
   // A `!` command's record a tail read found before the command's own read.
   const idleReadAfterBashRef = useRef<string | null>(null);
   const readIdleMessages = useCallback(async (sid: string) => {
@@ -2408,12 +2413,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (agentRunningRef.current || bashRunningRef.current) {
             return complete({ handled: true, error: "Cannot clone while the session is running" });
           }
-          const appended = appendedLeafRef.current;
           const result = await sendAgentCommand<{ cancelled?: boolean; byExtension?: boolean; newSessionId?: string }>(sid, {
             type: "clone",
-            leafId: appended?.base === activeLeafId && appended.lastEntryId === entryIdsRef.current.at(-1)
-              ? appended.leafId
-              : activeLeafId,
+            leafId: readShownLeafId(),
           });
           // A `session_before_fork` handler said no: as pi's /clone, nothing more is said
           // (the handler tells why, if it wants to).
@@ -2437,7 +2439,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (e) {
       return complete({ handled: true, error: e instanceof Error ? e.message : String(e) });
     }
-  }, [activeLeafId, addNotice, ensureNewSession, handleCompact, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, sessionStats, slashCommandsForMcp, startSideChat, translate]);
+  }, [readShownLeafId, addNotice, ensureNewSession, handleCompact, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, sessionStats, slashCommandsForMcp, startSideChat, translate]);
 
   // Let AgentSession.prompt decide atomically whether to queue against the
   // current run or start a new turn if it settled while the request was in
@@ -2760,7 +2762,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
+    data, loading, error, activeLeafId, readShownLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
     agentRunning, modelNames, modelList, modelsListed, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,

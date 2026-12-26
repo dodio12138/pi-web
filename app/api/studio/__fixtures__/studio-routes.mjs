@@ -22,7 +22,7 @@ export const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() },
 const load = (path) => jiti.import(`../${path}/route.ts`);
 export const ROUTES = {
   settings: await load("settings"), project: await load("project"), resources: await load("resources"), release: await load("resources/[library]/[resource]/[version]"),
-  bind: await load("bind"), unbind: await load("unbind"), preview: await load("preview"), apply: await load("apply"),
+  bind: await load("bind"), unbind: await load("unbind"), preview: await load("preview"), apply: await load("apply"), session: await load("session"),
 };
 
 /** The folders that Pi Web may work in, instead of those of its sessions. */
@@ -62,6 +62,8 @@ export const requestsFor = (cwd) => {
     ["project", { query: { cwd } }], ["project", write({ action: "create", name: "New" })], ["project", write({ action: "register" })], ["project", write({ action: "recover" })],
     ["resources", { query: { cwd } }], ["release", { query: { cwd }, params: { library, resource, version: "1.0.0" } }],
     ["bind", write({ resource: NEW_KEY, apply: true })], ["unbind", write({ resource: NEW_KEY, apply: true })],
+    ["session", write({ session: "none", action: "add", apply: true })], ["session", write({ session: "none", action: "view", leaf: "a", window: 1000, lock: [], exclude: [] })],
+    ["session", write({ session: "none", action: "entry", leaf: "a", entry: "a", isPartly: false, window: 1000, lock: [], exclude: [] })],
     ["preview", write({ mode: "install" })], ["apply", write({ digest: `sha256:${"0".repeat(64)}` })],
   ];
 };

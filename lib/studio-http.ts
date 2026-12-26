@@ -48,10 +48,11 @@ export class StudioRequestError extends Error {
 
 export interface StudioAnswer {
   status?: number;
-  body: object;
+  /** A string is JSON already. */
+  body: object | string;
 }
 
-const json = ({ status = 200, body }: StudioAnswer) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+const json = ({ status = 200, body }: StudioAnswer) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 
 export const isStudioError = (error: unknown): error is Error & { toPublic(): PublicError } => error instanceof Error && typeof (error as { toPublic?: unknown }).toPublic === "function";
 

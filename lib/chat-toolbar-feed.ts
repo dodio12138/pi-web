@@ -15,6 +15,8 @@ export interface ChatContextUsage {
 export interface ChatToolbarState {
   branchTree: SessionTreeNode[];
   branchActiveLeafId: string | null;
+  /** The last entry the chat shows, an append included. Undefined until it was read. */
+  shownLeafId: string | null | undefined;
   /** pi's entry labels, shown on the branch rows that hold their entries. */
   branchLabels: EntryLabels | undefined;
   /** A run, `!` command or compaction is under way: the branch navigator does not switch. */
@@ -63,6 +65,7 @@ export interface ChatToolbarFeed {
 export const EMPTY_CHAT_TOOLBAR_STATE: ChatToolbarState = {
   branchTree: [],
   branchActiveLeafId: null,
+  shownLeafId: undefined,
   branchLabels: undefined,
   branchSwitchLocked: false,
   systemPrompt: null,

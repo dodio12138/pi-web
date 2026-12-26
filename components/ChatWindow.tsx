@@ -102,7 +102,8 @@ import { useTerminalColumns } from "@/hooks/useTerminalColumns";
 interface Props {
   session: SessionInfo | null;
   searchTarget?: { sessionId: string; entryId: string; blockIndex?: number } | null;
-  onSearchTargetHandled?: (target: { sessionId: string; entryId: string }) => void;
+  /** `found`: the chat shows it. */
+  onSearchTargetHandled?: (target: { sessionId: string; entryId: string }, found: boolean) => void;
   initialScrollPosition?: ChatScrollPosition | null;
   onScrollPositionChange?: (sessionId: string, position: ChatScrollPosition) => void;
   sessionRunning?: boolean;
@@ -431,7 +432,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     handleRecallQueue,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, requestArgumentCompletions, loadAllModels,
-    loadContext, activeLeafId,
+    loadContext, activeLeafId, readShownLeafId,
   } = useAgentSession({
     session, sessionRunning, newSessionCwd, newSessionDraftKey, projectKey, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
     modelsRefreshKey, chatInputRef, onSessionStatsPanelOpen, onOpenSettings, t,
@@ -750,7 +751,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         setVisibleCount((current) => Math.max(current, (history.entryIds.length + loaded) * 2));
         setPendingSearchScroll(searchTarget);
       } else {
-        onSearchTargetHandled?.(searchTarget);
+        onSearchTargetHandled?.(searchTarget, false);
       }
     };
     void locate();
@@ -763,7 +764,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   useLayoutEffect(() => {
     if (!pendingSearchScroll || pendingSearchScroll !== searchTarget) return;
     const selector = `[data-entry-id="${CSS.escape(pendingSearchScroll.entryId)}"]`;
-    const element = scrollContainerRef.current?.querySelector<HTMLElement>(searchMessage?.role === "user" ? selector : `${selector} [data-search-target]`);
+    const element = scrollContainerRef.current?.querySelector<HTMLElement>(searchBlock ? `${selector} [data-search-target]` : selector);
     if (element) {
       // A hit inside open Process details lands below their stuck header, not under it.
       const processHeader = element.closest("[data-process-details]")?.querySelector<HTMLElement>("[data-process-header]");
@@ -774,8 +775,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       ], { duration: 2500 });
     }
     setPendingSearchScroll(null);
-    onSearchTargetHandled?.(pendingSearchScroll);
-  }, [pendingSearchScroll, searchTarget, searchMessage, scrollContainerRef, scrollToMessage, onSearchTargetHandled]);
+    onSearchTargetHandled?.(pendingSearchScroll, Boolean(element));
+  }, [pendingSearchScroll, searchTarget, searchBlock, scrollContainerRef, scrollToMessage, onSearchTargetHandled]);
 
   // IntersectionObserver on the sentinel div at the top of the message list.
   // When it becomes visible, load the next page of older messages.
@@ -878,6 +879,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   useEffect(() => {
     toolbarFeed.set({ contextUsage: contextUsageRef.current });
   }, [ctxKey, toolbarFeed]);
+  // Read again with the entries: an append moves it, too.
+  useEffect(() => {
+    if (!loading) toolbarFeed.set({ shownLeafId: readShownLeafId() });
+  }, [entryIds, loading, readShownLeafId, toolbarFeed]);
 
   // Images attach to the prompt; other files and folders are uploaded into the
   // working directory and mentioned (lib/chat-drop.ts). The composer's attach

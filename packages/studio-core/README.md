@@ -248,7 +248,7 @@ await withProjectLock(root, recoverChanges);                       // { status: 
 
 ```ts
 import {
-  addNote, assignSession, backupContext, deleteNote, deleteSession, listSessions, planContext, readEntryText, readGraph, readNotes, readRecorded, readSpanText, recordSession, removeSession, restoreContext, reviseNote, searchSessions, upgradeContext,
+  addNote, assignSession, backupContext, deleteNote, deleteSession, findSession, listSessions, planContext, readEntryNodes, readEntryText, readGraph, readNotes, readOutline, readRecorded, readSpanText, recordSession, removeSession, restoreContext, reviseNote, searchSessions, upgradeContext,
 } from "studio-core/context";
 import { piSessions } from "studio-adapter-pi";
 
@@ -259,6 +259,8 @@ await listSessions({ ...options, projectId });                    // 每个会�
 await readRecorded({ studioRoot, projectId, sessionId, branchId }); // 分支和事件；有 branchId 时只有这个分支看得到的
 await readEntryText({ ...options, projectId, sessionId, entryId }); // 与记录的摘要核对；readSpanText 读一个 SourceSpan
 await readGraph({ ...options, projectId, sessionId, branchId });  // 这个分支的节点和关系，现算，不保存
+await findSession({ ...options, projectId, hostSessionId });      // 这个项目现在有没有这个 Pi 会话；没有是 null，不说它在哪里
+await readOutline({ ...options, projectId, sessionId, entryId }); // 到这一条为止每个条目一行，不切分文字；readEntryNodes 只给出一条的节点
 const { noteId } = await addNote({ ...options, projectId, sessionId, by: "human", on: { nodeId }, change: { text, state: "confirmed" }, apply: true }); // on 也可以是 { span }
 await reviseNote({ studioRoot, projectId, noteId, by: "human", change: { followUp: true }, apply: true }); // 新的一版，旧的还在
 await readNotes({ ...options, projectId, sessionId, branchId });  // 每条标注和它的原文；source："current" | "changed" | "unavailable"

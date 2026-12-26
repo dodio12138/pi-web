@@ -34,7 +34,12 @@ const nextConfig: NextConfig = {
       "**/mdast-util-gfm-autolink-literal/lib/index.js": { loaders: [gfmAutolinkEmailLoader] },
     },
   },
-  webpack(config) {
+  webpack(config, { nextRuntime }) {
+    // A program that Studio starts beside the server (fork only, lib/studio-context.ts). `next dev` runs its source.
+    if (nextRuntime === "nodejs") {
+      const { entry } = config;
+      config.entry = async () => ({ ...await entry(), "studio-context": join(configDir, "lib/studio-context-child.ts") });
+    }
     config.module.rules.push({
       test: /[\\/]mdast-util-gfm-autolink-literal[\\/]lib[\\/]index\.js$/,
       loader: gfmAutolinkEmailLoader,

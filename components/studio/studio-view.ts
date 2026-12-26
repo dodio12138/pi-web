@@ -12,12 +12,12 @@ export const folderName = (path: string): string => path.split(/[\\/]/).filter(B
 
 // Errors
 
-const detailsOf = ({ details }: ClientError) => (details ?? {}) as { reason?: string; capability?: string; issues?: { pointer: string; rule: string }[] };
+const detailsOf = ({ details }: ClientError) => (details ?? {}) as { reason?: string; direction?: string; capability?: string; issues?: { pointer: string; rule: string }[] };
 
 export type StudioText = { text: string; /** Studio's own words, where they say more than `text`. */ detail?: string };
 
 /** Codes whose text says all there is to say. The others also show Studio's message, which names versions, files or places. */
-const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "range.notNodeSemver", "bindings.handWritten"]);
+const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "range.notNodeSemver", "bindings.handWritten", "CANCELLED", "session.changed"]);
 const ERROR_KEYS: Record<string, MessageKey> = {
   NETWORK: "studio.error.network",
   HTTP: "studio.error.http",
@@ -36,6 +36,9 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   INVALID_SCHEMA: "studio.error.invalid",
   INTEGRITY_FAILED: "studio.error.damaged",
   BUDGET_EXCEEDED: "studio.error.tooLarge",
+  older: "studio.error.older",
+  CANCELLED: "studio.error.timeout",
+  "session.changed": "studio.context.changed",
   "file.text": "studio.error.notText",
   path: "studio.error.path",
   "range.notNodeSemver": "studio.error.range",
@@ -44,15 +47,17 @@ const ERROR_KEYS: Record<string, MessageKey> = {
 
 /** An error in the reader's words: by its rule or reason first, then by its code, else as Studio says it. */
 export function errorText(error: ClientError, t: Translate): StudioText {
-  const { reason, capability, issues } = detailsOf(error);
+  const { reason, direction, capability, issues } = detailsOf(error);
   const rule = issues?.[0]?.rule;
-  const known = [rule, rule?.split(".")[0], capability, reason, error.code].find((name) => name !== undefined && Object.hasOwn(ERROR_KEYS, name));
+  const known = [rule, rule?.split(".")[0], capability, reason, direction, error.code].find((name) => name !== undefined && Object.hasOwn(ERROR_KEYS, name));
   if (known === undefined) return { text: error.message || error.code };
   return { text: t(ERROR_KEYS[known]), ...(COMPLETE.has(known) || !error.message ? {} : { detail: error.message }) };
 }
 export const isChoiceError = (error: ClientError): boolean => error.code === "PLAN_INVALID" && Boolean(detailsOf(error).issues?.some(({ rule }) => rule.startsWith("choice.")));
 /** What was shown is not what would be done any more. */
 export const isStaleError = (error: ClientError): boolean => error.code === "PLAN_STALE" || error.code === "DIRTY_CONFLICT" || isChoiceError(error);
+/** A chat that would be taken out of another project: only when the person says so. */
+export const isInAnotherProject = (error: ClientError): boolean => Boolean(detailsOf(error).issues?.some(({ rule }) => rule === "session.inAnother"));
 export const isBusyError = (error: ClientError): boolean => error.code === "SOURCE_UNAVAILABLE" && detailsOf(error).reason === "busy";
 
 // The project

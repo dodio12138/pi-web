@@ -2,6 +2,7 @@ import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, Lo
 import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from "@/packages/studio-core/src/index";
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
+import type { ContextAnswer, ContextEntry, Trial } from "@/lib/studio-context-child";
 import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 
 // Every request of the Studio tab and its settings (docs/agents/studio.md).
@@ -72,6 +73,9 @@ export interface BindRequest {
   mountPath?: string;
 }
 
+/** `session`: Pi's ID of the open chat. */
+interface ChatRequest { cwd: string; session: string }
+
 /** Studio's own error, or one of the way there: `NETWORK` for no answer at all, `HTTP` for one that is not Studio's. */
 export interface ClientError {
   code: PublicError["code"] | "NETWORK" | "HTTP";
@@ -85,13 +89,13 @@ export class StudioCallError extends Error {
 }
 export const asClientError = (cause: unknown): ClientError => (cause instanceof StudioCallError ? cause.error : { code: "HTTP", message: cause instanceof Error ? cause.message : String(cause) });
 
-async function call<T>(path: string, init?: { method: "POST" | "PUT"; body: object }): Promise<T> {
+async function call<T>(path: string, init?: { method: "POST" | "PUT"; body: object; signal?: AbortSignal }): Promise<T> {
   let response: Response;
   let text: string;
   try {
     response = await fetch(`/api/studio/${path}`, {
       cache: "no-store",
-      ...(init ? { method: init.method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(init.body) } : {}),
+      ...(init ? { method: init.method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(init.body), signal: init.signal } : {}),
     });
     text = await response.text();
   } catch (cause) {
@@ -108,7 +112,7 @@ async function call<T>(path: string, init?: { method: "POST" | "PUT"; body: obje
   throw new StudioCallError(response.status, typeof error === "object" ? error : { code: "HTTP", message: error ?? `HTTP ${response.status}` }, body);
 }
 
-const post = <T>(path: string, body: object) => call<T>(path, { method: "POST", body });
+const post = <T>(path: string, body: object, signal?: AbortSignal) => call<T>(path, { method: "POST", body, signal });
 const query = (values: Record<string, string>) => new URLSearchParams(values).toString();
 
 export const studioApi = {
@@ -125,6 +129,9 @@ export const studioApi = {
   unbind: (cwd: string, resource: string) => post<BindingChange>("unbind", { cwd, resource, apply: true }),
   preview: (body: PlanRequest) => post<StudioPreview>("preview", body),
   apply: (body: ApplyRequest) => post<ApplyAnswer>("apply", body),
+  addChat: (body: ChatRequest & { move?: boolean; restart?: boolean }) => post<object>("session", { ...body, action: "add", apply: true }),
+  viewContext: (body: ChatRequest & Trial & { leaf: string | null; open?: string }, signal: AbortSignal) => post<ContextAnswer>("session", { ...body, action: "view" }, signal),
+  contextEntry: (body: ChatRequest & Trial & { leaf: string; entry: string; isPartly: boolean }, signal: AbortSignal) => post<ContextEntry>("session", { ...body, action: "entry" }, signal),
 };
 
 const choicesBody = (choices: Choices): { choices?: ConflictChoices } => {

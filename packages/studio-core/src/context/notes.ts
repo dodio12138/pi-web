@@ -169,13 +169,18 @@ export interface Note extends StoredNote {
 export interface NotesOptions extends SessionRequest {
   host: SessionHost;
   branchId?: StudioId<"branch">;
+  /** With a branch: only what stands up to this entry of it, as for a plan. */
+  cutoffEntryId?: string;
 }
 
 /** The notes of a session, each with what became of its source. */
-export async function readNotes({ host, branchId, ...request }: NotesOptions): Promise<Note[]> {
+export async function readNotes({ host, branchId, cutoffEntryId, ...request }: NotesOptions): Promise<Note[]> {
   const read = () => readFor(request, (handle, found) => {
     if (branchId !== undefined && !handle.get("SELECT 1 FROM branches WHERE session_id = ? AND branch_id = ?", request.sessionId, branchId)) throw hidden();
-    return { row: found, notes: notesOf(handle, request.sessionId, branchId) };
+    if (branchId === undefined || cutoffEntryId === undefined) return { row: found, notes: notesOf(handle, request.sessionId, branchId) };
+    const last = handle.all<{ host_event_id: string; seq: number }>(HISTORY, request.sessionId, branchId, request.sessionId).find((event) => event.host_event_id === cutoffEntryId);
+    if (!last) throw hidden();
+    return { row: found, notes: notesOf(handle, request.sessionId, branchId, last.seq) };
   });
   const before = await read();
   if (before.notes.length === 0) return [];

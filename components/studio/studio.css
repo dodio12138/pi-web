@@ -39,9 +39,10 @@
 .studio-fill { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .studio-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; }
 .studio-scroll > .studio-width { padding-top: 12px; padding-bottom: 24px; }
+.studio-room-error { padding-top: 12px; }
 
 /* With the scrolling part's room for its scrollbar, so that the edges are the same. */
-.studio-header, .studio-toolbar, .studio-footer { flex-shrink: 0; overflow: hidden; scrollbar-gutter: stable both-edges; border: 0 solid var(--border); }
+.studio-header, .studio-toolbar, .studio-footer, .studio-room-error { flex-shrink: 0; overflow: hidden; scrollbar-gutter: stable both-edges; border: 0 solid var(--border); }
 .studio-header { border-bottom-width: 1px; }
 .studio-footer { border-top-width: 1px; }
 .studio-header > .studio-width, .studio-footer > .studio-width { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -174,8 +175,75 @@ button.studio-file .studio-path, .studio-fold-head .studio-path { user-select: n
 .studio-footer-status { min-width: 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .studio-apply { min-width: 96px; }
 
+/* The open chat (UI-ADR-0043). Its rows have one height, which StudioContext reads from here: only those on the screen are drawn. */
+.studio-room { padding-bottom: 8px; border-bottom-width: 1px; }
+.studio-panel .studio-room > .studio-width { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 6px; }
+.studio-room-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: var(--studio-target); color: var(--text-muted); font-size: 12px; }
+.studio-room-line > svg { flex-shrink: 0; }
+.studio-room-size { margin-inline-start: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.studio-room .studio-line-form { padding: 0 0 4px; }
+.studio-number { font-variant-numeric: tabular-nums; }
+/* Dashed and hatched, unlike the ring by the composer that shows what was counted. */
+.studio-meter { display: flex; box-sizing: border-box; height: 14px; border: 1px dashed var(--text-dim); border-radius: 4px; overflow: hidden; }
+.studio-meter > span { flex-shrink: 0; min-width: 0; }
+.studio-meter > .is-fixed, .studio-meter > .is-reserve { background: var(--bg-selected); }
+.studio-meter > .is-used { background: repeating-linear-gradient(-45deg, var(--accent) 0 3px, transparent 3px 6px); }
+.studio-meter.is-wrong > .is-used { background: repeating-linear-gradient(-45deg, var(--warning) 0 3px, transparent 3px 6px); }
+.studio-room-problem, .studio-room .studio-room-problem { display: inline-flex; align-items: center; gap: 6px; color: var(--warning); }
+.studio-differences { display: flex; gap: 4px; margin-inline-start: auto; }
+.studio-differences .studio-icon-button { box-shadow: inset 0 0 0 1px var(--border); }
+
+.studio-context-list { position: relative; margin: 0; padding: 0; overflow-anchor: none; list-style: none; --studio-row: 36; }
+.studio-context-list > li { position: absolute; inset-inline: 0; }
+.studio-context-list > .is-open { border-radius: 6px; background: var(--bg-panel); }
+.studio-context-row { display: flex; align-items: center; height: 36px; }
+.studio-context-row .studio-row-main { height: 100%; min-height: 0; gap: 8px; padding: 0 8px; }
+.studio-context-row .studio-kind { display: inline-flex; }
+.studio-context-row .studio-name { flex: 1; }
+.studio-sign-mark { flex-shrink: 0; color: var(--text-muted); }
+.studio-sign-mark.is-out { color: var(--text-dim); }
+.studio-blocked { display: inline-flex; flex-shrink: 0; margin-inline: -1px; color: var(--warning); }
+.is-left-out :is(.studio-name, .studio-tool) { color: var(--text-dim); }
+.studio-tool { flex-shrink: 0; max-width: 40%; overflow: hidden; color: var(--text-muted); font-family: var(--font-mono); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.studio-flag { display: inline-flex; flex-shrink: 0; color: var(--text-muted); }
+.studio-flag.is-confirmed { color: var(--accent); }
+.studio-flag:is(.is-conflict, .is-disputed) { color: var(--warning); }
+.studio-picks { display: inline-flex; flex-shrink: 0; }
+.studio-picks .studio-icon-button[aria-pressed="true"] { color: var(--accent); }
+/* What is set can always be seen, the rest where the pointer or the focus is. */
+.studio-row-picks { flex-shrink: 0; opacity: 0; }
+.studio-row-picks.is-set, .studio-row-picks:focus-within, :is(.studio-context-row, .studio-parts li):is(:hover, :focus-within) > .studio-row-picks { opacity: 1; }
+.studio-row-picks.is-set .studio-icon-button[aria-pressed="false"] { opacity: 0; }
+:is(.studio-context-row, .studio-parts li):is(:hover, :focus-within) > .studio-row-picks .studio-icon-button { opacity: 1; }
+.studio-detail { display: flex; flex-direction: column; gap: 8px; padding: 2px 8px 12px 49px; font-size: 12px; line-height: 1.5; }
+.studio-detail-head { display: flex; align-items: center; gap: 4px; min-height: var(--studio-target); }
+.studio-detail-head > p { display: flex; flex: 1; flex-wrap: wrap; gap: 0 12px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.studio-detail-head q { color: var(--text); }
+.studio-pi, .studio-detail-head .studio-number { color: var(--text-muted); }
+.studio-detail-picks { display: none; }
+.studio-detail > .studio-problem { margin: 0; }
+.studio-parts, .studio-context-notes { margin: 0; padding: 0; list-style: none; }
+.studio-parts > li { display: flex; align-items: center; gap: 8px; min-height: var(--studio-target); }
+.studio-parts .studio-name { flex: 1; }
+.studio-context-notes { display: flex; flex-direction: column; gap: 8px; }
+.studio-context-notes > li { display: flex; gap: 8px; }
+.studio-context-notes > li > div { min-width: 0; }
+.studio-context-notes .studio-flag { height: 16px; align-items: center; }
+.studio-context-notes p { margin: 0; }
+.studio-text.is-over { color: var(--text-muted); text-decoration: line-through; }
+.studio-context-notes blockquote { max-height: 96px; margin: 4px 0 0; padding-inline-start: 8px; overflow: auto; border-inline-start: 2px solid var(--border); color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.studio-context-foot { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 8px 0; color: var(--text-muted); font-size: 12px; }
+
 @media (max-width: 640px), (pointer: coarse) {
   .studio-header > .studio-width { height: 60px; }
+  .studio-context-list { --studio-row: 44; }
+  .studio-context-row { height: 44px; }
+  .studio-detail { padding-inline-start: 16px; }
+  /* No pointer to rest on a row: its buttons are in what opens under it. */
+  .studio-context-row > .studio-row-picks:not(.is-set), .is-open > .studio-context-row > .studio-row-picks { display: none; }
+  .studio-context-row > .studio-row-picks .studio-icon-button[aria-pressed="false"] { display: none; }
+  .studio-parts > li > .studio-row-picks, .studio-parts > li > .studio-row-picks .studio-icon-button { opacity: 1; }
+  .studio-detail-picks { display: inline-flex; }
   .studio-search, .studio-input { height: 44px; }
   .studio-segments { height: 46px; }
   .studio-conflict + .studio-conflict, .studio-group-head + .studio-files { margin-top: 8px; }
@@ -184,7 +252,24 @@ button.studio-file .studio-path, .studio-fold-head .studio-path { user-select: n
 }
 @container (max-width: 420px) {
   .studio-newer { display: none; }
+  .studio-segments button { min-width: 60px; padding: 0 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .studio-fold-head .studio-chevron { transition: none; }
+}
+
+/* Pixel HUD skin (app/skin-pixel.css). Its font has one size, 12px: any other,
+   and any made-up bold, smears the strokes of Chinese into each other. */
+html[data-skin="pixel"] .studio-panel, html[data-skin="pixel"] .studio-panel * { font-size: 12px; font-weight: 400; }
+html[data-skin="pixel"] .studio-panel :is(button, input, pre):focus-visible, html[data-skin="pixel"] .studio-search:focus-within { outline: 1px solid var(--hud-green); }
+html[data-skin="pixel"] .studio-panel .studio-search input:focus-visible { outline: none; }
+/* Square lamps, and the ruled gauge of the skin's sliders. */
+html[data-skin="pixel"] .studio-sign-mark:is(.is-in, .is-part, .is-out) { box-sizing: border-box; width: 8px; height: 8px; margin: 0 1px; border: 1px solid currentColor; }
+html[data-skin="pixel"] .studio-sign-mark > * { display: none; }
+html[data-skin="pixel"] .studio-sign-mark.is-in { background: currentColor; }
+html[data-skin="pixel"] .studio-sign-mark.is-part { background: linear-gradient(to right, currentColor 50%, transparent 50%); }
+html[data-skin="pixel"] .studio-meter > .is-used { background: repeating-linear-gradient(to right, var(--accent) 0 3px, transparent 3px 5px); }
+html[data-skin="pixel"] .studio-meter.is-wrong > .is-used { background: repeating-linear-gradient(to right, var(--warning) 0 3px, transparent 3px 5px); }
+@media (max-width: 640px), (pointer: coarse) {
+  html[data-skin="pixel"] .studio-panel input { font-size: 16px; }
 }

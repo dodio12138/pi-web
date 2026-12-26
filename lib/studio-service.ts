@@ -1,9 +1,12 @@
+import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
 import type { AppliedSkills, BindingChange, PreviewApplyOptions, ProjectPreview } from "@/packages/studio-core/src/project/index";
 import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
+import { readSessionHeader, resolveSessionPath } from "./session-reader";
+import { runContext } from "./studio-context";
 import { StudioRequestError, studioErrorStatus, type StudioAnswer } from "./studio-http";
 import { isStudioSolverFound, readStudioSettings, studioSolver, writeStudioSettings, type StudioSettings } from "./studio-settings";
 import { normalizeWorkspacePath } from "./workspace-settings";
@@ -47,6 +50,11 @@ const PLAN = {
   choices: Type.Optional(strict({ keep: Paths, replace: Paths, beside: Paths })),
 };
 const PreviewRequest = strict(PLAN);
+/** Pi's ID of an entry or a session. */
+const HostId = Type.String({ minLength: 1, maxLength: 128 });
+const Targets = Type.Array(strict({ entry: HostId, node: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })) }), { maxItems: 500 });
+/** What a plan of the next request goes by. */
+const TRIAL = { window: Type.Union([Type.Integer({ minimum: 1, maximum: 1e9 }), Type.Null()]), lock: Targets, exclude: Targets };
 const REQUESTS = {
   settings: Compile(strict({
     enabled: Type.Optional(Type.Boolean()),
@@ -67,6 +75,11 @@ const REQUESTS = {
   })),
   unbind: Compile(strict({ cwd: Text, resource: Key, apply: Type.Boolean() })),
   preview: Compile(PreviewRequest),
+  session: Compile(Type.Union([
+    strict({ cwd: Text, session: HostId, action: Type.Literal("add"), apply: Type.Boolean(), move: Type.Optional(Type.Boolean()), restart: Type.Optional(Type.Boolean()) }),
+    strict({ cwd: Text, session: HostId, action: Type.Literal("view"), leaf: Type.Union([HostId, Type.Null()]), open: Type.Optional(HostId), ...TRIAL }),
+    strict({ cwd: Text, session: HostId, action: Type.Literal("entry"), leaf: HostId, entry: HostId, isPartly: Type.Boolean(), ...TRIAL }),
+  ])),
   apply: Compile(strict({ ...PLAN, digest: Type.String({ pattern: "^sha256:[0-9a-f]{64}$" }) })),
 };
 
@@ -287,6 +300,36 @@ async function changesSkills(core: Core, { studioRoot, store }: PreviewApplyOpti
     if (kind === "skill") return true;
   }
   return false;
+}
+
+// Sessions
+
+const orNull = <T>(read: () => T): T | null => {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+};
+/** The file of a chat that ran in this folder. Null when it is not there any more, or cannot be read. */
+async function sessionFile(session: string, directory: string): Promise<string | null> {
+  const path = await resolveSessionPath(session);
+  const header = path === null ? null : orNull(() => readSessionHeader(path));
+  if (path === null || !header) return null;
+  if (orNull(() => realpathSync(header.cwd)) !== directory) throw new StudioRequestError(404, "NOT_FOUND_OR_DENIED", "Not found, or access is not allowed.");
+  return path;
+}
+
+/**
+ * What Studio knows of an open chat, always asked for the project in its
+ * folder. The work is done in a process of its own (`lib/studio-context.ts`),
+ * which ends with the request, unless a person's change is being written.
+ */
+export async function studioSession(settings: StudioSettings, body: unknown, signal: AbortSignal): Promise<StudioAnswer> {
+  const { cwd, session: hostSessionId, ...request } = parse(REQUESTS.session, body);
+  const { place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
+  const path = await sessionFile(hostSessionId, at);
+  return { body: await runContext({ ...request, studioRoot, projectId, hostSessionId, path }, request.action === "add" ? undefined : signal) };
 }
 
 // Skills

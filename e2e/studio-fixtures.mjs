@@ -58,15 +58,33 @@ export async function createStudio(studioRoot) {
   return { at, palette, painter, hero, tiles, starter, unknown, long };
 }
 
-/** A session in a folder: what makes Pi Web allow it, and open it. */
-export function writeSession(agentDir, id, cwd) {
+const timestamp = "2026-08-23T00:00:00.000Z";
+const entry = (id, parentId, role, content, more = {}) => ({ type: "message", id, parentId, timestamp, message: { role, content, ...more } });
+
+/** A session in a folder: what makes Pi Web allow it, and open it. Returns its file. */
+export function writeSession(agentDir, id, cwd, entries = [entry("u", null, "user", `Chat in ${id}`), entry("a", "u", "assistant", "Ready.")]) {
   const directory = join(agentDir, "sessions", "studio");
   mkdirSync(directory, { recursive: true });
-  const timestamp = "2026-08-23T00:00:00.000Z";
-  const entry = (name, parentId, role, content) => ({ type: "message", id: name, parentId, timestamp, message: { role, content } });
-  writeFileSync(join(directory, `2026-08-23T00-00-00-000Z_${id}.jsonl`), `${[
-    { type: "session", version: 3, id, timestamp, cwd }, entry("u", null, "user", `Chat in ${id}`), entry("a", "u", "assistant", "Ready."),
-  ].map((line) => JSON.stringify(line)).join("\n")}\n`);
+  const path = join(directory, `2026-08-23T00-00-00-000Z_${id}.jsonl`);
+  writeFileSync(path, `${[{ type: "session", version: 3, id, timestamp, cwd }, ...entries].map((line) => JSON.stringify(line)).join("\n")}\n`);
+  return path;
+}
+
+/** A chat about a game with something of everything: a decision, tools, an answer in parts, and as many turns as asked for. */
+export function longChat(turns = 12) {
+  const entries = [];
+  const add = (role, content, more) => entries.push(entry(`e${entries.length}`, entries.at(-1)?.id ?? null, role, content, more));
+  add("user", "Make a small game about a lighthouse. 先想清楚玩法，再写代码。");
+  add("assistant", [{ type: "text", text: "# Three directions\n\n1. The keeper has to save oil\n2. Ships that must not meet\n3. A storm that comes in waves\n\n## What I would do\n\nTake the second one: it needs one screen and one input.\n\n```js\nconst ships = [];\n```" }]);
+  add("user", "第二个方向。Ships that must not meet, one screen.");
+  for (let turn = 0; turn < turns; turn += 1) {
+    add("assistant", [{ type: "text", text: `Step ${turn + 1}: I look at the ships first.` }, { type: "toolCall", id: `call${turn}`, name: turn % 3 === 2 ? "bash" : "read", arguments: { path: `src/ship-${turn}.js` } }]);
+    add("toolResult", [{ type: "text", text: `export const speed = ${turn};\n`.repeat(40) }], { toolCallId: `call${turn}`, toolName: turn % 3 === 2 ? "bash" : "read", isError: false });
+    add("assistant", [{ type: "text", text: `Ship ${turn + 1} keeps its distance now.\n\n- It turns before it is too late\n- The light slows it down` }]);
+    add("user", ["The light should turn slower.", "雾里的船看不清，怎么办？", "Add a second harbour."][turn % 3]);
+  }
+  add("assistant", [{ type: "text", text: "Done. The ships keep their distance, and the light turns slower." }]);
+  return entries;
 }
 
 /** One model that is never called, so that a new chat shows its composer. */

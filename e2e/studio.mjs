@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { createStudio, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
+import { createStudio, longChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -32,6 +32,8 @@ try {
     mkdirSync(cwd);
     writeSession(agentDir, id, cwd);
   }
+  const chatFile = writeSession(agentDir, "long", game, longChat());
+  const chatBytes = readFileSync(chatFile);
   const { at, hero } = await createStudio(studioRoot);
 
   const probe = createServer().listen(0, "127.0.0.1");
@@ -185,6 +187,95 @@ try {
   await panel.getByText("New chats have the changed Skills.").waitFor({ state: "detached" });
   assert.deepEqual(await skillsOf("game"), ["skill:sprite-painter"]);
   assert.deepEqual(await skillsOf("other"), []);
+
+  // What a chat is made of, by keyboard alone: into the project, look, try something, and back.
+  await page.goto(`${base}/?session=long`);
+  await page.getByText("Done. The ships keep their distance").first().waitFor();
+  await toggle("project").waitFor();
+  const views = await panel.locator(".studio-segments button").evaluateAll((buttons) => buttons.map((one) => one.textContent));
+  assert.deepEqual(views.map((name) => name.replace(/\d+$/, "")), ["Project", "Library", "Chat"]);
+  await panel.locator(".studio-segments button").nth(2).focus();
+  await page.keyboard.press("Enter");
+  await button("Put this chat into the project").waitFor();
+  assert.ok(!existsSync(join(studioRoot, ".studio/db/context.sqlite")), "looking puts nothing anywhere");
+  await tabTo(button("Put this chat into the project"));
+  await page.keyboard.press("Enter");
+  const line = (id) => panel.locator(`[data-row="${id}"]`);
+  const hasFocus = (id) => page.waitForFunction((row) => document.activeElement?.getAttribute("data-row") === row, id);
+  const lastEntry = `e${longChat().length - 1}`;
+  await line(lastEntry).waitFor();
+  await quiet();
+  await tabTo(line(lastEntry));
+  await page.keyboard.press("Home");
+  await hasFocus("e0");
+  await page.keyboard.press("ArrowDown");
+  await hasFocus("e1");
+  // One press leads to the words, and to what they are made of.
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => {
+    const { top, bottom } = document.querySelector('[data-entry-id="e1"]')?.getBoundingClientRect() ?? { top: -1, bottom: -1 };
+    return bottom > 0 && top < 400;
+  });
+  const keeper = panel.locator(".studio-parts li", { hasText: "The keeper has to save oil" });
+  await keeper.waitFor();
+  await hasFocus("e1");
+  await tabTo(keeper.getByRole("button", { name: /^Leave out/ }));
+  await page.keyboard.press("Enter");
+  await keeper.getByText("Stays out").waitFor();
+  await line("e1").getByText("Goes in partly").waitFor();
+  await button("Only Pi sends 1").waitFor();
+  await page.keyboard.press("Escape");
+  await hasFocus("e1");
+  assert.equal(await panel.locator(".studio-parts").count(), 0);
+  // A tool's result is shown where it was called.
+  await page.keyboard.press("End");
+  await hasFocus(lastEntry);
+  await page.keyboard.press("Home");
+  for (const id of ["e1", "e2", "e3", "e4"]) {
+    await page.keyboard.press("ArrowDown");
+    await hasFocus(id);
+  }
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => {
+    const { top, bottom } = document.querySelector('[data-entry-id="e3"]')?.getBoundingClientRect() ?? { top: -1, bottom: -1 };
+    return bottom > 0 && top < 600;
+  });
+  // Less room, typed. What was tried is undone in one step.
+  await button(/^Room in tokens/).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("a lot");
+  await page.keyboard.press("Enter");
+  await panel.getByText("Write a number").waitFor();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("2k");
+  await page.keyboard.press("Enter");
+  await button("Room in tokens: 2k").waitFor();
+  await line("e4").getByText("Stays out").waitFor();
+  await button("Undo what you tried").focus();
+  await page.keyboard.press("Enter");
+  await line("e4").getByText("Goes in", { exact: true }).waitFor();
+  assert.equal(await button("Undo what you tried").count(), 0);
+  // An answer that does not come is said where it can be seen, however far the list is scrolled: what it shows is the last answer.
+  await page.route("**/api/studio/session", (route) => route.abort());
+  await line("e4").focus();
+  await page.keyboard.press("End");
+  await hasFocus(lastEntry);
+  await panel.locator("li", { has: page.locator(`[data-row="${lastEntry}"]`) }).getByRole("button", { name: /^Keep in/ }).click();
+  const retry = button("Try again");
+  await retry.waitFor();
+  assert.ok(await retry.evaluate((element) => { const { x, y } = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(x + 5, y + 5)); }), "in sight");
+  await page.unroute("**/api/studio/session");
+  await retry.click();
+  await retry.waitFor({ state: "detached" });
+  // The last row stands at the bottom, and what it opens still comes into view.
+  await line(lastEntry).click();
+  await page.waitForFunction((id) => {
+    const item = document.querySelector(`[data-row="${id}"]`).closest("li");
+    return item.querySelector(".studio-detail")?.getBoundingClientRect().bottom <= item.closest(".studio-scroll").getBoundingClientRect().bottom + 1;
+  }, lastEntry);
+  await line(lastEntry).click();
+  await button("Undo what you tried").click();
+  assert.deepEqual(readFileSync(chatFile).subarray(0, chatBytes.length), chatBytes, "Pi's file is as it was");
 
   // Another chat, another project: nothing of the first is left on the screen.
   await page.getByText("other", { exact: true }).first().click();

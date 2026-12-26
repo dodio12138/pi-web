@@ -7,7 +7,7 @@ import { StudioError, createId, createSourceSpan, textBlockBytes } from "../src/
 import * as context from "../src/context/index.ts";
 import { grantRead } from "../src/registry/index.ts";
 import { studio } from "./support/cli.mjs";
-import { BODY, LINES, contextSetting, head } from "./support/contexts.mjs";
+import { BODY, ID, LINES, contextSetting, head } from "./support/contexts.mjs";
 
 /** Of the session `of`, for the project `projectId`. */
 const READERS = {
@@ -18,6 +18,10 @@ const READERS = {
   readSpanText: ({ of, at, projectId }) => context.readSpanText({ ...at, projectId, span: of.span }),
   readGraph: ({ of, at, projectId }) => context.readGraph({ ...at, projectId, sessionId: of.sessionId, branchId: of.branchId }),
   "readGraph, a branch that is not there": ({ of, at, projectId }) => context.readGraph({ ...at, projectId, sessionId: of.sessionId, branchId: createId("branch") }),
+  readOutline: ({ of, at, projectId }) => context.readOutline({ ...at, projectId, sessionId: of.sessionId, entryId: "u1" }),
+  "readOutline, an entry that is not there": ({ of, at, projectId }) => context.readOutline({ ...at, projectId, sessionId: of.sessionId, entryId: "none" }),
+  readEntryNodes: ({ of, at, projectId }) => context.readEntryNodes({ ...at, projectId, sessionId: of.sessionId, entryId: "u1" }),
+  "readEntryNodes, an entry that is not there": ({ of, at, projectId }) => context.readEntryNodes({ ...at, projectId, sessionId: of.sessionId, entryId: "none" }),
   planContext: ({ of, at, projectId }) => context.planContext({ ...at, projectId, sessionId: of.sessionId, branchId: of.branchId, directives: [], budget: { window: 1e6 } }),
   "planContext, a branch that is not there": ({ of, at, projectId }) => context.planContext({ ...at, projectId, sessionId: of.sessionId, branchId: createId("branch"), directives: [], budget: { window: 1e6 } }),
   readNotes: ({ of, at, projectId }) => context.readNotes({ ...at, projectId, sessionId: of.sessionId }),
@@ -50,7 +54,7 @@ const named = (table) => new Set(Object.keys(table).map((name) => name.split(","
 
 test("ST-302: no function and no command is missing from the table", async () => {
   const functions = Object.entries(context).filter(([, value]) => typeof value === "function").map(([name]) => name);
-  assert.deepEqual(functions.sort(), [...named(READERS), ...OWNERS, "listSessions"].sort());
+  assert.deepEqual(functions.sort(), [...named(READERS), ...OWNERS, "findSession", "listSessions"].sort());
   const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio session (\S+)/gm)].map(([, name]) => name));
   assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...OWNER_COMMANDS, "list"].sort());
   for (const command of OWNER_COMMANDS.filter((name) => name !== "assign")) assert.match(await studio(["session", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
@@ -114,6 +118,12 @@ test("ST-302, RT04, C08: whoever may not see a session gets one answer, whatever
   const listed = async (projectId) => (await context.listSessions({ ...at, projectId })).map(({ sessionId }) => sessionId);
   for (const project of ["other", "former", "granted"]) assert.deepEqual(await listed(projects[project]), [], project);
   assert.deepEqual(await listed(projects.a), [mine.sessionId, fileless.sessionId]);
+  // It names the project's own record and says nothing about any other.
+  const find = (projectId, hostSessionId) => context.findSession({ ...at, projectId, hostSessionId });
+  assert.equal(await find(projects.a, ID), mine.sessionId);
+  for (const project of ["other", "former", "granted"]) assert.deepEqual([await find(projects[project], ID), await find(projects[project], "none")], [null, null], project);
+  assert.equal(await find(projects.former, "gone"), null);
+  await assert.rejects(find(createId("project"), ID), { code: "NOT_FOUND_OR_DENIED" });
   assert.deepEqual((await listed(null)).sort(), [former, mine, fileless].map(({ sessionId }) => sessionId).sort());
   await assert.rejects(listed(createId("project")), { code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed." });
   // Left out, wrong or empty, it is an error and not the owner.
@@ -138,6 +148,8 @@ test("ST-303, RT04: a session that is taken out while its file is read is not ha
   const span = createSourceSpan(textBlockBytes(`${BODY} 问一`), { target: { kind: "sessionText", sessionId, entryId: "u1", blockIndex: 0 }, startByte: 0, endByte: 10 });
   const attempts = {
     readGraph: (host) => context.readGraph({ ...of, host, branchId }),
+    readOutline: (host) => context.readOutline({ ...of, host, entryId: "u1" }),
+    readEntryNodes: (host) => context.readEntryNodes({ ...of, host, entryId: "u1" }),
     planContext: (host) => context.planContext({ ...of, host, branchId, directives: [], budget: { window: 1e6 } }),
     readNotes: (host) => context.readNotes({ ...of, host }),
     readEntryText: (host) => context.readEntryText({ ...of, host, entryId: "u1" }),

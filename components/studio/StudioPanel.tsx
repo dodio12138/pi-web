@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Key
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton } from "../SettingsUi";
 import { CheckIcon, SpinnerIcon } from "../SidebarIcons";
+import { StudioContext, type OpenChat } from "./StudioContext";
 import { StudioLibrary } from "./StudioLibrary";
 import { Busy, ErrorText, Scroller, StateMessage, WarningIcon } from "./StudioParts";
 import { StudioPreviewView } from "./StudioPreview";
@@ -16,9 +17,11 @@ import { isReady, useStudioProject } from "./useStudioProject";
 import "./studio.css";
 
 // The Studio tab (fork only, docs/agents/studio.md): what the open chat's
-// project has from the person's own collection, and that collection.
+// project has from the person's own collection, that collection, and what the
+// chat itself is made of.
 
-type View = "project" | "library";
+type View = "project" | "library" | "context";
+const VIEWS = { project: "studio.project", library: "studio.library", context: "studio.context" } as const;
 /** A resource whose details are open, instead of the list it was picked from. */
 export interface OpenedResource { key: string; version: string }
 
@@ -30,6 +33,7 @@ interface Props {
   sessionId: string | null;
   onSessionReloaded: () => void;
   onOpenSettings: () => void;
+  chat: OpenChat;
 }
 
 /** Each folder has a state of its own, so nothing of one project can be shown for another, or done to it. */
@@ -38,13 +42,13 @@ export function StudioPanel(props: Props) {
   return <StudioFolder key={props.cwd ?? ""} {...props} view={view} onView={setView} />;
 }
 
-function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, view, onView }: Props & { view: View; onView: (view: View) => void }) {
+function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, chat, view, onView }: Props & { view: View; onView: (view: View) => void }) {
   const { t } = useI18n();
   const run = useApplyRun(cwd ?? "");
   const isApplying = run?.state === "running";
   const { project, error, preview, previewError, isLoading, reload } = useStudioProject(cwd, { active, isApplying });
   const [intent, setIntent] = useState<PlanIntent | null>(null);
-  const [opened, setOpened] = useState<Record<View, OpenedResource | null>>({ project: null, library: null });
+  const [opened, setOpened] = useState<Record<View, OpenedResource | null>>({ project: null, library: null, context: null });
   const [wasLibraryShown, setLibraryShown] = useState(view === "library");
   const [learnt, setLearnt] = useState<ReadonlyMap<string, string>>(new Map());
   const [announcement, setAnnouncement] = useState("");
@@ -121,12 +125,12 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
       <header className="studio-header">
         <div className="studio-width">
           <div role="group" aria-label={t("studio.view")} className="studio-segments">
-            {(["project", "library"] as const).map((name) => {
+            {(["project", "library", "context"] as const).map((name) => {
               // In the project's own view the main button says it.
               const badge = name === "project" && view !== "project" && waiting > 0 ? waiting : null;
               return (
                 <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)} aria-label={badge === null ? undefined : t("studio.projectWaiting", { count: badge })}>
-                  {t(name === "project" ? "studio.project" : "studio.library")}
+                  {t(VIEWS[name])}
                   {badge !== null && <span className="studio-badge" aria-hidden="true">{badge}</span>}
                 </button>
               );
@@ -168,6 +172,10 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
               onOpen={open} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement}
             />
           )}
+          {/* What is tried out belongs to one chat, and ends with it. */}
+          {sessionId === null
+            ? <Scroller isShown={active && view === "context"}><StateMessage>{t("studio.context.empty")}</StateMessage></Scroller>
+            : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && view === "context"} onAnnounce={setAnnouncement} />}
         </>
       )}
       <div role="status" className="sr-only">{announcement}</div>
