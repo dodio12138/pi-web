@@ -26,7 +26,7 @@
 
 M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。M0 和 M1 的 Linux CI 都已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：看 M4 在 Linux CI 上的结果；然后由用户决定用真实模型试一次、试用，或开始 M5（[acceptance.md](m4/acceptance.md)）。每次恢复先核查实际 git 状态。
+**下一动作**：M4 的 Linux CI 已通过；由用户决定用真实模型试一次、试用，或开始 M5（[acceptance.md](m4/acceptance.md)）。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
