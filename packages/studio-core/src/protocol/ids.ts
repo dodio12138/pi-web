@@ -51,6 +51,7 @@ export const BindingIdSchema = idSchema("binding");
 export const ScopeIdSchema = idSchema("scope");
 export const GrantIdSchema = idSchema("grant");
 export const ActorIdSchema = idSchema("actor");
+export const TaskIdSchema = idSchema("task");
 export const SessionIdSchema = idSchema("session");
 export const BranchIdSchema = idSchema("branch");
 export const RunIdSchema = idSchema("run");

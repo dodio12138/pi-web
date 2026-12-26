@@ -1,8 +1,8 @@
 # studio-core
 
-Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio，以及用户归入项目的会话和它们的事件。不认识任何宿主，不访问网络。
+Studio 的协议与存储：schema、ID、摘要、安全路径、严格解码、来源引用，SQLite 数据库的打开、迁移、备份和检索，依赖求解，新建 Studio 和项目，资源草稿的生成、校验与发布、发布的状态、本机的可信来源和资源的检索，项目之间按授权的读取，以及项目的绑定、解析，把选定的资源放进项目（先预览，再照预览应用），和把它们带到另一个 Studio，用户归入项目的会话和它们的事件，以及项目的任务。不认识任何宿主，不访问网络。
 
-M2 已完成。Pi Web 通过 `app/api/studio/` 使用它，默认关闭，还没有界面，见 [ADR-0035](../../docs/architecture/ui/adr/0035-studio-in-pi-web.md)。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/` 和 `docs/architecture/m2/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
+M2 已完成。Pi Web 通过 `app/api/studio/` 使用它，默认关闭，还没有界面，见 [ADR-0035](../../docs/architecture/ui/adr/0035-studio-in-pi-web.md)。设计理由见 `docs/architecture/m0/adr/` 的 0004 至 0015、`docs/architecture/m1/adr/`、`m2/adr/`、`m3/adr/` 和 `m4/adr/`。与 Pi 相接的部分在 [studio-adapter-pi](../studio-adapter-pi/README.md)。
 
 ## 用法
 
@@ -28,6 +28,8 @@ lockDigest(lock);                                     // sha256:…
 | `path.ts`、`fs-path.ts` | 路径文本检查、真实目录检查 |
 | `spans.ts` | SourceSpan |
 | `studio.ts` | `studio.yaml` |
+| `task.ts` | 一件任务的文件 |
+| `file-names.ts` | 不属于项目内容的文件名：版本控制、系统、`.studio`，以及通常放密钥的 |
 | `manifest.ts`、`project.ts`、`lock.ts` | 资源与发布、项目与锁、闭包检查 |
 | `scope.ts`、`access.ts`、`events.ts` | 作用域与授权、事件 |
 | `host.ts` | 宿主能力的结构与最保守的默认值 |
@@ -57,6 +59,7 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `definition.ts`、`sql-script.ts` | 数据库定义、迁移历史、迁移与句柄的 SQL 限制 |
 | `migrate.ts` | 新建、升级、重建索引，换成另一份内容 |
 | `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、边写边核对摘要、逐级建目录并刷盘 |
+| `kept-database.ts`、`kept-copies.ts` | 不能重建的数据库：读写前与“删过什么”的日志对齐；备份、恢复、升级。会话和任务共用 |
 | `search-text.ts` | 中文切分、安全的查询、含符号的词的核对，不用索引时在原文里找位置 |
 | `errors.ts` | SQLite 结果码到 `StudioError` |
 | `proof/` | **M0 验证用 schema**，不导出，不是正式数据库 |
@@ -295,6 +298,76 @@ await upgradeContext({ studioRoot, to, apply: true });            // 旧版本�
 | `plan.ts`、`plan-verify.ts` | 影子编译：给定预算会放进和省略的内容；独立的检查（[ADR-0042](../../docs/architecture/m3/adr/0042-shadow-compiler.md)） |
 | `tokens.ts` | 估算 Token |
 
+## 任务（`src/execution/`）
+
+单独的入口。人写下的任务：做什么、可以改哪里、怎样算做完、依赖什么。存在 `.studio/db/execution.sqlite`，不能重建，要备份。**现在只记录，什么都不运行**，任务里写的命令也不运行。
+
+```ts
+import {
+  backupTasks, cancelTask, createTask, deleteTask, listTasks, orderTasks, readTask, readTaskFile, releaseTask, restoreTasks, reviseTask, taskFileOf, upgradeTasks,
+} from "studio-core/execution";
+
+const task = await readTaskFile("task.yaml");
+const { taskId } = await createTask({ studioRoot, projectId, by: "human", task, apply: true }); // 不加 apply 只预览
+const at = { studioRoot, projectId, taskId, by: "human", apply: true };
+await reviseTask({ ...at, revision: 1, task });                   // revision：当时看到的是第几版，不同就拒绝；task 是全部内容。成环时 status 是 "refused"，见 cycle
+const { status, lacks, waitsFor } = await releaseTask({ ...at, revision: 2 }); // 人同意照这样做；"refused" 时 lacks 说缺什么
+await orderTasks({ studioRoot, projectId });                      // { ready, later }
+await readTask({ studioRoot, projectId, taskId });                // 现在的内容、每一版、在等什么、谁依赖它
+await cancelTask({ ...at, revision: 2 });
+await deleteTask({ studioRoot, taskId, by: "human", revision: 2, apply: true }); // 永久删除，恢复旧备份也不会回来
+```
+
+任务的文件（除 `schemaVersion`、`title` 和 `objective` 以外都可以先不写，放行之前要有 `allowedChanges`、`criteria` 和 `limits`）：
+
+```yaml
+schemaVersion: 1
+title: 挖掘模块
+priority: high                  # high、normal（默认）、low
+objective: |
+  玩家能挖开一格土。已有的存档照常能读。
+inputs: [docs/dig.md]           # 需要的项目文件
+allowedChanges:                 # 以 / 结尾是目录下的全部，否则是一个文件；./ 是整个项目。没有通配符
+  - src/dig/
+  - scenes/main.tscn
+criteria:                       # 每一条都要通过
+  - criterionId: tests          # 自己起的短名：小写字母、数字、-
+    kind: command
+    description: 测试通过
+    run: [npm, test, --, dig]   # 程序和每个参数，不经过 shell
+    directory: game             # 可以不写，就是项目根目录
+    timeoutSeconds: 600
+  - criterionId: scene
+    kind: file
+    description: 场景在
+    path: scenes/dig.tscn
+  - criterionId: feel
+    kind: manual                # 由人说通过
+    description: 挖起来不拖沓
+dependencies:
+  - taskId: task_…              # 同一个项目的任务
+    type: requires              # 它验收以后才能开始
+  - taskId: task_…
+    type: consumes              # 还要有它的一种产物；现在还没有产物，所以会一直等
+    artifactKind: document      # patch、fileTree、testReport、decision、build、document
+limits: { attempts: 3, minutes: 60, tokens: 500000 } # 全部尝试合计
+```
+
+- `projectId` 必须写明，`null` 是 Studio 的主人。别的项目的任务和不存在的返回同一个错误。
+- `by` 是声明，不是证明。
+- `blocked` 不存，由依赖现算。`active`、`review`、`accepted`、`failed` 现在没有办法到达（[ADR-0048](../../docs/architecture/m4/adr/0048-states-and-dependencies.md)）。
+- 目标、输入、范围、验收条件或依赖变了，任务回到 `draft`，要重新放行。
+- 删除另外记在 `.studio/local/tasks/`，每次读写之前先与它对齐。它不见时，任务全部报错；确实找不回来，用 `beginNewTaskLog`。
+
+| 文件 | 内容 |
+|---|---|
+| `database.ts` | 数据库的定义，怎样与 `deletions.ts` 的日志对齐 |
+| `deletions.ts` | `.studio/local/tasks/`：哪些任务被删除 |
+| `task-content.ts` | 读写任务的文件，统一的写法，哪些字段是约定 |
+| `task-rules.ts` | 状态的表、缺什么、等什么、环、顺序；纯函数 |
+| `tasks.ts` | 建立、修改、放行、取消、删除、读取；`taskFor` 决定谁能看和改 |
+| `copies.ts` | 备份、恢复、升级 |
+
 ## 命令行
 
 从一个 Skill 目录到发布，ID 都由命令打印，不用自己编：
@@ -394,6 +467,23 @@ npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [-
 npm run --silent studio -- session new-log --studio <根目录> [--apply]                             # 只在 .studio/local/sessions 丢失时用
 ```
 
+任务。命令里写的都只是记录，现在不运行（[ADR-0047](../../docs/architecture/m4/adr/0047-tasks.md)）：
+
+```bash
+npm run --silent studio -- task create --from <文件> --project <项目 ID> --studio <根目录> [--apply]   # 列出全部内容，包括每个命令；打印任务的 ID
+npm run --silent studio -- task show <任务 ID> --studio <根目录> [--project <项目 ID>] [--yaml]        # --yaml：现在这一版的文件，改完交给 revise
+npm run --silent studio -- task revise <任务 ID> --from <文件> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--apply]
+npm run --silent studio -- task ready <任务 ID> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--apply]    # 放行
+npm run --silent studio -- task cancel <任务 ID> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--apply]
+npm run --silent studio -- task delete <任务 ID> --revision <看到的版本> --studio <根目录> [--apply]   # 永久删除
+npm run --silent studio -- task list --studio <根目录> [--project <项目 ID>]
+npm run --silent studio -- task order --project <项目 ID> --studio <根目录>                          # 现在能开始的，和各自在等什么
+npm run --silent studio -- task backup --to <新文件> --studio <根目录>
+npm run --silent studio -- task restore <备份> --replaced <新文件> --studio <根目录> [--apply]
+npm run --silent studio -- task upgrade --to <目录> --studio <根目录> [--apply]
+npm run --silent studio -- task new-log --studio <根目录> [--apply]                                 # 只在 .studio/local/tasks 丢失时用
+```
+
 都可以加 `--json`。`project bind`、`unbind`、`recover`、`export`、`resolve` 和 `apply` 都可以加 `--at <目录>`，用那个目录里的项目文件，而不是登记的位置。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
 
 `source approve` 加 `--project`，库就是这个项目私有的，否则所有项目共享，以后不能改。`registry search` 和 `registry show` 加 `--project`，看到的就是这个项目能看到的；不加时看到全部。
@@ -403,7 +493,7 @@ npm run --silent studio -- session new-log --studio <根目录> [--apply]       
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功，而且可以应用 |
-| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适；会话文件接不上已经记录的内容 |
+| 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适；会话文件接不上已经记录的内容；任务的文件无效，还不能放行，依赖成环，这一步不允许，或已经有了新的一版 |
 | 2 | 命令写错 |
 | 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3。导出的目录损坏或不合规则也是 3；不完整的导出是 0 |
 
@@ -420,7 +510,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts` 或 `#context/<文件>.ts`，后五种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#storage/search-text.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts`、`#context/<文件>.ts` 或 `#execution/<文件>.ts`，后六种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#storage/search-text.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`；execution 可以用同样三个 registry 文件，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

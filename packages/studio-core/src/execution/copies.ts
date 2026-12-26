@@ -1,0 +1,60 @@
+// Backing up the execution database, putting a backup back and upgrading it, as
+// for the sessions (M3-ADR-0039); storage/kept-copies.ts does it.
+
+import { type ReadHandle, deletedTasks, keptExecution } from "#execution/database.ts";
+import { hasDeletions } from "#execution/deletions.ts";
+import type { StudioId } from "#protocol/ids.ts";
+import { readStudio } from "#registry/studio.ts";
+import { type BackupManifest, type NewLog, type RestoreKeptOptions, type Upgrade, type UpgradeOptions, backupKept, beginNewLog, restoreKept, upgradeKept } from "#storage/index.ts";
+
+export type { NewLog, Upgrade, UpgradeOptions };
+
+/** Writes a backup to a new file, with its manifest beside it. Other processes may go on meanwhile. */
+export async function backupTasks({ studioRoot, to }: { studioRoot: string; to: string }): Promise<BackupManifest> {
+  const { studioId } = await readStudio(studioRoot);
+  return backupKept({ kept: keptExecution, studioRoot, studioId, to, nothing: "No task was ever written down, so there is nothing to back up." });
+}
+
+export interface TaskRestoring {
+  isWritten: boolean;
+  /** How many tasks there are after it. */
+  tasks: number;
+  /** In the backup, but deleted since: they do not come back. */
+  deleted: StudioId<"task">[];
+  /** Here now, but not in the backup. Null when what is here cannot be read. */
+  missing: StudioId<"task">[] | null;
+  /** Changed since the backup, so they are again as they were then, also one that was cancelled since. Nothing else holds what they say now. */
+  older: StudioId<"task">[] | null;
+  /** What `replaced` holds: a backup, the files of a damaged database as they were, or nothing, as there was none. Null in a preview. */
+  replaced: "backup" | "damagedFiles" | "nothing" | null;
+}
+
+/** Each task by its ID, with what tells one state of it from another. */
+const contentOf = (handle: ReadHandle) => new Map(handle.all<{ task_id: StudioId<"task">; version: string }>(`
+  SELECT task_id, state || ' ' || state_version || ' ' || (SELECT group_concat(revision || ' ' || recorded_at) FROM task_revisions WHERE task_revisions.task_id = tasks.task_id) AS version
+  FROM tasks ORDER BY created_at, task_id`).map((row) => [row.task_id, row.version]));
+
+/** Puts a backup in the place of the execution database, without the tasks that were deleted since. */
+export async function restoreTasks({ studioRoot, ...options }: RestoreKeptOptions): Promise<TaskRestoring> {
+  const { studioId } = await readStudio(studioRoot);
+  const { early, content, now: found, log, isWritten, replaced } = await restoreKept({ ...options, kept: keptExecution, studioRoot, studioId, early: deletedTasks, contentOf });
+  const now = found === null ? null : found === "none" ? [] : [...found].filter(([id]) => !log.has(id));
+  return {
+    isWritten, tasks: content.size, deleted: early as StudioId<"task">[],
+    missing: now && now.filter(([id]) => !content.has(id)).map(([id]) => id),
+    older: now && now.filter(([id, version]) => content.has(id) && content.get(id) !== version).map(([id]) => id),
+    replaced,
+  };
+}
+
+/** Brings a database of an older build to this one's version, after a backup. No other command does it by the way. */
+export async function upgradeTasks({ studioRoot, ...options }: UpgradeOptions): Promise<Upgrade> {
+  const { studioId } = await readStudio(studioRoot);
+  return upgradeKept({ ...options, kept: keptExecution, studioRoot, studioId });
+}
+
+/** Begins the log of the deleted tasks anew, when it is lost. An older backup can then bring back what was deleted. */
+export async function beginNewTaskLog({ studioRoot, apply }: { studioRoot: string; apply?: boolean }): Promise<NewLog> {
+  await readStudio(studioRoot);
+  return beginNewLog({ kept: keptExecution, studioRoot, hasLog: hasDeletions, apply });
+}

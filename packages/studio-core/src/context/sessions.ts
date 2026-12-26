@@ -12,7 +12,9 @@ import { createId, isId, type StudioId } from "#protocol/ids.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
 import type { HostSession, SessionHost, SessionRevision } from "#protocol/session.ts";
 import { digestOf } from "#protocol/sha256.ts";
-import { readProject } from "#registry/projects.ts";
+import { assertReader, hidden, readProject } from "#registry/projects.ts";
+
+export { assertReader, hidden };
 
 export interface SessionRow {
   session_id: StudioId<"session">;
@@ -33,9 +35,6 @@ export const revisionOf = ({ byte_length: byteLength, digest }: SessionRow): Ses
 const COUNTS = `(SELECT count(*) FROM source_events WHERE session_id = sessions.session_id) AS events,
   (SELECT count(*) FROM branches WHERE session_id = sessions.session_id) AS branches`;
 
-/** The same for what is hidden and what does not exist. */
-export const hidden = () => new StudioError("NOT_FOUND_OR_DENIED", {});
-
 /**
  * The one place that decides who may see a session: the project it is in now,
  * and `null`, the Studio's owner, who sees every record. A grant between
@@ -45,11 +44,6 @@ export function sessionFor(handle: ReadHandle, sessionId: string, projectId: Stu
   const row = isId("session", sessionId) ? handle.get<SessionRow>("SELECT * FROM sessions WHERE session_id = ?", sessionId) : undefined;
   if (!row || (projectId !== null && (row.project_id !== projectId || row.ended_at !== null))) throw hidden();
   return row;
-}
-
-/** Left out by mistake, a project must not mean the owner. One that is not registered gets the answer that everybody gets for what they may not see. */
-export async function assertReader(studioRoot: string, projectId: StudioId<"project"> | null): Promise<void> {
-  if (projectId !== null) await readProject(studioRoot, projectId).catch((error: unknown) => { throw error instanceof StudioError && error.code === "NOT_FOUND_OR_DENIED" ? hidden() : error; });
 }
 
 /** Reads what belongs to one session, for whom it is asked. */

@@ -8,5 +8,9 @@ export {
 export { type DatabaseDefinition, type Migration, defineDatabase, migrationChecksum } from "#storage/definition.ts";
 export { type SqlConnection, type SqlDriver, type SqlRow, type SqlValue, nodeSqliteDriver } from "#storage/driver.ts";
 export { isBusy, isConstraint } from "#storage/errors.ts";
+export {
+  type NewLog, type RestoreKeptOptions, type Upgrade, type UpgradeOptions, backupKept, beginNewLog, restoreKept, upgradeKept,
+} from "#storage/kept-copies.ts";
+export { ATTEMPTS, DATABASE_DIRECTORY, type Differences, type KeptDatabase, type Keeping, keptDatabase, unfinished } from "#storage/kept-database.ts";
 export { type MigrateOptions, type MigrationResult, type RebuildOptions, type ReplaceOptions, migrateDatabase, rebuildDatabase, replaceDatabase } from "#storage/migrate.ts";
 export { type Place, containsSymbols, indexText, matchQuery, textFinder } from "#storage/search-text.ts";

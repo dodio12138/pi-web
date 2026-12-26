@@ -876,6 +876,269 @@
       },
       "additionalProperties": false
     },
+    "Task": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "title",
+        "objective"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-studio-rules": [
+            "text.nul",
+            "text.blank"
+          ]
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "high"
+            },
+            {
+              "type": "string",
+              "const": "normal"
+            },
+            {
+              "type": "string",
+              "const": "low"
+            }
+          ]
+        },
+        "objective": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "x-studio-rules": [
+            "text.nul",
+            "text.blank"
+          ]
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+            "x-studio-rules": [
+              "path.unsafe",
+              "path.notForTasks"
+            ]
+          },
+          "maxItems": 500,
+          "x-studio-rules": [
+            "path.duplicate"
+          ]
+        },
+        "allowedChanges": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1025,
+            "x-studio-rules": [
+              "path.unsafe",
+              "path.notForTasks"
+            ]
+          },
+          "maxItems": 500,
+          "x-studio-rules": [
+            "path.duplicate"
+          ]
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "criterionId",
+              "kind",
+              "description"
+            ],
+            "properties": {
+              "criterionId": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "command"
+                  },
+                  {
+                    "type": "string",
+                    "const": "file"
+                  },
+                  {
+                    "type": "string",
+                    "const": "manual"
+                  }
+                ]
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "x-studio-rules": [
+                  "text.nul",
+                  "text.blank"
+                ]
+              },
+              "run": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 8192,
+                  "x-studio-rules": [
+                    "text.nul"
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 200,
+                "x-studio-rules": [
+                  "command.noProgram"
+                ]
+              },
+              "directory": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+                "x-studio-rules": [
+                  "path.unsafe",
+                  "path.notForTasks"
+                ]
+              },
+              "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+                "x-studio-rules": [
+                  "path.unsafe",
+                  "path.notForTasks"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "x-studio-rules": [
+              "criterion.fieldsDoNotFitKind"
+            ]
+          },
+          "maxItems": 100,
+          "x-studio-rules": [
+            "criterion.duplicateId"
+          ]
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "taskId",
+              "type"
+            ],
+            "properties": {
+              "taskId": {
+                "type": "string",
+                "pattern": "^task_[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "requires"
+                  },
+                  {
+                    "type": "string",
+                    "const": "consumes"
+                  }
+                ]
+              },
+              "artifactKind": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "patch"
+                  },
+                  {
+                    "type": "string",
+                    "const": "fileTree"
+                  },
+                  {
+                    "type": "string",
+                    "const": "testReport"
+                  },
+                  {
+                    "type": "string",
+                    "const": "decision"
+                  },
+                  {
+                    "type": "string",
+                    "const": "build"
+                  },
+                  {
+                    "type": "string",
+                    "const": "document"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "x-studio-rules": [
+              "dependency.artifactKind"
+            ]
+          },
+          "maxItems": 200,
+          "x-studio-rules": [
+            "dependency.duplicate"
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "required": [
+            "attempts",
+            "minutes",
+            "tokens"
+          ],
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "minutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000
+            },
+            "tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000000000
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "RuntimeEvent": {
       "type": "object",
       "required": [

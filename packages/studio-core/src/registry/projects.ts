@@ -73,6 +73,14 @@ export function projectIn(projects: readonly Project[], projectId: unknown): Pro
 }
 export const readProject = async (studioRoot: string, projectId: unknown): Promise<Project> => projectIn(await readProjects(studioRoot), projectId);
 
+/** The same for what is hidden and what does not exist. */
+export const hidden = () => new StudioError("NOT_FOUND_OR_DENIED", {});
+
+/** Left out by mistake, a project must not mean the owner. One that is not registered gets the answer that everybody gets for what they may not see. */
+export async function assertReader(studioRoot: string, projectId: StudioId<"project"> | null): Promise<void> {
+  if (projectId !== null) await readProject(studioRoot, projectId).catch((error: unknown) => { throw error instanceof StudioError && error.code === "NOT_FOUND_OR_DENIED" ? hidden() : error; });
+}
+
 export interface RegisterOptions {
   studioRoot: string;
   /** The project's directory. */

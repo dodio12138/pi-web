@@ -13,6 +13,7 @@ import { BindingSchema, ProjectLockSchema, ProjectManifestSchema } from "#protoc
 import { GrantSchema, ScopeSchema } from "#protocol/scope.ts";
 import { SourceSpanSchema } from "#protocol/spans.ts";
 import { StudioManifestSchema } from "#protocol/studio.ts";
+import { TaskSchema } from "#protocol/task.ts";
 import { SCHEMA_VERSION, assessSchemaVersion } from "#protocol/version.ts";
 
 export const DOCUMENT_SCHEMAS = {
@@ -22,6 +23,7 @@ export const DOCUMENT_SCHEMAS = {
   StudioManifest: StudioManifestSchema,
   ProjectManifest: ProjectManifestSchema,
   ProjectLock: ProjectLockSchema,
+  Task: TaskSchema,
   RuntimeEvent: RuntimeEventSchema,
   // Parts of the documents above, or records whose container carries the version.
   ExactReleaseRef: ExactReleaseRefSchema,

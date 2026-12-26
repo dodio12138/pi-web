@@ -74,6 +74,15 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - A path stands in `sessions.path` only. `ListedSession.path` and `Assignment.folder` are for the person at the machine: no answer of a route may hold them.
 - Were this ever to run inside Pi Web's process, the rule above for the lock file would have to cover `context.sqlite`, too: closing another handle of it in the same process drops SQLite's locks.
 
+## Tasks in the Studio
+- `packages/studio-core/src/execution/` keeps what a person wants done, in `.studio/db/execution.sqlite` ([ADR 0047](../architecture/m4/adr/0047-tasks.md), [0048](../architecture/m4/adr/0048-states-and-dependencies.md)). Nothing runs yet, and only the command line uses it.
+- It is authoritative, like `context.sqlite`, and both go through `storage/kept-database.ts` and `kept-copies.ts`: no way around `keptExecution.read()` and `change()`. A new table is a new migration; one that points at a task also belongs into `settle` of `execution/database.ts`, or deleting fails its check.
+- `blocked` is computed and never stored. A step from one state to another goes into the one table of `task-rules.ts`, with who may take it; no command and no state that nothing can reach without saying so.
+- Which fields void a release and a proof is said by `isSameContract()` alone. A new field of a task goes into `CONTRACT` or is left out on purpose; `test/task-rules.test.mjs` asks for each.
+- `taskFor()` alone decides who may see a task. A new exported function of `execution/` goes into the table of `test/execution-access.test.mjs`.
+- What a person agrees to is shown whole: never shorten a command, its directory or its time in a preview, and keep the mark in front of free text.
+- A task's text may be in no error and no log. Stored revisions are not checked again when they are read: a rule that becomes stricter must not make old ones unreadable.
+
 ## Tests
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.
 - `app/api/studio/__fixtures__/studio-routes.mjs` calls the routes with an agent directory of their own. jiti keeps the first `node:fs/promises` function it was asked for, so faults injected with `patchFs()` do not reach code that jiti loaded: use the package natively for those.

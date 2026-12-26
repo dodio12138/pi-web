@@ -12,6 +12,7 @@
     "./registry": "./src/registry/index.ts",
     "./project": "./src/project/index.ts",
     "./context": "./src/context/index.ts",
+    "./execution": "./src/execution/index.ts",
     "./protocol.schema.json": "./src/protocol/schema/protocol.v1.schema.json"
   },
   "imports": {
@@ -20,7 +21,8 @@
     "#resolver/*.ts": "./src/resolver/*.ts",
     "#registry/*.ts": "./src/registry/*.ts",
     "#project/*.ts": "./src/project/*.ts",
-    "#context/*.ts": "./src/context/*.ts"
+    "#context/*.ts": "./src/context/*.ts",
+    "#execution/*.ts": "./src/execution/*.ts"
   },
   "scripts": {
     "generate": "node --experimental-strip-types scripts/generate-schema.mjs",

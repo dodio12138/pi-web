@@ -15,7 +15,8 @@ import { RESOURCE_KINDS, ResourceManifestSchema, type ResourceKind, type Resourc
 import { LabelSchema, withRule } from "#protocol/schema/common.ts";
 import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, isReplaced, type Finding } from "#registry/draft-files.ts";
 import { MAIN_ENTRY, parseDraftManifest } from "#registry/draft.ts";
-import { alreadyThere, createFile } from "#registry/studio.ts";
+import { createFile } from "#registry/studio.ts";
+import { alreadyThere } from "#storage/files.ts";
 
 const SKILL_FILE = "SKILL.md";
 const LICENSE_FILE = /^(?:licen[sc]e|copying)(?:\.(?:md|txt))?$/i;

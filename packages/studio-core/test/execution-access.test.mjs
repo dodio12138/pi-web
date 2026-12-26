@@ -1,0 +1,99 @@
+// ST-401, RT04: who gets what of a task. One table of everything that is asked
+// for somebody; whatever is not in it has to say that only the owner uses it.
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { StudioError, createId } from "../src/index.ts";
+import * as execution from "../src/execution/index.ts";
+import { grantRead } from "../src/registry/index.ts";
+import { studio } from "./support/cli.mjs";
+import { requires, task, taskSetting } from "./support/tasks.mjs";
+
+/** Of the task `taskId`, for the project `projectId`. Applied, so that after a refusal nothing may be there. */
+const READERS = {
+  readTask: (of) => execution.readTask(of),
+  reviseTask: (of) => execution.reviseTask({ ...of, task: task({ title: "other" }) }),
+  "reviseTask, a preview": (of) => execution.reviseTask({ ...of, task: task({ title: "other" }), apply: false }),
+  "reviseTask, another revision": (of) => execution.reviseTask({ ...of, revision: 9, task: task({ title: "other" }) }),
+  releaseTask: (of) => execution.releaseTask(of),
+  "releaseTask, a preview": (of) => execution.releaseTask({ ...of, apply: false }),
+  cancelTask: (of) => execution.cancelTask(of),
+};
+const COMMANDS = {
+  show: (id) => [id], "show, a file": (id) => [id, "--yaml"], revise: (id, file) => [id, "--from", file, "--revision", "1", "--apply"], ready: (id) => [id, "--revision", "1", "--apply"], cancel: (id) => [id, "--revision", "1", "--apply"],
+};
+/** Take no reader: the person at the machine runs them. */
+const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "restoreTasks", "upgradeTasks"];
+const OWNER_COMMANDS = ["backup", "delete", "new-log", "restore", "upgrade"];
+/** Of a whole project, or of no Studio at all. */
+const OTHERS = ["createTask", "listTasks", "orderTasks", "readTaskFile", "taskFileOf"];
+const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
+
+test("ST-401: no function and no command is missing from the table", async () => {
+  const functions = Object.entries(execution).filter(([, value]) => typeof value === "function").map(([name]) => name);
+  assert.deepEqual(functions.sort(), [...named(READERS), ...OWNERS, ...OTHERS].sort());
+  const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio task (\S+)/gm)].map(([, name]) => name));
+  assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...OWNER_COMMANDS, "create", "list", "order"].sort());
+  for (const command of OWNER_COMMANDS) assert.match(await studio(["task", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
+});
+
+test("ST-401, RT04: whoever may not see a task gets one answer, whatever there is", async (t) => {
+  const { studioRoot, projects, place, at, create, erase, read, list } = await taskSetting(t, ["a", "other", "granted"]);
+  const mine = await create({ title: "mine" });
+  const foreign = await create({ title: "foreign" }, "other");
+  const gone = await create({ title: "gone" });
+  await erase(gone);
+  await grantRead({ studioRoot, readerId: projects.granted, ownerId: projects.a });
+  const unknown = createId("task");
+  const file = join(place, "task.yaml");
+  writeFileSync(file, JSON.stringify(task({ title: "other" })));
+  const refusedTo = {
+    "another project": [projects.other, { mine, gone, unknown }],
+    "a project with a grant": [projects.granted, { mine, foreign, gone, unknown }],
+    "an unknown project": [createId("project"), { mine, foreign, gone, unknown }],
+    "its own project": [projects.a, { foreign, gone, unknown }],
+    "the owner": [null, { gone, unknown }],
+  };
+  const answers = new Set();
+  for (const [who, [projectId, tasks]] of Object.entries(refusedTo)) {
+    for (const [which, taskId] of Object.entries(tasks)) {
+      for (const [name, ask] of Object.entries(READERS)) {
+        const error = await ask({ ...at(taskId, 1), projectId }).then(() => assert.fail(`${name} of ${which} for ${who}`), (reason) => reason);
+        assert.ok(error instanceof StudioError, `${name} of ${which} for ${who}: ${error.stack}`);
+        answers.add(JSON.stringify(error));
+      }
+      for (const [name, args] of Object.entries(COMMANDS)) {
+        const written = await studio(["task", name.split(",")[0], ...args(taskId, file), ...(projectId ? ["--project", projectId] : []), "--studio", studioRoot, "--json"], 3);
+        answers.add(JSON.stringify(written.error));
+      }
+    }
+  }
+  assert.deepEqual([...answers], [JSON.stringify({ code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed.", details: {} })]);
+
+  // Nor does a dependency tell whether there is a task, also not to the owner, who sees both.
+  const naming = new Set();
+  for (const taskId of [foreign, gone, unknown]) {
+    const dependencies = requires(taskId);
+    for (const attempt of [
+      () => execution.createTask({ studioRoot, projectId: projects.a, by: "human", task: task({ dependencies }), apply: true }), () => execution.createTask({ studioRoot, projectId: projects.a, by: "human", task: task({ dependencies }) }),
+      ...[projects.a, null].map((projectId) => () => execution.reviseTask({ ...at(mine, 1), projectId, task: task({ dependencies }) })),
+    ]) naming.add(JSON.stringify(await attempt().then(() => assert.fail("a dependency"), (reason) => reason)));
+  }
+  assert.deepEqual([...naming].map((text) => JSON.parse(text).details), [{ documentType: "Task", issues: [{ pointer: "/dependencies/0/taskId", rule: "dependency.notInProject" }] }]);
+
+  // Nothing that was refused has left a trace.
+  for (const id of [mine, foreign]) assert.deepEqual(await read(id).then(({ state, revision, stateVersion }) => [state, revision, stateVersion]), ["draft", 1, 1]);
+  assert.deepEqual([await list("a"), await list("other"), await list("granted"), await list(null)].map((tasks) => tasks.map(({ title }) => title)), [["mine"], ["foreign"], [], ["mine", "foreign"]]);
+  assert.deepEqual(await execution.orderTasks({ studioRoot, projectId: projects.granted }), { ready: [], later: [] });
+  await assert.rejects(execution.createTask({ studioRoot, projectId: createId("project"), by: "human", task: task(), apply: true }), { code: "NOT_FOUND_OR_DENIED" });
+  for (const ask of [execution.listTasks, execution.orderTasks]) await assert.rejects(ask({ studioRoot, projectId: createId("project") }), { code: "NOT_FOUND_OR_DENIED", message: "Not found, or access is not allowed." });
+  // Left out, wrong or empty, it is an error and not the owner.
+  for (const projectId of [undefined, "", 0, false, "null", projects.a.toUpperCase()]) {
+    for (const ask of [...Object.values(READERS), execution.listTasks, execution.orderTasks]) await assert.rejects(ask({ ...at(mine, 1), projectId }), { code: "INVALID_SCHEMA" });
+  }
+  await assert.rejects(execution.createTask({ studioRoot, projectId: null, by: "human", task: task(), apply: true }), { code: "INVALID_SCHEMA" }, "a task is always of one project");
+
+  for (const projectId of [projects.a, null]) for (const name of ["readTask", "reviseTask, a preview", "releaseTask, a preview"]) assert.ok(await READERS[name]({ ...at(mine, 1), projectId }), name);
+  assert.equal((await READERS.reviseTask({ ...at(mine, 1), projectId: projects.a })).isWritten, true);
+});

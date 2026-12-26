@@ -8,7 +8,8 @@
 // handed its solver (M2-ADR-0029). The context area may use the protocol,
 // storage with its database and the rules of searching (M3-ADR-0041), and of the registry only the projects, the Studio's
 // manifest and the numbered log (M3-ADR-0039); it is
-// handed its host (M3-ADR-0038).
+// handed its host (M3-ADR-0038). The execution area may use the same of the
+// registry, and storage's database (M4-ADR-0047).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -31,10 +32,11 @@ function isAllowed(specifier, from) {
   if (from === "resolver/verify.ts" && specifier.startsWith("#resolver/") && !["#resolver/input.ts", "#resolver/types.ts"].includes(specifier)) return false;
   // The proof schemas are for tests; nothing may come to depend on them.
   if (specifier.startsWith("#storage/proof/") && !from.startsWith("storage/proof/")) return false;
-  const ownArea = ["storage", "resolver", "registry", "project", "context"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`))
+  const ownArea = ["storage", "resolver", "registry", "project", "context", "execution"].some((area) => specifier.startsWith(`#${area}/`) && from.startsWith(`${area}/`))
     || (["#storage/files.ts", "#resolver/types.ts"].includes(specifier) && from.startsWith("registry/"))
-    || (specifier === "#storage/index.ts" && ["registry/registry-index.ts", "project/write-lock.ts", "context/database.ts", "context/copies.ts"].includes(from))
+    || (specifier === "#storage/index.ts" && ["registry/registry-index.ts", "project/write-lock.ts", "context/database.ts", "context/copies.ts", "execution/database.ts", "execution/copies.ts"].includes(from))
     || (from.startsWith("context/") && ["#storage/files.ts", "#storage/search-text.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
+    || (from.startsWith("execution/") && ["#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
     || (from.startsWith("project/") && (specifier.startsWith("#registry/") || specifier === "#storage/files.ts" || (specifier.startsWith("#resolver/") && !["#resolver/process.ts", "#resolver/index.ts"].includes(specifier))));
   if (specifier.startsWith("#protocol/") || ownArea) {
     // Package imports resolve inside their directory; `..` would leave it.
@@ -47,7 +49,7 @@ function isAllowed(specifier, from) {
 test("studio-core imports nothing outside its boundary", () => {
   const files = readdirSync(SOURCE, { recursive: true }).filter((name) => /\.[cm]?[jt]sx?$/.test(name));
   assert.ok(files.length > 15, "the scan found the sources");
-  for (const directory of ["protocol/", "storage/", "storage/proof/", "resolver/", "registry/", "project/", "context/"]) assert.ok(files.some((name) => name.startsWith(directory)), directory);
+  for (const directory of ["protocol/", "storage/", "storage/proof/", "resolver/", "registry/", "project/", "context/", "execution/"]) assert.ok(files.some((name) => name.startsWith(directory)), directory);
   let count = 0;
   for (const name of files) {
     const specifiers = references(name, readFileSync(join(SOURCE, name), "utf8"));
@@ -113,15 +115,23 @@ test("the context area knows projects and the database, but no library, resolver
   for (const refused of ["#registry/grants.ts", "#registry/index.ts", "#project/files.ts", "#resolver/types.ts", "#storage/connection.ts", "node:sqlite", "../../studio-adapter-pi/src/index.ts", "@earendil-works/pi-coding-agent"]) assert.ok(!allowed(refused).includes("context/a.ts"), refused);
 });
 
+test("the execution area knows projects and the database, but no session, library, resolver or host, starts nothing, and nothing depends on it", () => {
+  const allowed = (specifier) => ["index.ts", "protocol/a.ts", "storage/a.ts", "resolver/a.ts", "registry/a.ts", "project/a.ts", "context/a.ts", "execution/a.ts", "execution/database.ts", "execution/copies.ts"].filter((from) => isAllowed(specifier, from));
+  assert.deepEqual(allowed("#execution/tasks.ts"), ["execution/a.ts", "execution/database.ts", "execution/copies.ts"]);
+  assert.deepEqual(allowed("#storage/index.ts"), ["storage/a.ts", "execution/database.ts", "execution/copies.ts"]);
+  for (const known of ["#protocol/task.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"]) assert.ok(allowed(known).includes("execution/a.ts"), known);
+  for (const refused of ["#context/sessions.ts", "#registry/grants.ts", "#registry/index.ts", "#project/files.ts", "#resolver/types.ts", "#storage/connection.ts", "node:sqlite", "node:child_process"]) assert.ok(!allowed(refused).includes("execution/a.ts"), refused);
+});
+
 test("the verifier of a plan shares nodes and the counter with the compiler, and nothing that decides", () => {
   const source = readFileSync(join(SOURCE, "context/plan-verify.ts"), "utf8");
   assert.deepEqual(references("plan-verify.ts", source).filter((specifier) => specifier.startsWith("#context/")).sort(), ["#context/graph.ts", "#context/plan.ts", "#context/tokens.ts"]);
   assert.match(source, /^import type \{[^}]+\} from "#context\/plan\.ts";$/m, "of the compiler only its types");
 });
 
-test("package.json maps only #protocol, #storage, #resolver, #registry, #project and #context and declares only approved packages", () => {
+test("package.json maps only #protocol, #storage, #resolver, #registry, #project, #context and #execution and declares only approved packages", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts", "#resolver/*.ts": "./src/resolver/*.ts", "#registry/*.ts": "./src/registry/*.ts", "#project/*.ts": "./src/project/*.ts", "#context/*.ts": "./src/context/*.ts" });
+  assert.deepEqual(manifest.imports, { "#protocol/*.ts": "./src/protocol/*.ts", "#storage/*.ts": "./src/storage/*.ts", "#resolver/*.ts": "./src/resolver/*.ts", "#registry/*.ts": "./src/registry/*.ts", "#project/*.ts": "./src/project/*.ts", "#context/*.ts": "./src/context/*.ts", "#execution/*.ts": "./src/execution/*.ts" });
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), [...APPROVED_PACKAGES].sort());
   assert.equal(manifest.private, true);
 });

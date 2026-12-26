@@ -5,9 +5,10 @@ import { DEFAULT_DECODE_LIMITS, decodeYaml } from "#protocol/decode.ts";
 import { createTreeManifest, revisionDigest, revisionDigestInput, treeDigest } from "#protocol/digest.ts";
 import { parseDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
+import { refusedNameRule } from "#protocol/file-names.ts";
 import type { ResourceKind, ResourceManifest, TreeManifest } from "#protocol/manifest.ts";
 import type { RevisionDigest } from "#protocol/schema/common.ts";
-import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, readDraftFiles, refusedNameRule, type DraftLimits, type Finding } from "#registry/draft-files.ts";
+import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, readDraftFiles, type DraftLimits, type Finding } from "#registry/draft-files.ts";
 
 /** What publishing would make immutable. */
 export interface ValidatedDraft {

@@ -4,6 +4,24 @@
     "studioId": "studio_505989e1-0345-4dbc-8212-57f64facbc88",
     "name": "示例工作室"
   },
+  "Task": {
+    "schemaVersion": 1,
+    "title": "挖掘模块",
+    "priority": "high",
+    "objective": "玩家能挖开一格土。\n已有的存档照常能读。",
+    "inputs": ["docs/dig.md"],
+    "allowedChanges": ["src/dig/", "scenes/main.tscn"],
+    "criteria": [
+      { "criterionId": "tests", "kind": "command", "description": "测试通过", "run": ["npm", "test", "--", "dig"], "directory": "game", "timeoutSeconds": 600 },
+      { "criterionId": "scene", "kind": "file", "description": "场景在", "path": "scenes/dig.tscn" },
+      { "criterionId": "feel", "kind": "manual", "description": "挖起来不拖沓" }
+    ],
+    "dependencies": [
+      { "taskId": "task_cf9d2310-32d9-48d2-8eb1-8818eb8c33f4", "type": "requires" },
+      { "taskId": "task_0f09b8a2-faa9-4408-8d06-7248fb4e76fe", "type": "consumes", "artifactKind": "document" }
+    ],
+    "limits": { "attempts": 3, "minutes": 60, "tokens": 500000 }
+  },
   "Scope": {
     "scopeId": "scope_04a85d55-f76a-439f-894e-a4f51512d1c4",
     "kind": "project",

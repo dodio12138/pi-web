@@ -21,6 +21,7 @@ export async function removeDatabaseFiles(path: string): Promise<void> {
   for (const suffix of ["", ...SIDECARS]) await rm(`${path}${suffix}`, { force: true });
 }
 
+export const alreadyThere = (name: string) => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "file.exists" }] }, { message: `There is a ${name} here already. Nothing was changed.` });
 const targetExists = () => invalid([{ pointer: "", rule: "file.exists" }], "TargetPath");
 
 /** Refuses a target that exists, or whose old journal SQLite would apply to the new file. */

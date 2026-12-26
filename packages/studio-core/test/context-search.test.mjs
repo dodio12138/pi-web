@@ -176,15 +176,14 @@ test("ST-303, C08: a cursor or a session that is taken away in between shows not
 test("ST-303: a search goes on in turns, so that a long one can be stopped from outside", async (t) => {
   const { at, projects, file, assign, record } = await contextSetting(t, ["a"]);
   const lines = [head()];
-  for (let index = 0; index < 4000; index += 1) lines.push(user(`e${index}`, index === 0 ? null : `e${index - 1}`, "一些文字 ".repeat(200)));
+  for (let index = 0; index < 12_000; index += 1) lines.push(user(`e${index}`, index === 0 ? null : `e${index - 1}`, "一些文字 ".repeat(200)));
   await record((await assign(file(lines), "a")).sessionId);
-  let turns = 0;
-  const timer = setInterval(() => { turns += 1; }, 1);
-  t.after(() => clearInterval(timer));
+  // Whatever the machine's speed: it is stopped from the first turn that it gives, and without one it ends as if nobody had asked.
   const stop = new AbortController();
-  const opened = { ...at.host, open: async (path) => { const session = await at.host.open(path); turns = 0; setTimeout(() => stop.abort(), 60); return session; } };
+  let timer;
+  t.after(() => clearInterval(timer));
+  const opened = { ...at.host, open: async (path) => { const session = await at.host.open(path); timer = setInterval(() => stop.abort(), 1); return session; } };
   await assertCodeAsync(searchSessions({ ...at, host: opened, projectId: projects.a, query: "没有 文字", signal: stop.signal }), "CANCELLED");
-  assert.ok(turns > 0);
 });
 
 test("ST-303: what could not be searched is said, notes are found all the same, and only as they are now", async (t) => {

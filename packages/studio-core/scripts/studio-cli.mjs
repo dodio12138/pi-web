@@ -3,9 +3,9 @@
 // Exit codes: 0 it is done, or the draft is valid and publishing it would work
 // or change nothing, or the project resolves; 1 the draft is not valid, the
 // directory does not say enough to make one, the request conflicts with what is
-// there, or it is certain that the project does not resolve like this; 2 the
-// command line is wrong; 3 there is no answer, only a part of one, or no
-// permission, and the output says why.
+// there, a task is not complete or its file not valid, or it is certain that the
+// project does not resolve like this; 2 the command line is wrong; 3 there is no
+// answer, only a part of one, or no permission, and the output says why.
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import { RESOURCE_KINDS, StudioError, createId, createSourceSpan, formatResourceKey, isId, isUtcTimestamp, parseResourceKey, textBlockBytes, toStudioError, utf16RangeToBytes } from "../src/index.ts";
@@ -18,6 +18,9 @@ import {
   MAX_HITS, NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, assignSession, backupContext, beginNewLog, deleteNote, deleteSession, listSessions, planContext, readEntryText, readGraph, readNotes, readRecorded, recordSession, removeSession, restoreContext,
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
+import {
+  backupTasks, beginNewTaskLog, cancelTask, createTask, deleteTask, listTasks, orderTasks, readTask, readTaskFile, releaseTask, restoreTasks, reviseTask, taskFileOf, upgradeTasks,
+} from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
 // The package itself knows no host. Here the two are put together.
 import { piHostProfile, piSessions } from "../../studio-adapter-pi/src/index.ts";
@@ -114,6 +117,28 @@ const USAGE = `Usage:
       for records of an older build: writes a backup into the directory, and brings them to this version
   studio session new-log --studio <root> [--apply]
       only when .studio/local/sessions is lost, which says what was taken out and deleted: begins it anew
+  studio task create --from <file> --project <id> --studio <root> [--apply]
+      shows the task that the file describes, with every command that it names, and writes it down as a draft with --apply; see the README of studio-core for the file
+  studio task revise <task> --from <file> --revision <number> --studio <root> [--project <id>] [--apply]
+      the file says all of the next revision, not only what is new; get the one there is with: studio task show <task> --yaml
+      --revision: the one that you have seen; if there is another one by now, nothing is changed
+  studio task ready <task> --revision <number> --studio <root> [--project <id>] [--apply]
+      releases a draft: its commands run later without another question. Nothing runs yet. It is blocked while it waits for other tasks
+  studio task cancel <task> --revision <number> --studio <root> [--project <id>] [--apply]
+      gives it up for good; it stays readable
+  studio task delete <task> --revision <number> --studio <root> [--apply]
+      deletes the task for good, with all it ever said
+  studio task show <task> --studio <root> [--project <id>] [--yaml]
+      --yaml: as a file for revise
+  studio task list --studio <root> [--project <id>]
+  studio task order --project <id> --studio <root>
+      what could be started now, and what waits for what
+  studio task backup --to <new file> --studio <root>
+  studio task restore <backup> --replaced <new file> --studio <root> [--apply]
+  studio task upgrade --to <dir> --studio <root> [--apply]
+      all tasks of the Studio, as for the sessions
+  studio task new-log --studio <root> [--apply]
+      only when .studio/local/tasks is lost, which says what was deleted: begins it anew
 project bind, unbind, recover and export, resolve and apply also take --at <dir>:
       another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
 Every command takes --json.`;
@@ -549,9 +574,9 @@ function restoringResult(restoring) {
     ],
   };
 }
-function upgradeResult(upgrade) {
+function upgradeResult(upgrade, records = "records") {
   const { status, isWritten, from, to, backup } = upgrade;
-  return { code: 0, json: { upgrade }, lines: status === "unchanged" ? ["The records are of this version already, or there are none. Nothing changed."] : [`Version ${from} to ${to}.`, isWritten ? `Upgraded. The backup is ${oneLine(basename(backup))}.` : PREVIEWED] };
+  return { code: 0, json: { upgrade }, lines: status === "unchanged" ? [`The ${records} are of this version already, or there are none. Nothing changed.`] : [`Version ${from} to ${to}.`, isWritten ? `Upgraded. The backup is ${oneLine(basename(backup))}.` : PREVIEWED] };
 }
 const SESSION_STATES = {
   notRecorded: () => "nothing recorded yet", current: () => "recorded", grown: () => "there is more to record", stale: () => "its recorded part changed", removed: () => "taken out",
@@ -673,6 +698,77 @@ const UNSEARCHED = {
 const hitLines = ({ sessionId, branchId, entryId, nodeId, excerpt, note }) => [
   `${note ? `${note.noteId} (${note.state})  ` : ""}${excerpt}`, `  ${sessionId}  ${branchId}  ${entryId}`, ...(nodeId ? [`  ${nodeId}`] : []),
 ];
+
+const taskName = ({ taskId, title }) => `${taskId}${title === null ? "" : `  ${oneLine(title)}`}`;
+const LACKS = { scope: "allowedChanges: which files it may change", criterion: "criteria: at least one way to tell that it is done", limits: "limits: how many attempts, minutes and tokens it may take" };
+const WAITS = {
+  notAccepted: () => "is not accepted yet", noArtifact: ({ artifactKind }) => `is accepted, but there is no ${artifactKind} of it`, failed: () => "has failed",
+  cancelled: () => "was cancelled, so this never comes: revise what depends on it", deleted: () => "was deleted, so this never comes: revise what depends on it",
+};
+const waitLine = (wait) => `${wait.type} ${taskName(wait)}, which ${WAITS[wait.reason](wait)}`;
+/** Free text, marked on every line, so that none of it passes for a line of Studio's own. */
+const quotedLines = (text) => text.replace(/\n$/, "").split("\n").map((line) => `  | ${line}`);
+const CRITERIA = {
+  // As a list, because that is what the program gets: no shell reads it.
+  command: ({ run, directory, timeoutSeconds }) => [`    runs ${JSON.stringify(run)}`, `    in ${directory ? `${directory}/` : "the project's root"}, for at most ${count(timeoutSeconds, "second")}`],
+  file: ({ path }) => [`    there is a file ${path}`], manual: () => ["    you say so"],
+};
+/** All that a task says, and nothing shortened: a person agrees to it. */
+function taskLines({ title, priority, objective, inputs, allowedChanges, criteria, dependencies, limits }) {
+  return [
+    `${oneLine(title)}${priority === "normal" ? "" : `  (${priority} priority)`}`, ...quotedLines(objective),
+    ...(inputs.length > 0 ? listed("Needs these files", inputs) : []),
+    ...listed("May change", allowedChanges.map((path) => (path === "./" ? "./  the whole project, but not .git, .studio or files that usually hold secrets" : path))),
+    ...(criteria.length > 0 ? ["Done when:", ...criteria.flatMap((criterion) => [`  ${criterion.criterionId}: ${oneLine(criterion.description)}`, ...CRITERIA[criterion.kind](criterion)])] : ["Done when: none"]),
+    ...(dependencies.length > 0 ? listed("Depends on", dependencies.map(({ taskId, type, artifactKind }) => `${type} ${artifactKind ? `the ${artifactKind} of ` : ""}${taskId}`)) : []),
+    limits ? `Limits: ${count(limits.attempts, "attempt")}, ${count(limits.minutes, "minute")} and ${count(limits.tokens, "token")} for all of them together` : "Limits: none",
+  ];
+}
+const openLines = ({ lacks, waitsFor, state }) => [
+  ...(lacks.length > 0 && state === "draft" ? listed("Before it can be released, it needs", lacks.map((name) => LACKS[name])) : []),
+  ...(waitsFor.length > 0 ? listed(["draft", "blocked", "cancelled"].includes(state) ? "Waits for" : "Stands on what is not there any more", waitsFor.map(waitLine)) : []),
+];
+/** Said before anything changes, because nobody else says it to those tasks. */
+const dependentLines = (dependents) => (dependents.length > 0
+  ? listed("Tasks that depend on this one", dependents.map((task) => `${taskName(task)}  ${task.before === task.after ? `stays ${task.after}` : `${task.before} → ${task.after}`}`)) : []);
+const AGREED = "Its commands run later without another question, just as they are shown and with all your rights. What they start may have changed by then, such as a script that they name.";
+function taskChangeResult(change, done) {
+  const { status, isWritten, taskId, state, previous, revision, content, lacks, cycle, isNewContract, dependents } = change;
+  const refusal = cycle ? listed("Refused, because these tasks would wait for each other in a circle", cycle.map(taskName)) : listed("Refused. It needs", lacks.map((name) => LACKS[name]));
+  const isRelease = previous === "draft" && state !== "draft" && state !== "cancelled";
+  const lines = status === "refused" ? [...refusal, "Nothing changed."] : [
+    `${taskId ?? "A new task"}  revision ${revision}, ${previous === null || previous === state ? state : `${previous} → ${state}`}`, ...taskLines(content), ...(state === "cancelled" ? [] : openLines(change)),
+    ...(status === "unchanged" ? ["Nothing changed."] : [
+      ...(isNewContract && previous !== "draft" ? ["What you agreed to and what was proved for the revision before does not count for this one. The old revision stays readable."] : []),
+      ...(isRelease && content.criteria.some(({ kind }) => kind === "command") ? [AGREED] : []), ...dependentLines(dependents), isWritten ? done : PREVIEWED,
+    ]),
+  ];
+  return { code: status === "refused" ? 1 : 0, json: { change }, lines };
+}
+const listedTaskLines = (task) => [`${taskName(task)}  ${task.state}`, ...openLines(task).map((line) => `  ${line}`)];
+const changeOptions = (taskId, { studio, project = null, revision, apply }) => ({ studioRoot: studio, projectId: project, taskId, revision: Number(revision), by: "human", apply });
+const isTaskChange = ([task], { revision }) => isId("task", task) && /^[1-9]\d{0,8}$/.test(revision);
+function taskDeletionResult(deletion) {
+  const { status, isWritten, task } = deletion;
+  const lines = status === "unchanged" ? ["It was deleted before. Nothing changed."] : [
+    `${isWritten ? "Deleted for good" : "This would delete for good"}: ${oneLine(task.title)}, with ${count(task.revisions, "revision")}, of ${task.projectId}.`, ...dependentLines(task.dependents),
+    "Backups you made before still hold it, but restoring one does not bring it back. A file that you wrote it from is not touched.", ...(isWritten ? [] : [PREVIEWED]),
+  ];
+  return { code: 0, json: { deletion }, lines };
+}
+function taskRestoringResult(restoring) {
+  const { isWritten, tasks, deleted, missing, older, replaced } = restoring;
+  const list = (title, ids) => (ids.length > 0 ? [title, ...some(ids, (id) => id)] : []);
+  return {
+    code: 0, json: { restoring },
+    lines: [
+      `The backup is sound. There ${isWritten ? "are" : "would be"} ${count(tasks, "task")}.`, ...list("Deleted since the backup, so not restored:", deleted),
+      ...list(`Not in the backup, so ${isWritten ? "no longer here" : "they would go"}:`, missing ?? []),
+      ...list(`Changed since the backup, so ${isWritten ? "as they were then" : "they would be as they were then"}, also what was cancelled since:`, older ?? []),
+      ...(missing === null ? ["What is there now cannot be read, so this cannot say what the backup lacks."] : []), isWritten ? REPLACED[replaced] : PREVIEWED,
+    ],
+  };
+}
 
 const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
 const ACTIONS = ["publish", "lifecycle"];
@@ -1010,12 +1106,90 @@ const COMMANDS = {
       };
     },
   },
+  "task create": {
+    operands: 0, needs: ["from", "project", "studio"], may: ["apply"],
+    run: async (_, { studio, project, from, apply }) => taskChangeResult(await createTask({ studioRoot: studio, projectId: project, by: "human", task: await readTaskFile(from), apply }), "Written down."),
+  },
+  "task revise": {
+    operands: 1, needs: ["from", "revision", "studio"], may: ["project", "apply"], check: isTaskChange,
+    run: async ([taskId], options) => taskChangeResult(await reviseTask({ ...changeOptions(taskId, options), task: await readTaskFile(options.from) }), "Written down."),
+  },
+  "task ready": {
+    operands: 1, needs: ["revision", "studio"], may: ["project", "apply"], check: isTaskChange,
+    run: async ([taskId], options) => taskChangeResult(await releaseTask(changeOptions(taskId, options)), "Released. Nothing runs yet: this version of Studio cannot do that."),
+  },
+  "task cancel": {
+    operands: 1, needs: ["revision", "studio"], may: ["project", "apply"], check: isTaskChange,
+    run: async ([taskId], options) => taskChangeResult(await cancelTask(changeOptions(taskId, options)), "Cancelled."),
+  },
+  "task delete": {
+    operands: 1, needs: ["revision", "studio"], may: ["apply"], check: isTaskChange,
+    run: async ([taskId], options) => taskDeletionResult(await deleteTask(changeOptions(taskId, options))),
+  },
+  "task show": {
+    operands: 1, needs: ["studio"], may: ["project", "yaml"],
+    check: ([task]) => isId("task", task),
+    async run([taskId], { studio, project = null, yaml }) {
+      const task = await readTask({ studioRoot: studio, projectId: project, taskId });
+      const { projectId, revision, state, content, dependents } = task;
+      return {
+        code: 0, json: { task }, lines: yaml ? [taskFileOf(content).trimEnd()] : [
+          `${taskId}  revision ${revision}, ${state}  ${projectId}`, ...taskLines(content), ...openLines(task),
+          ...(dependents.length > 0 ? listed("Tasks that depend on this one", dependents.map((other) => `${taskName(other)}  ${other.state}`)) : []),
+        ],
+      };
+    },
+  },
+  "task list": {
+    operands: 0, needs: ["studio"], may: ["project"],
+    async run(_, { studio, project = null }) {
+      const tasks = await listTasks({ studioRoot: studio, projectId: project });
+      return { code: 0, json: { tasks }, lines: tasks.length > 0 ? tasks.map((task) => `${taskName(task)}  ${task.state}, revision ${task.revision}${project === null ? `  ${task.projectId}` : ""}`) : ["There is no task."] };
+    },
+  },
+  "task order": {
+    operands: 0, needs: ["project", "studio"], may: [],
+    async run(_, { studio, project }) {
+      const order = await orderTasks({ studioRoot: studio, projectId: project });
+      const { ready, later } = order;
+      return {
+        code: 0, json: { order },
+        lines: [...(ready.length > 0 ? ["Could be started now, the first one first:", ...ready.map((task) => `  ${taskName(task)}`)] : ["Nothing could be started now."]), ...(later.length > 0 ? ["Not yet:", ...later.flatMap(listedTaskLines).map((line) => `  ${line}`)] : [])],
+      };
+    },
+  },
+  "task backup": {
+    operands: 0, needs: ["to", "studio"], may: [],
+    async run(_, { studio, to }) {
+      const manifest = await backupTasks({ studioRoot: studio, to });
+      return { code: 0, json: { manifest }, lines: [`Backed up and checked: ${manifest.sizeBytes} bytes, ${manifest.digest}. Keep the file and its .manifest.json together.`] };
+    },
+  },
+  "task restore": {
+    operands: 1, needs: ["replaced", "studio"], may: ["apply"],
+    run: async ([backup], { studio, replaced, apply }) => taskRestoringResult(await restoreTasks({ studioRoot: studio, backup, replaced, apply })),
+  },
+  "task upgrade": {
+    operands: 0, needs: ["to", "studio"], may: ["apply"],
+    run: async (_, { studio, to, apply }) => upgradeResult(await upgradeTasks({ studioRoot: studio, to, apply }), "tasks"),
+  },
+  "task new-log": {
+    operands: 0, needs: ["studio"], may: ["apply"],
+    async run(_, { studio, apply }) {
+      const { status, isWritten } = await beginNewTaskLog({ studioRoot: studio, apply });
+      return {
+        code: 0, json: { status, isWritten },
+        lines: status === "unchanged" ? ["The log of the deleted tasks is there. Nothing changed."]
+          : ["What was deleted before is not known any more, so an older backup, or this database if it is one, can bring it back. Look at: studio task list", isWritten ? "A new log begins." : PREVIEWED],
+      };
+    },
+  },
 };
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "include", "lock", "exclude", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
@@ -1058,6 +1232,7 @@ export async function main(args, { out, err }) {
     const known = toStudioError(error).toPublic();
     if (request.json) out(visible(`${JSON.stringify({ ok: false, error: known }, null, 2)}\n`));
     else err(visible(`${errorText(known)}\n`));
-    return ["IDENTITY_CONFLICT", "DIRTY_CONFLICT", "PLAN_INVALID", "UNSATISFIABLE"].includes(known.code) ? 1 : 3;
+    const isTaskFile = known.code === "INVALID_SCHEMA" && known.details.documentType === "Task";
+    return isTaskFile || ["IDENTITY_CONFLICT", "DIRTY_CONFLICT", "PLAN_INVALID", "UNSATISFIABLE"].includes(known.code) ? 1 : 3;
   }
 }

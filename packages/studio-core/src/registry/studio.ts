@@ -8,7 +8,7 @@ import { StudioError } from "#protocol/errors.ts";
 import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
 import { createId } from "#protocol/ids.ts";
 import type { StudioManifest } from "#protocol/studio.ts";
-import { ensureDirectory, fileError, publishFile, temporaryPath } from "#storage/files.ts";
+import { alreadyThere, ensureDirectory, fileError, publishFile, temporaryPath } from "#storage/files.ts";
 
 const STUDIO_FILE = "studio.yaml";
 const MAX_STUDIO_BYTES = 64 * 1024;
@@ -18,7 +18,6 @@ const LIBRARY_DIRECTORIES = ["assets", "knowledge", "skills", "templates", "bund
 async function assertFree(directory: string, name: string): Promise<void> {
   if ((await resolveInsideRoot(directory, name)).type !== "missing") throw alreadyThere(name);
 }
-export const alreadyThere = (name: string) => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "file.exists" }] }, { message: `There is a ${name} here already. Nothing was changed.` });
 
 /** A document as YAML that reads back. */
 export function yamlOf<T extends DocumentType>(type: T, document: DocumentOf<T>): string {
