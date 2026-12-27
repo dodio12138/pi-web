@@ -50,7 +50,9 @@ export async function workflowsPath({ page, base, folders, tabTo, browser }) {
   const visible = (locator) => locator.filter({ visible: true });
   const button = (name) => visible(panel.getByRole("button", { name, exact: typeof name === "string" }));
   const box = (name) => visible(panel.getByRole("checkbox", { name, exact: true }));
-  const row = (title, moment) => visible(panel.locator(`.studio-task${moment ? `[data-moment="${moment}"]` : ""}`, { hasText: title }));
+  // By its own title: another one's is in the row of what waits for it.
+  const rowIn = (at, title, moment) => visible(at.locator(`.studio-task${moment ? `[data-moment="${moment}"]` : ""}`).filter({ has: at.page().locator(".studio-name").getByText(title, { exact: true }) }));
+  const row = (title, moment) => rowIn(panel, title, moment);
   const said = (text) => visible(panel.getByText(text)).first().waitFor();
   const press = async (locator, key = "Enter") => { await locator.waitFor(); await tabTo(locator); await page.keyboard.press(key); };
   const on = (locator) => locator.and(page.locator('[aria-disabled="false"]'));
@@ -164,7 +166,7 @@ export async function workflowsPath({ page, base, folders, tabTo, browser }) {
   await visible(small.locator(".studio-steps .studio-fold-head", { hasText: PIER })).tap();
   await visible(small.locator(".studio-steps", { hasText: "It looks right" })).waitFor();
   await named("在这里生成草稿").tap();
-  await visible(small.locator('.studio-task[data-moment="waitsFor"]', { hasText: NETS })).waitFor();
+  await rowIn(small, NETS, "waitsFor").waitFor();
   for (const title of [PIER, NETS, BUOY]) assert.equal(await visible(small.getByRole("checkbox", { name: title, exact: true })).isChecked(), true, title);
   await fitsPhone(small);
   await tick(NETS).tap();
@@ -182,7 +184,7 @@ export async function workflowsPath({ page, base, folders, tabTo, browser }) {
   await named("返回").tap();
   await visible(small.getByRole("heading", { name: "一起开始 2 件", exact: true })).waitFor();
   await named("返回").tap();
-  await visible(small.locator(".studio-task", { hasText: PIER })).tap();
+  await rowIn(small, PIER).tap();
   await visible(small.locator(".studio-words .studio-link", { hasText: "Pier day" })).waitFor();
   await fitsPhone(small);
   assert.deepEqual((await asker(base, second)("tasks", { action: "list" })).rows.map(({ attempts }) => attempts.length), [0, 0, 0], "nothing has begun");
