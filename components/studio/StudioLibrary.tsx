@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton } from "../SettingsUi";
 import { CheckIcon, CloseIcon, PencilIcon, PlusIcon, SearchIcon, SpinnerIcon } from "../SidebarIcons";
+import { comersIn } from "./selection";
+import { Tick } from "./StudioKeepPick";
 import type { OpenedResource } from "./StudioPanel";
-import { Batches, Busy, ErrorText, KindIcon, kindLabel, LineForm, Notice, Scroller, StateMessage } from "./StudioParts";
+import { Batches, Busy, ErrorText, KindIcon, kindLabel, LineForm, Notice, Scroller, StateMessage, useTextDirection } from "./StudioParts";
 import { StudioResource } from "./StudioResource";
+import { neededText, SelectionBar } from "./StudioSelection";
 import { asClientError, studioApi, type BindingOverview, type ClientError, type FoundResource, type SearchReport, type StudioRelease } from "./studio-client";
-import { keyOf, suggestedFolder, typedFolder } from "./studio-view";
+import { keyOf, nameOf, suggestedFolder, typedFolder } from "./studio-view";
+import type { SelectionState } from "./useSelection";
 
 // The person's own collection, as this project may see it.
 
@@ -18,6 +22,11 @@ interface Props {
   bindings: readonly BindingOverview[];
   names: ReadonlyMap<string, string>;
   opened: OpenedResource | null;
+  /** Several at once. */
+  selection: SelectionState;
+  /** The page of what is chosen stands in the place of the list. */
+  isCovered: boolean;
+  onNext: () => void;
   /** Another number asks again: something has come in. */
   turn: number;
   /** What is not in it yet. */
@@ -33,7 +42,7 @@ interface Props {
   onAnnounce: (text: string) => void;
 }
 
-export function StudioLibrary({ cwd, isShown, bindings, names, opened, turn, drafts, onDraft, onNew, onNewVersion, onEmpty, onOpen, onChanged, onLearn, onAnnounce }: Props) {
+export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection, isCovered, onNext, turn, drafts, onDraft, onNew, onNewVersion, onEmpty, onOpen, onChanged, onLearn, onAnnounce }: Props) {
   const { t } = useI18n();
   const [text, setText] = useState("");
   const [kind, setKind] = useState<string | null>(null);
@@ -72,14 +81,16 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, turn, dra
     };
   }, [isShown, wanted, search, turn]);
 
-  const isListShown = isShown && opened === null;
+  const isListShown = isShown && opened === null && !isCovered;
+  const { chosen, trial } = selection;
+  const comers = useMemo(() => (trial ? comersIn(trial, (key) => trial.names[key] ?? nameOf(key, names)) : new Map<string, string[]>()), [trial, names]);
   // On opening, but not over a row that one comes back to; and not on a touch screen, where a keyboard would cover the list.
   const wasOpened = useRef(false);
   useEffect(() => {
-    if (opened) wasOpened.current = true;
+    if (opened || isCovered) wasOpened.current = true;
     else if (isListShown && wasOpened.current) wasOpened.current = false;
     else if (isListShown && !window.matchMedia?.("(pointer: coarse)").matches) inputRef.current?.focus();
-  }, [isListShown, opened]);
+  }, [isListShown, opened, isCovered]);
 
   const resources = report?.resources.filter((resource) => kind === null || resource.kind === kind) ?? [];
   const clear = () => {
@@ -130,12 +141,16 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, turn, dra
             ))}</ul>
           )}
           {/* A new search starts at the first batch again. */}
-          <ul key={`${wanted}:${kind ?? ""}`} className="studio-list">
+          <ul key={`${wanted}:${kind ?? ""}`} className="studio-list studio-select-list">
             <Batches items={resources}>{(resource) => (
-              <LibraryRow key={keyOf(resource)} cwd={cwd} resource={resource} isBound={bound.has(keyOf(resource))} onOpen={onOpen} onChanged={onChanged} onAnnounce={onAnnounce} />
+              <LibraryRow
+                key={keyOf(resource)} cwd={cwd} resource={resource} isBound={bound.has(keyOf(resource))} isChosen={chosen.has(keyOf(resource))} neededBy={comers.get(keyOf(resource))}
+                onToggle={() => selection.toggle(keyOf(resource), resource)} onOpen={onOpen} onChanged={onChanged} onAnnounce={onAnnounce}
+              />
             )}</Batches>
           </ul>
         </Scroller>
+        {chosen.size > 0 && <SelectionBar selection={selection} onNext={onNext} />}
       </div>
       {opened && (
         <Scroller isShown={isShown}>
@@ -149,14 +164,19 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, turn, dra
   );
 }
 
-function LibraryRow({ cwd, resource, isBound, onOpen, onChanged, onAnnounce }: { cwd: string; resource: FoundResource; isBound: boolean; onOpen: Props["onOpen"]; onChanged: Props["onChanged"]; onAnnounce: Props["onAnnounce"] }) {
+function LibraryRow({ cwd, resource, isBound, isChosen, neededBy, onToggle, onOpen, onChanged, onAnnounce }: Pick<Props, "cwd" | "onOpen" | "onChanged" | "onAnnounce"> & {
+  resource: FoundResource; isBound: boolean; isChosen: boolean; /** By name, for one that comes along with what is chosen. */ neededBy: readonly string[] | undefined; onToggle: () => void;
+}) {
+  const { t } = useI18n();
+  const dir = useTextDirection();
   const key = keyOf(resource);
   const { name, description, version, kind, slug } = resource;
   return (
     <li>
       <AddResource
         cwd={cwd} resourceKey={key} name={name} kind={kind} slug={slug} isBound={isBound} isCompact onChanged={onChanged} onAnnounce={onAnnounce}
-        lead={(
+        lead={(<>
+          {isBound ? <span className="studio-tick" /> : <Tick label={name} state={isChosen || (neededBy !== undefined && "mixed")} onChange={onToggle} />}
           <button type="button" className="studio-row-main" data-studio-focus={`row:${key}`} onClick={() => onOpen({ key, version })}>
             <KindIcon kind={kind} />
             <span className="studio-row-text">
@@ -164,10 +184,11 @@ function LibraryRow({ cwd, resource, isBound, onOpen, onChanged, onAnnounce }: {
                 <span className="studio-name" dir="auto">{name}</span>
                 <span className="studio-meta"><span dir="ltr">{version}</span></span>
               </span>
-              {description && <span className="studio-description" dir="auto">{description}</span>}
+              {/* In the place of the description, so that no row grows under the pointer. */}
+              {!isChosen && neededBy && neededBy.length > 0 ? <span className="studio-description" dir={dir}>{neededText(neededBy, t)}</span> : description && <span className="studio-description" dir="auto">{description}</span>}
             </span>
           </button>
-        )}
+        </>)}
       />
     </li>
   );

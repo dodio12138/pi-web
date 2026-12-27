@@ -181,7 +181,7 @@ await permit();                                           // 使用读到的内�
 
 ```ts
 import {
-  adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, previewResolution, readAppliedSkills, readProjectFiles, readProjectOverview, recoverChanges, recoverProject, unbindResource, withProjectLock,
+  addSelection, adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, previewResolution, readAppliedSkills, readProjectFiles, readProjectOverview, recoverChanges, recoverProject, trySelection, unbindResource, withProjectLock,
 } from "studio-core/project";
 
 const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
@@ -191,6 +191,9 @@ await readProjectOverview({ studioRoot, store, projectId, directory }); // 每�
 const change = await bindResource({ studioRoot, store, projectId, target: { libraryId, resourceId } }); // 只预览；apply: true 才写
 if (change.status === "refused") change.yaml;                     // 不能安全地改，由人放进 project.yaml
 await unbindResource({ studioRoot, projectId, target, apply: true }); // 资源已经读不到时也能用
+const selection = { studioRoot, store, projectId, solver, selected: [{ target }, { target: asset, mountPath: "assets/hero" }] };
+const trial = await trySelection(selection);                      // 几个一起选会怎样：chosen、along（带上什么、谁需要）、offered（没带的可选依赖）、refused；什么都不写
+if (trial.digest) await addSelection({ ...selection, digest: trial.digest }); // 一次全部绑定；与试的时候不同就是 PLAN_STALE
 
 const options = { studioRoot, store, projectId, mode: { type: "install" }, solver };
 const { result, slugs, releases, problems, plan } = await previewApply(options); // 什么都不写；只要解析结果时用 previewResolution
@@ -562,6 +565,7 @@ npm run --silent studio -- project list --studio <根目录>                    
 npm run --silent studio -- project grant <读者的项目 ID> --reads <对方的项目 ID> [--expires 2030-01-31T00:00:00Z] --studio <根目录>
 npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
 npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--range <范围>] [--pin | --no-pin] [--feature <名称>]… [--mount <路径>] [--apply]
+npm run --silent studio -- project select <项目 ID> <库 ID>/<资源 ID>… --studio <根目录> [--into <库 ID>/<资源 ID>=<目录>]… [--feature <库 ID>/<资源 ID>=<名称>]… [--digest <摘要> --apply]   # 几个一起选：带上什么、哪里不合；加 --apply 一次全部绑定
 npm run --silent studio -- project unbind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--apply]
 npm run --silent studio -- project recover <项目 ID> --studio <根目录>                          # 撤回或收尾被中断的改动
 npm run --silent studio -- project register --root <目录> --adopt --studio <根目录> [--apply]    # 别的 Studio 的项目
@@ -638,7 +642,7 @@ npm run --silent studio -- task upgrade --to <目录> --studio <根目录> [--ap
 npm run --silent studio -- task new-log --studio <根目录> [--apply]                                 # 只在 .studio/local/tasks 丢失时用
 ```
 
-都可以加 `--json`。`project bind`、`unbind`、`recover`、`export`、`resolve` 和 `apply` 都可以加 `--at <目录>`，用那个目录里的项目文件，而不是登记的位置。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
+都可以加 `--json`。`project bind`、`select`、`unbind`、`recover`、`export`、`resolve` 和 `apply` 都可以加 `--at <目录>`，用那个目录里的项目文件，而不是登记的位置。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
 
 `source approve` 加 `--project`，库就是这个项目私有的，否则所有项目共享，以后不能改。`registry search` 和 `registry show` 加 `--project`，看到的就是这个项目能看到的；不加时看到全部。
 

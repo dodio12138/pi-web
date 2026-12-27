@@ -4,7 +4,8 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
 import type { NoteKind, NoteState } from "@/packages/studio-core/src/context/index";
 import type { StudioId } from "@/packages/studio-core/src/index";
-import type { AppliedSkills, BindingChange, PreviewApplyOptions, ProjectPreview } from "@/packages/studio-core/src/project/index";
+import type { CatalogMemory } from "@/packages/studio-core/src/registry/index";
+import type { AppliedSkills, BindingChange, PreviewApplyOptions, ProjectPreview, SelectionOptions, SelectionTrial } from "@/packages/studio-core/src/project/index";
 import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
 import { readSessionHeader, resolveSessionPath } from "./session-reader";
@@ -75,6 +76,7 @@ const Words = strict({
 const Expected = Type.Integer({ minimum: 1 });
 const Digest = Type.String({ pattern: "^sha256:[0-9a-f]{64}$" });
 const Id = Type.String({ minLength: 1, maxLength: 64 });
+const SELECTION = { cwd: Text, selected: Type.Array(strict({ resource: Key, features: Type.Optional(Type.Array(Text, { maxItems: 1000 })), mountPath: Type.Optional(Text) }), { minItems: 1, maxItems: 200 }) };
 const Said = Type.Optional(Type.String({ minLength: 1, maxLength: 4000 }));
 const task = <Action extends TaskQuery["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, action: Type.Literal(action), ...properties });
 /** What a person decides about a task. `request` is an ID for just this, so that sending it again does it once. */
@@ -108,6 +110,7 @@ const REQUESTS = {
     range: Type.Optional(Text), isPinned: Type.Optional(Type.Boolean()), features: Type.Optional(Type.Array(Text, { maxItems: 1000 })), mountPath: Type.Optional(Text),
   })),
   unbind: Compile(strict({ cwd: Text, resource: Key, apply: Type.Boolean() })),
+  select: Compile(Type.Union([strict({ ...SELECTION, apply: Type.Literal(false) }), strict({ ...SELECTION, apply: Type.Literal(true), digest: Digest })])),
   preview: Compile(PreviewRequest),
   session: Compile(Type.Union([
     strict({ cwd: Text, session: HostId, action: Type.Literal("add"), apply: Type.Boolean(), move: Type.Optional(Type.Boolean()), restart: Type.Optional(Type.Boolean()) }),
@@ -303,6 +306,38 @@ export async function unbindStudioResource(settings: StudioSettings, body: unkno
   return bindingAnswer(await core.unbindResource({ ...place, apply, target: core.parseResourceKey(resource) }));
 }
 
+/** Trials come one after the other, and each would read the whole catalog again. */
+const lastCatalog: CatalogMemory = {};
+
+/** What a trial says, without the lock that it came to: of what is chosen and comes along, also what a person should see before having it. */
+const trialBody = ({ digest, present, refused, chosen, along, offered, names, problems, releases, result }: SelectionTrial) => {
+  const told = new Set([...chosen, ...along].map(({ resource: { libraryId, resourceId } }) => `${libraryId}/${resourceId}`));
+  return {
+    digest, present, refused, chosen, along, offered, names, problems, releases: summariesOf(releases).filter(({ libraryId, resourceId }) => told.has(`${libraryId}/${resourceId}`)),
+    failure: result.status === "failed" ? result : null,
+  };
+};
+
+/**
+ * Several resources at once (M5-ADR-0073): what they come to, which ends with
+ * the request, or binding all of them, which does not. Whoever does not get the
+ * answer to that sends the same again: once they are bound it is `unchanged`.
+ */
+export async function selectStudioResources(settings: StudioSettings, body: unknown, signal: AbortSignal): Promise<StudioAnswer> {
+  const { cwd, selected, ...request } = parse(REQUESTS.select, body);
+  const { core, place } = await openProject(settings, cwd);
+  const options: SelectionOptions = {
+    ...place, memory: lastCatalog, solver: core.processSolver({ command: studioSolver(settings).path }),
+    selected: selected.map(({ resource, ...given }) => ({ ...given, target: core.parseResourceKey(resource) })),
+  };
+  if (!request.apply) {
+    const trial = trialBody(await core.trySelection({ ...options, signal }));
+    return trial.failure ? { status: 422, body: { error: trial.failure.error, ...trial } } : { body: trial };
+  }
+  const { status, error, yaml } = await core.addSelection({ ...options, digest: request.digest });
+  return error ? { status: studioErrorStatus(error), body: { error, change: { status, yaml } } } : { body: { status } };
+}
+
 // Plans
 
 async function planOptions(settings: StudioSettings, { cwd, mode = "install", targets, choices }: Static<typeof PreviewRequest>) {
@@ -316,10 +351,10 @@ async function planOptions(settings: StudioSettings, { cwd, mode = "install", ta
 }
 
 /** As `studio resolve --preview --json`, and of each chosen release what a person should see before using it. */
-const previewBody = ({ result, slugs, problems, plan, releases }: ProjectPreview) => ({
-  result, slugs, problems, plan,
-  releases: releases.map(({ lifecycle, manifest: { identity: { libraryId, resourceId }, version, metadata: { name }, license, permissionsRequested } }) => ({ libraryId, resourceId, version, name, lifecycle, license, permissionsRequested })),
-});
+const previewBody = ({ result, slugs, problems, plan, releases }: ProjectPreview) => ({ result, slugs, problems, plan, releases: summariesOf(releases) });
+function summariesOf(releases: ProjectPreview["releases"]) {
+  return releases.map(({ lifecycle, manifest: { identity: { libraryId, resourceId }, version, metadata: { name }, license, permissionsRequested } }) => ({ libraryId, resourceId, version, name, lifecycle, license, permissionsRequested }));
+}
 
 export async function previewStudioPlan(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {
   const { core, options } = await planOptions(settings, parse(REQUESTS.preview, body));

@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createStudio, longChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
+import { selectFolders, selectPath } from "./studio-select.mjs";
 import { shotFolders, studioShots } from "./studio-shots.mjs";
 import { emptyFolder, tasksModel, tasksPath } from "./studio-tasks.mjs";
 
@@ -42,6 +43,7 @@ try {
   const work = emptyFolder(place);
   writeSession(agentDir, "work", work);
   const folders = libraryFolders(place, agentDir);
+  const choosing = selectFolders(place, agentDir);
   forShots = shotFolders(place, agentDir);
   const chatFile = writeSession(agentDir, "long", game, longChat());
   const chatBytes = readFileSync(chatFile);
@@ -361,6 +363,7 @@ try {
 
   await tasksPath({ page, base, folder: work, requests, tabTo, browser });
   await libraryPath({ page, base, place, studioRoot, folders, tabTo, browser });
+  await selectPath({ page, base, place, studioRoot, folders: choosing, tabTo, browser });
   await page.goto(`${base}/?session=long`);
   await toggle("project").click();
 

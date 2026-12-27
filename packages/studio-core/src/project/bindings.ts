@@ -13,6 +13,7 @@ import { bindingsYaml, replaceManifest, withBindings } from "#project/manifest-e
 import { policyOf } from "#project/policy.ts";
 import { readCatalogSnapshot, type CatalogOptions } from "#registry/snapshot.ts";
 import { RangeCache, incompleteness, newChoices, type Candidate } from "#resolver/domain.ts";
+import type { CatalogSnapshot } from "#resolver/types.ts";
 
 export interface BindingChange {
   /** `unchanged`: project.yaml says so already. `refused`: writing it could lose something that a person wrote there. */
@@ -38,22 +39,29 @@ function bindingOf({ bindings }: ProjectManifest, target: ResourceKey): Binding 
   });
 }
 
-async function change(file: ManifestFile, previous: Binding | null, binding: Binding | null, apply: boolean): Promise<BindingChange> {
-  if (canonicalize(previous) === canonicalize(binding)) return { status: "unchanged", isWritten: false, previous, binding };
-  const { bindings } = file.manifest;
-  const wanted = binding && !previous ? [...bindings, binding] : bindings.flatMap((known) => (known !== previous ? [known] : binding ? [binding] : []));
+/** Puts these bindings into project.yaml, in one step. Answers with the reason, and all of them as YAML, where a program cannot do that without a loss. */
+export async function writeBindings(file: ManifestFile, wanted: Binding[], apply: boolean): Promise<{ error: PublicError; yaml: string } | null> {
   const next = withBindings(file, wanted);
   if (!next) {
     const error = new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "/bindings", rule: "bindings.handWritten" }] }, {
       message: "The bindings in project.yaml are not written as this command writes them, so it could lose something there, such as a comment. Nothing was changed.",
     });
-    return { status: "refused", isWritten: false, previous, binding, error: error.toPublic(), yaml: bindingsYaml(wanted) };
+    return { error: error.toPublic(), yaml: bindingsYaml(wanted) };
   }
   if (apply) await replaceManifest(file, next);
-  return { status: "changed", isWritten: apply, previous, binding };
+  return null;
 }
 
-export interface BindOptions extends CatalogOptions, ProjectPlace {
+async function change(file: ManifestFile, previous: Binding | null, binding: Binding | null, apply: boolean): Promise<BindingChange> {
+  if (canonicalize(previous) === canonicalize(binding)) return { status: "unchanged", isWritten: false, previous, binding };
+  const { bindings } = file.manifest;
+  const wanted = binding && !previous ? [...bindings, binding] : bindings.flatMap((known) => (known !== previous ? [known] : binding ? [binding] : []));
+  const refused = await writeBindings(file, wanted, apply);
+  return refused ? { status: "refused", isWritten: false, previous, binding, ...refused } : { status: "changed", isWritten: apply, previous, binding };
+}
+
+/** What a person says of a binding. */
+export interface WantedBinding {
   target: ResourceKey;
   /** `^` of the best release that could be chosen now, unless given or bound already. */
   range?: string;
@@ -62,6 +70,8 @@ export interface BindOptions extends CatalogOptions, ProjectPlace {
   features?: string[];
   /** Where an asset or a template goes, relative to the project. */
   mountPath?: string;
+}
+export interface BindOptions extends CatalogOptions, ProjectPlace, WantedBinding {
   /** Without it project.yaml is only read. */
   apply?: boolean;
 }
@@ -87,15 +97,8 @@ function noRelease(releases: readonly Candidate[], range: string | undefined): S
   return new StudioError("UNSATISFIABLE", { reason: "version" }, { message: message.length > 500 ? `${message.slice(0, 499)}…` : message });
 }
 
-/**
- * Binds a resource that the project may read, or changes its binding: then only
- * what is given changes. What the project may not see is the same error as what
- * is not there.
- */
-export async function bindResource({ studioRoot, store, projectId, at, target, range, isPinned, features, mountPath, apply = false }: BindOptions): Promise<BindingChange & { slug: string; kind: ResourceKind }> {
-  const file = await readManifestFile({ studioRoot, projectId, at });
-  const { manifest } = file;
-  const { snapshot } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId });
+/** The binding that a resource gets, or the one it has with what is given changed, and the best version that could be newly chosen. What the project may not see is the same error as what is not there. */
+export function bindingFor(snapshot: CatalogSnapshot, manifest: ProjectManifest, { target, range, isPinned, features, mountPath }: WantedBinding): { previous: Binding | null; binding: Binding; slug: string; kind: ResourceKind; best: string | null } {
   const reason = snapshot.sources.some(({ libraryId }) => libraryId === target.libraryId) ? incompleteness(snapshot, target.libraryId) : null;
   if (reason) throw new StudioError("SOURCE_INCOMPLETE", { reason }, { message: "Not everything in this library can be read, so nobody can say which releases there are." });
   const releases = newChoices(snapshot, manifest, target);
@@ -114,6 +117,15 @@ export async function bindResource({ studioRoot, store, projectId, at, target, r
   });
   const ranges = new RangeCache();
   if (range !== undefined && !choices.some(({ version }) => ranges.matches(version, range))) throw noRelease(releases, range);
+  return { previous, binding, slug, kind, best: choices[0]?.version ?? null };
+}
+
+/** Binds a resource that the project may read, or changes its binding: then only what is given changes. */
+export async function bindResource({ studioRoot, store, projectId, at, apply = false, ...wanted }: BindOptions): Promise<BindingChange & { slug: string; kind: ResourceKind }> {
+  const file = await readManifestFile({ studioRoot, projectId, at });
+  const { manifest } = file;
+  const { snapshot } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId });
+  const { previous, binding, slug, kind } = bindingFor(snapshot, manifest, wanted);
   return { ...await change(file, previous, binding, apply), slug, kind };
 }
 

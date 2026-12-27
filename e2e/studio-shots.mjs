@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { writeSession } from "./studio-fixtures.mjs";
+import { createChoice, writeSession } from "./studio-fixtures.mjs";
 
 const isWanted = Boolean(process.env.CI || process.env.STUDIO_SHOTS);
 const PIXEL = { "pi-skin": "pixel", "pi-theme": "starward" };
@@ -33,6 +33,9 @@ export function shotFolders(place, agentDir) {
     git("add", ".");
     git("commit", "--quiet", "-m", "灯塔");
     writeSession(agentDir, `shot-${name}`, folder);
+    const choosing = join(place, "shots", name, "港口");
+    mkdirSync(choosing);
+    writeSession(agentDir, `choice-${name}`, choosing);
     return [name, folder];
   }));
 }
@@ -116,6 +119,36 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await button("返回").click();
       await button("返回").click();
       await shot("library");
+
+      // Several at once: three of which two need a fourth, then two that never go together.
+      const choice = join(place, "shots", name, "choice");
+      const { names } = await createChoice(choice, "zh");
+      await send("settings", "PUT", { studioRoot: choice });
+      await send("project", "POST", { cwd: join(place, "shots", name, "港口"), action: "create", name: "港口" });
+      await open(`choice-${name}`);
+      await view(1);
+      for (const one of ["painter", "waves", "harbour"]) await tick(names[one]).click();
+      await panel.getByText("带上 1 项").filter({ visible: true }).first().waitFor();
+      await shot("choosing");
+      await button("下一步").click();
+      await panel.getByText("一起带上").waitFor();
+      await shot("chosen");
+      await button(`带上: ${names.lamps}`).click();
+      await button(`去掉: ${names.lamps}`).waitFor();
+      await button(/^放在项目的哪个文件夹/).click();
+      await shot("lamps-and-folder");
+      await page.keyboard.press("Escape");
+      await button("返回").click();
+      for (const one of ["waver", "folder"]) await tick(names[one]).click();
+      await panel.getByText(/^这样放不到一起/).filter({ visible: true }).first().waitFor();
+      await shot("not-together-in-the-list");
+      await button("下一步").click();
+      await panel.getByText("合不到一起").first().waitFor();
+      await shot("not-together");
+      await button(`去掉: ${names.folder}`).click();
+      await panel.locator('[data-studio-focus="select-add"][aria-disabled="false"]').click();
+      await button("应用").waitFor();
+      await shot("preview-of-them");
 
       // The task on the phone that the test has just accepted.
       await send("settings", "PUT", { studioRoot });

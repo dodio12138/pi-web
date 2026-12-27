@@ -4,10 +4,11 @@
 
 import { StudioError } from "#protocol/errors.ts";
 import { formatResourceKey, type ResourceKey } from "#protocol/ids.ts";
+import type { ResourceManifest } from "#protocol/manifest.ts";
 import type { ProjectManifest } from "#protocol/project.ts";
 import { readProjectFiles, type ProjectFiles, type ProjectPlace } from "#project/files.ts";
 import { policyOf } from "#project/policy.ts";
-import { readCatalogSnapshot, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
+import { readCatalogSnapshot, type CatalogOptions, type SnapshotProblem, type SnapshotReport } from "#registry/snapshot.ts";
 import { resolveProject, type ResolveOptions } from "#resolver/resolve.ts";
 import type { CatalogSnapshot, ResolveMode, ResolveResult, SnapshotRelease } from "#resolver/types.ts";
 
@@ -35,27 +36,32 @@ function modeOf({ bindings }: ProjectManifest, mode: PreviewMode): ResolveMode {
   return { type: "update", bindings: bindings.filter(({ target }) => wanted.includes(formatResourceKey(target))).map(({ bindingId }) => bindingId) };
 }
 
-/** From the project's own snapshot, so whatever it cannot read stays without a name. */
-function slugsIn(result: ResolveResult, chosen: readonly SnapshotRelease[], { releases }: CatalogSnapshot): Record<string, string> {
+/** What each resource that is mentioned anywhere in `about` is called. From the project's own snapshot, so whatever it cannot read stays without a name. */
+export function namesIn(about: unknown, chosen: readonly SnapshotRelease[], { releases }: CatalogSnapshot, nameOf: (manifest: ResourceManifest) => string): Record<string, string> {
   const mentioned = new Set<string>();
-  // Wherever in the result a resource stands, now or in a later version of it.
-  JSON.stringify(result, (_, value: Partial<ResourceKey> | null) => {
+  // Wherever in it a resource stands, now or in a later version of it.
+  JSON.stringify(about, (_, value: Partial<ResourceKey> | null) => {
     if (value?.libraryId && value.resourceId) mentioned.add(formatResourceKey(value as ResourceKey));
     return value;
   });
   // A resource may be renamed: the chosen release says its name, or else the latest one.
-  const names = new Map([...releases, ...chosen].map(({ manifest: { identity } }) => [formatResourceKey(identity) as string, identity.slug]));
+  const names = new Map([...releases, ...chosen].map(({ manifest }) => [formatResourceKey(manifest.identity) as string, nameOf(manifest)]));
   return Object.fromEntries([...names].filter(([key]) => mentioned.has(key)));
 }
+export const slugOf = ({ identity: { slug } }: ResourceManifest): string => slug;
 
 /** Resolves what project.yaml and project.lock.yaml say now. Writes nothing. */
 export const previewResolution = async (options: PreviewResolutionOptions): Promise<ResolutionPreview> => resolveFiles(options, await readProjectFiles(options.studioRoot, options.projectId, options.at));
 
 /** The same for what these files held when the caller read them. */
-export async function resolveFiles({ studioRoot, store, projectId, mode, solver, signal }: PreviewResolutionOptions, { manifest, lock }: Pick<ProjectFiles, "manifest" | "lock">): Promise<ResolutionPreview> {
-  const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId });
-  const result = await resolveProject({ schemaVersion: 1, snapshot, manifest, lock, mode: modeOf(manifest, mode) }, { solver, signal });
+export async function resolveFiles({ studioRoot, store, projectId, mode, solver, signal }: PreviewResolutionOptions, files: Pick<ProjectFiles, "manifest" | "lock">): Promise<ResolutionPreview> {
+  return resolveWith(await readCatalogSnapshot({ studioRoot, store, policy: policyOf(files.manifest), projectId }), files, mode, { solver, signal });
+}
+
+/** The same with a catalog that the caller has read. */
+export async function resolveWith({ snapshot, problems }: SnapshotReport, { manifest, lock }: Pick<ProjectFiles, "manifest" | "lock">, mode: PreviewMode, options: ResolveOptions): Promise<ResolutionPreview> {
+  const result = await resolveProject({ schemaVersion: 1, snapshot, manifest, lock, mode: modeOf(manifest, mode) }, options);
   const instances = result.status === "resolved" ? result.lock.instances : [];
   const releases = instances.flatMap((instance) => snapshot.releases.find(({ manifest: { identity, version } }) => version === instance.version && formatResourceKey(identity) === formatResourceKey(instance)) ?? []);
-  return { result, slugs: slugsIn(result, releases, snapshot), releases, problems };
+  return { result, slugs: namesIn(result, releases, snapshot, slugOf), releases, problems };
 }

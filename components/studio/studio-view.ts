@@ -168,14 +168,17 @@ export function summaryOf({ result, releases }: StudioPreview, names: ReadonlyMa
   const resources = changes.map(({ resource, ...change }): PreviewResource => ({ key: keyOf(resource), name: nameOf(keyOf(resource), names), ...change }))
     .sort((a, b) => Number(b.direct) - Number(a.direct) || ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.name.localeCompare(b.name, "en"));
   const fresh = new Set(resources.filter(({ change }) => change !== "removed").map(({ key }) => key));
+  return { resources, ...askedOf(releases.filter((release) => fresh.has(keyOf(release)))) };
+}
+/** What a person should see of these releases before having them: each permission and unknown license once. */
+export function askedOf(releases: StudioPreview["releases"]): Pick<PreviewSummary, "permissions" | "unknownLicenses"> {
   const permissions = new Map<string, string[]>();
   const unknownLicenses: string[] = [];
   for (const release of releases) {
-    if (!fresh.has(keyOf(release))) continue;
     for (const permission of release.permissionsRequested) permissions.set(permission, [...(permissions.get(permission) ?? []), release.name]);
     if (release.license.status === "unknown") unknownLicenses.push(release.name);
   }
-  return { resources, permissions: [...permissions].map(([name, by]) => ({ name, resources: by })), unknownLicenses };
+  return { permissions: [...permissions].map(([name, by]) => ({ name, resources: by })), unknownLicenses };
 }
 
 const directoryOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -283,14 +286,14 @@ export const someNames = (names: readonly string[], limit = 3): string => {
   return known.length > limit ? `${known.slice(0, limit).join(", ")} +${known.length - limit}` : known.join(", ");
 };
 
-/** Why nothing could be chosen, one line for each fact that is part of it. */
-export function reasonsOf(result: StudioPreview["result"], names: ReadonlyMap<string, string>, t: Translate): string[] {
+/** Why nothing could be chosen, one line for each fact that is part of it. `chosen`: of these the project does not say anything yet. */
+export function reasonsOf(result: StudioPreview["result"], names: ReadonlyMap<string, string>, t: Translate, chosen?: { has(key: string): boolean }): string[] {
   if (result.status !== "failed" || !result.explanation) return [];
   const { roots, facts, cycle } = result.explanation;
   const name = (resource: Key) => nameOf(keyOf(resource), names);
   if (cycle) return [cycle.map(({ resource }) => name(resource)).join(" → ")];
   return [
-    ...roots.map(({ target, range, matching }) => t(matching.length > 0 ? "studio.why.root" : "studio.why.rootNone", { name: name(target), range, versions: someNames(matching) })),
+    ...roots.filter(({ target }) => !chosen?.has(keyOf(target))).map(({ target, range, matching }) => t(matching.length > 0 ? "studio.why.root" : "studio.why.rootNone", { name: name(target), range, versions: someNames(matching) })),
     ...facts.map((fact) => (fact.type === "excluded"
       ? t("studio.why.excluded", { name: name(fact.owner), versions: someNames(fact.versions), reason: fact.reason })
       : t(fact.type === "conflict" ? "studio.why.conflict" : "studio.why.needs", { name: name(fact.owner), target: name(fact.target), range: fact.range }))),

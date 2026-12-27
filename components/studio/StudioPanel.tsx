@@ -13,13 +13,15 @@ import { Busy, ErrorText, Scroller, StateMessage, WarningIcon } from "./StudioPa
 import { StudioPreviewView } from "./StudioPreview";
 import { StudioProjectList } from "./StudioProjectList";
 import { StudioResource } from "./StudioResource";
+import { StudioSelection } from "./StudioSelection";
 import { NEW_TASK, StudioTasks, TASK_LIST, type TaskPlace } from "./StudioTasks";
-import { asClientError, studioApi, type ClientError, type KeepDone, type PlanIntent, type StudioRelease } from "./studio-client";
+import { asClientError, studioApi, type ClientError, type KeepDone, type PlanIntent, type StudioPreview, type StudioRelease } from "./studio-client";
 import { forgetRun, resumeApply, startApply, useApplyRun } from "./studio-runs";
-import { folderName, gateOf, keyOf, waitingCount, type Gate } from "./studio-view";
+import { folderName, gateOf, keyOf, someNames, waitingCount, type Gate } from "./studio-view";
 import { refreshTasks, useTasks } from "./studio-watch";
 import { waitingKey } from "./task-view";
 import { useKeeps, type KeepPlace } from "./useKeeps";
+import { useSelection } from "./useSelection";
 import { isReady, useStudioProject } from "./useStudioProject";
 import "./studio.css";
 
@@ -30,8 +32,8 @@ import "./studio.css";
 const VIEWS = { project: "studio.project", library: "studio.library", context: "studio.context", tasks: "studio.tasks" } as const;
 type View = keyof typeof VIEWS;
 
-/** Where a person comes back to in the middle of something, also after a reload: a task, or what is to go into the library. */
-type Place = { view: "tasks"; place: TaskPlace } | { view: "library"; place: KeepPlace };
+/** Where a person comes back to in the middle of something, also after a reload: a task, what is to go into the library, or choosing there, in the list or on the page of what is chosen. */
+type Place = { view: "tasks"; place: TaskPlace } | { view: "library"; place: KeepPlace | "choosing" | "chosen" };
 const PLACE_KEY = "pi-web:studio-tasks";
 function savedPlace(cwd: string): Place | null {
   try {
@@ -74,6 +76,8 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
   const isApplying = run?.state === "running";
   const { project, error, preview, previewError, isLoading, reload } = useStudioProject(cwd, { active, isApplying });
   const [intent, setIntent] = useState<PlanIntent | null>(null);
+  /** What the preview begins with, until it has its own answer. */
+  const [known, setKnown] = useState<StudioPreview | null>(null);
   const [opened, setOpened] = useState<Record<View, OpenedResource | null>>({ project: null, library: null, context: null, tasks: null });
   const [wasLibraryShown, setLibraryShown] = useState(view === "library");
   const [learnt, setLearnt] = useState<ReadonlyMap<string, string>>(new Map());
@@ -145,7 +149,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
   // What goes into the library. When it is there, its own page has the next step.
   const [libraryTurn, setLibraryTurn] = useState(0);
   const [isLibraryEmpty, setLibraryEmpty] = useState<boolean | null>(null);
-  const keeps = useKeeps(cwd ?? "", saved?.view === "library" ? saved.place : null, (draft: KeepDraft, { resource, version }: KeepDone) => {
+  const keeps = useKeeps(cwd ?? "", saved?.view === "library" && typeof saved.place === "object" ? saved.place : null, (draft: KeepDraft, { resource, version }: KeepDone) => {
     setAnnouncement(t("studio.put.done", { name: draft.sent?.words.name ?? "", version }));
     setLibraryTurn((before) => before + 1);
     void reload();
@@ -155,7 +159,39 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     focusOn("add");
   });
   const { open: keeping, place: keepPlace } = keeps;
-  useEffect(() => { if (cwd && active) savePlace(cwd, view === "tasks" ? { view, place } : view === "library" && keepPlace ? { view, place: keepPlace } : null); }, [cwd, active, view, place, keepPlace]);
+
+  // Several resources at once. The page of what is chosen lies over the list, and under the details of one.
+  const selection = useSelection(cwd ?? "", bindings, active && view === "library" && !keeping);
+  const hasChosen = selection.chosen.size > 0;
+  const [isOnChosen, setOnChosen] = useState(saved?.view === "library" && saved.place === "chosen");
+  const isChosenShown = view === "library" && isOnChosen && hasChosen && !keeping && !opened.library;
+  // The project may have the last of them by now, from here or from elsewhere.
+  useEffect(() => { if (!hasChosen) setOnChosen(false); }, [hasChosen]);
+  const goChosen = (next: boolean) => {
+    focusOn(next ? "back" : "select-next");
+    setOnChosen(next);
+  };
+  // Whoever has gone on to something else meanwhile stays there.
+  const viewNow = useRef<View | null>(view);
+  useEffect(() => {
+    viewNow.current = view;
+    return () => { viewNow.current = null; };
+  }, [view]);
+  const addChosen = async () => {
+    const names = [...selection.chosen.values()].map(({ name }) => name);
+    const isAdded = await selection.add();
+    // Also when it is not: the project may be another one than this page knows.
+    void reload();
+    if (!isAdded) return;
+    setAnnouncement(t("studio.addedAnnounce", { name: someNames(names) }));
+    if (viewNow.current !== "library") return;
+    show("project");
+    // What was known is about the project without them.
+    openPreview({ mode: "install" }, null);
+  };
+
+  const libraryPlace = keepPlace ?? (hasChosen ? (isOnChosen ? "chosen" : "choosing") : null);
+  useEffect(() => { if (cwd && active) savePlace(cwd, view === "tasks" ? { view, place } : view === "library" && libraryPlace ? { view, place: libraryPlace } : null); }, [cwd, active, view, place, libraryPlace]);
   const beginKeep = (more: Partial<KeepDraft>, page: KeepPlace["page"]) => {
     setOpened((before) => ({ ...before, library: null }));
     show("library");
@@ -176,10 +212,11 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     focusOn(resource ? "back" : opened[view] ? `row:${opened[view].key}` : null);
     setOpened((before) => ({ ...before, [view]: resource }));
   };
-  const openPreview = (next: PlanIntent | null) => {
+  const openPreview = (next: PlanIntent | null, before = next?.mode === "install" && preview?.plan ? preview : null) => {
     focusOn(next ? "back" : "main");
     if (next && cwd) forgetRun(cwd);
     setOpened((before) => ({ ...before, project: null }));
+    setKnown(before);
     setIntent(next);
   };
   const isPreviewShown = view === "project" && intent !== null && ready !== null;
@@ -189,6 +226,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     if (isPreviewShown) openPreview(null);
     else if (view === "library" && keeping) goKeep(keepPlace!.page === "form" && !keeping.sent ? { id: keeping.id, page: "pick" } : null);
     else if (opened[view]) open(null);
+    else if (isChosenShown) goChosen(false);
     else return;
     // Taken: this Escape is not the one that stops the agent.
     event.preventDefault();
@@ -214,7 +252,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           {view === "project" && canPreview && !isPreviewShown && (
             <MainButton waiting={waiting} isApplying={isApplying} isKnown={preview !== null || previewError !== null} isLoading={isLoading} isFailed={previewError !== null} onPreview={() => openPreview({ mode: "install" })} />
           )}
-          {view === "library" && ready && !keeping && !opened.library && isLibraryEmpty === false && (
+          {view === "library" && ready && !keeping && !opened.library && !isChosenShown && isLibraryEmpty === false && (
             <ConfigButton className="studio-main" data-studio-focus="put-new" title={t("studio.put.new")} aria-label={t("studio.put.new")} onClick={() => beginKeep({}, "pick")}><PlusIcon /><span className="studio-main-label">{t("studio.put.new")}</span></ConfigButton>
           )}
           {view === "tasks" && ready && place.task === null && tasks !== null && tasks.rows.length > 0 && (
@@ -242,7 +280,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           {intent && (
             <div className="studio-fill" hidden={!isPreviewShown}>
               <StudioPreviewView
-                cwd={cwd} intent={intent} known={intent.mode === "install" && preview?.plan ? preview : null} names={names} bindings={bindings} run={run} isShown={active && isPreviewShown}
+                cwd={cwd} intent={intent} known={known} names={names} bindings={bindings} run={run} isShown={active && isPreviewShown}
                 onBack={() => openPreview(null)} onApply={(request) => { void startApply(request); }} onStale={() => forgetRun(cwd)}
               />
             </div>
@@ -250,8 +288,15 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           {wasLibraryShown && (
             <StudioLibrary
               cwd={cwd} isShown={active && view === "library" && !keeping} turn={libraryTurn} bindings={bindings} names={names} opened={opened.library}
+              selection={selection} isCovered={isOnChosen && hasChosen} onNext={() => goChosen(true)}
               drafts={[...keeps.drafts.values()].filter(isWorthKeeping).map((draft) => ({ id: draft.id, name: draftName(draft), isSent: draft.sent !== null }))} onDraft={(id) => goKeep({ id, page: "form" })} onNew={() => beginKeep({}, "pick")} onNewVersion={beginVersion} onEmpty={setLibraryEmpty}
               onOpen={open} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement}
+            />
+          )}
+          {isOnChosen && hasChosen && (
+            <StudioSelection
+              selection={selection} isShown={active && isChosenShown} onBack={() => goChosen(false)} onClear={() => { focusOn("put-new"); selection.clear(); }}
+              onOpen={open} onFocus={focusOn} onAdd={() => void addChosen()} onOpenSettings={onOpenSettings}
             />
           )}
           {keeping && keepPlace && (keepPlace.page === "pick" ? (

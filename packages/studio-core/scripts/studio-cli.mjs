@@ -16,7 +16,7 @@ import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, lookAtFiles, openDiskStore, openRelease, previewPublish, publishDraft, publishFiles, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
-import { adoptProject, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, recoverProject, unbindResource } from "../src/project/index.ts";
+import { addSelection, adoptProject, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, recoverProject, trySelection, unbindResource } from "../src/project/index.ts";
 import {
   MAX_HITS, NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, assignSession, backupContext, beginNewLog, deleteNote, deleteSession, listSessions, planContext, readEntryText, readGraph, readNotes, readRecorded, recordSession, removeSession, restoreContext,
   reviseNote, searchSessions, upgradeContext,
@@ -44,6 +44,9 @@ const USAGE = `Usage:
   studio project bind <project> <library>/<resource> --studio <root> [--range <range>] [--pin | --no-pin] [--feature <name>]... [--mount <path>] [--apply]
       shows the binding for project.yaml, and writes it with --apply; for a resource that is bound already, only what is given changes
       <range>: without it, ^ and the best release there is; --mount: the directory in the project for an asset, which needs one, or a template
+  studio project select <project> <library>/<resource>... --studio <root> [--into <library>/<resource>=<path>]... [--feature <library>/<resource>=<name>]... [--digest <digest> --apply]
+      shows what several resources would come to in the project together: their versions, what comes along and for whom, and what does not go together
+      with --apply it binds all of them, in one change of project.yaml, if that is still as it was shown; --into: the directory for an asset, which needs one, or a template
   studio project unbind <project> <library>/<resource> --studio <root> [--apply]
   studio project recover <project> --studio <root>
       takes back a change of its files that was interrupted, or finishes it
@@ -216,7 +219,7 @@ const USAGE = `Usage:
       nothing new begins. What runs goes on
   studio workflow cancel <workflow> --studio <root> [--project <id>] [--apply]
       ends it, stops what it has at work, and looks whether that has stopped. Results and tasks stay
-project bind, unbind, recover and export, resolve and apply also take --at <dir>:
+project bind, select, unbind, recover and export, resolve and apply also take --at <dir>:
       another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
 Every command takes --json.`;
 
@@ -635,6 +638,46 @@ async function preview(projectId, options) {
   return {
     code: hasConflicts ? 1 : 0, json: { result, slugs, problems, plan },
     lines: [...resolvedLines(result, releases, nameOf), ...planLines(plan, nameOf), ...(hasConflicts || plan.isCurrent ? [] : ["To do exactly this:", `  ${command}`]), last],
+  };
+}
+
+/** `library/resource=text`, or null. */
+function parseAssignment(text) {
+  const at = text.indexOf("=");
+  const key = at < 0 || at === text.length - 1 ? null : parseKey(text.slice(0, at));
+  return key && { key: formatResourceKey(key), text: text.slice(at + 1) };
+}
+async function select([projectId, ...resources], { studio, at, into = [], feature = [], digest, apply }) {
+  const [places, features] = [into, feature].map((given) => given.map(parseAssignment));
+  const selected = resources.map((resource) => {
+    const of = (list) => list.filter(({ key }) => key === resource).map(({ text }) => text);
+    return { target: parseKey(resource), features: of(features), mountPath: of(places).at(-1) };
+  });
+  const options = { studioRoot: studio, store: openDiskStore(studio), projectId, at, selected, solver: processSolver({ command: solverPath() }) };
+  const { status, trial, error, yaml } = apply ? await addSelection({ ...options, digest }) : { trial: await trySelection(options) };
+  const { result, slugs, problems, present, refused, chosen, along, offered, releases } = trial;
+  const nameOf = namer(slugs);
+  const keyOf = (resource) => formatResourceKey(resource);
+  const shown = new Map(releases.map((release) => [keyOf(release.manifest.identity), chosenLine(nameOf, release)]));
+  const by = (needed) => (needed.length > 0 ? `  for ${needed.map(({ resource, feature: name }) => `${nameOf(keyOf(resource))}${name === undefined ? "" : ` (${name})`}`).join(", ")}` : "");
+  const command = ["studio project select", projectId, ...resources, ...places.map((one) => `--into=${one.key}=${shellWord(one.text)}`), ...features.map((one) => `--feature=${one.key}=${shellWord(one.text)}`), "--digest", trial.digest, "--apply", ...(at === undefined ? [] : ["--at <dir>"]), "--studio <root>"].join(" ");
+  const last = status === "refused" ? [errorText(error), "All bindings, to be put there by hand:", "", yaml.trimEnd()]
+    : [status === "changed" ? "project.yaml is written. To see which files change: studio resolve --preview" : status === "unchanged" ? "Nothing changed." : "Preview only: nothing was written."];
+  const isProven = result.status === "resolved" || (PROVEN.includes(result.error.code) && !result.solverFailure);
+  const isKnown = refused.every((one) => one.error.code !== "SOURCE_INCOMPLETE") && isProven;
+  return {
+    code: status === "refused" ? 1 : status || trial.digest || present.length === resources.length ? 0 : isKnown ? 1 : 3,
+    json: { ...(status ? { status } : {}), ...(error ? { error, yaml } : {}), digest: trial.digest, present, refused, chosen, along, offered, result, slugs, problems },
+    lines: [
+      ...(present.length > 0 ? listed("In the project already", present.map((resource) => nameOf(keyOf(resource)))) : []),
+      ...(refused.length > 0 ? ["Cannot be chosen:", ...refused.map((one) => `  ${nameOf(keyOf(one.resource))}  ${errorText(one.error)}`)] : []),
+      ...(result.status === "failed" ? failedLines(result, problems, slugs) : [
+        ...(chosen.length > 0 ? listed("Chosen", chosen.map(({ resource, version, newest }) => `${shown.get(keyOf(resource))}${version === newest ? "" : `  (the newest is ${newest})`}`)) : []),
+        ...(along.length > 0 ? listed("Comes along", along.map(({ resource, from, by: needed }) => `${shown.get(keyOf(resource))}${from === null ? "" : `  instead of ${from}`}${by(needed)}`)) : []),
+        ...(offered.length > 0 ? listed("Could come along", offered.map((one) => `--feature=${keyOf(one.by)}=${one.feature}  ${nameOf(keyOf(one.by))} with ${one.resources.map((resource) => nameOf(keyOf(resource))).join(", ")}`)) : []),
+      ]),
+      ...(!status && trial.digest ? ["To add exactly this:", `  ${command}`] : []), ...last,
+    ],
   };
 }
 
@@ -1471,6 +1514,12 @@ const COMMANDS = {
       return { code, json: { slug, kind, ...json }, lines };
     },
   },
+  "project select": {
+    operands: 2, optional: 999, needs: ["studio"], may: ["at", "into", "feature", "digest", "apply"],
+    check: ([project, ...resources], { into = [], feature = [], digest, apply = false }) => isId("project", project) && resources.every(parseKey) && apply === (digest !== undefined)
+      && [...into, ...feature].every((text) => resources.includes(parseAssignment(text)?.key)),
+    run: select,
+  },
   "project unbind": {
     operands: 2, needs: ["studio"], may: ["at", "apply"],
     check: ([project, resource]) => isId("project", project) && parseKey(resource),
@@ -1970,7 +2019,7 @@ const ID_OPTIONS = { source: "source", library: "library", project: "project", r
 const OPTIONS = {
   ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new"].map((name) => [name, { type: "boolean" }])),
   ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries", "attempt", "version", "license"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", "also", "leave-out", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
+  ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", "also", "leave-out", "into", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 
 function readCommandLine(args) {

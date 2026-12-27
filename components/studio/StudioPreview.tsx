@@ -9,7 +9,7 @@ import { asClientError, planRequest, previewWithChoices, StudioCallError, type A
 import type { ApplyRun } from "./studio-runs";
 import {
   baseName, byFolder, canChoose, chooseFor, conflictRows, countKinds, isStaleError, keyOf, MAX_OPEN_FILES, notesOf, reasonsOf, sharedChoice, someNames, summaryOf, undecidedCount,
-  type Choices, type ConflictRow,
+  type Choices, type ConflictRow, type PreviewSummary,
 } from "./studio-view";
 
 // What applying would do, the choices it needs first, and the button for it.
@@ -149,7 +149,7 @@ export function StudioPreviewView({ cwd, intent, known, names, bindings, run, is
 /** There is something newer, but another resource or the range does not go with it. */
 const isHeldBack = (intent: PlanIntent, bindings: readonly BindingOverview[]) => intent.mode === "update" && bindings.some(({ target, newer }) => newer !== null && intent.targets.includes(keyOf(target)));
 
-function Reasons({ lines }: { lines: string[] }) {
+export function Reasons({ lines }: { lines: string[] }) {
   const dir = useTextDirection();
   if (lines.length === 0) return null;
   return <ul className="studio-reasons"><Batches items={lines}>{(text) => <li key={text} dir={dir}>{text}</li>}</Batches></ul>;
@@ -216,7 +216,7 @@ function Conflicts({ rows, choices, isDisabled, onChoose }: { rows: readonly Con
   );
 }
 
-const CHANGE = {
+export const CHANGE = {
   added: { sign: "+", label: "studio.added" }, upgraded: { sign: "↑", label: "studio.upgraded" },
   downgraded: { sign: "↓", label: "studio.downgraded" }, removed: { sign: "−", label: "studio.removed" },
 } as const;
@@ -240,6 +240,16 @@ function Summary({ preview, names }: { preview: StudioPreview; names: ReadonlyMa
           </ul>
         </section>
       )}
+      <Asked permissions={permissions} unknownLicenses={unknownLicenses} />
+    </>
+  );
+}
+
+/** What a person should have seen before these resources are used. */
+export function Asked({ permissions, unknownLicenses }: Pick<PreviewSummary, "permissions" | "unknownLicenses">) {
+  const { t } = useI18n();
+  return (
+    <>
       {permissions.length > 0 && (
         <section className="studio-section">
           <h4>{t("studio.asksFor")}</h4>
@@ -257,7 +267,7 @@ function Summary({ preview, names }: { preview: StudioPreview; names: ReadonlyMa
 }
 
 /** Which way something goes, as a sign with its word for those who do not see it. */
-function Sign({ sign, label }: { sign: string; label: MessageKey }) {
+export function Sign({ sign, label }: { sign: string; label: MessageKey }) {
   const { t } = useI18n();
   return <span className="studio-sign" title={t(label)}><span aria-hidden="true">{sign}</span><span className="sr-only">{t(label)}</span></span>;
 }

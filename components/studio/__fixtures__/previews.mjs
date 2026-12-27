@@ -23,3 +23,13 @@ export function preview({ plan = {}, changes = [], diagnostics = [], instances =
   return { result: { status: "resolved", lock: { instances, roots: [] }, changes, diagnostics }, slugs, problems: [], plan: { ...parts, isCurrent }, releases };
 }
 export const failedPreview = (error, more = {}) => ({ result: { status: "failed", error, ...more }, slugs: {}, problems: [], plan: null, releases: [] });
+
+/** What several resources at once come to, each given by its number. */
+export const trial = ({ along = [], offered = [], ...more } = {}) => ({
+  digest: `sha256:${"0".repeat(64)}`, present: [], refused: [], chosen: [], names: {}, problems: [], releases: [], failure: null,
+  along: along.map(([n, by, from = null]) => ({ resource: target(n), version: "1.0.0", from, by: by.map((one) => (typeof one === "number" ? { resource: target(one) } : { resource: target(one[0]), feature: one[1] })) })),
+  offered: offered.map(([n, feature, ...others]) => ({ by: target(n), feature, resources: others.map(target) })), ...more,
+});
+export const picked = (n, version = "1.0.0", newest = "1.0.0") => ({ resource: target(n), kind: "skill", version, newest });
+/** That it cannot be had, for these roots. */
+export const clash = (roots, facts = []) => ({ status: "failed", error: { code: "UNSATISFIABLE", message: "No." }, explanation: { roots: roots.map((n) => ({ target: target(n), range: "*", matching: ["1.0.0"] })), facts } });

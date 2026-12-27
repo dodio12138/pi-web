@@ -1,4 +1,4 @@
-import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, LocatedProject, ProjectOverview, ProjectPlan } from "@/packages/studio-core/src/project/index";
+import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, LocatedProject, ProjectOverview, ProjectPlan, SelectionTrial } from "@/packages/studio-core/src/project/index";
 import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from "@/packages/studio-core/src/index";
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
@@ -78,6 +78,17 @@ export interface BindRequest {
   mountPath?: string;
 }
 
+/** Several resources at once: what they come to, or adding exactly what a trial showed. */
+export interface SelectRequest {
+  cwd: string;
+  selected: { resource: string; features?: string[]; mountPath?: string }[];
+}
+export interface SelectTrial extends Pick<SelectionTrial, "digest" | "present" | "refused" | "chosen" | "along" | "offered" | "names" | "problems"> {
+  /** Of what is chosen and what comes along. */
+  releases: ReleaseSummary[];
+  failure: Extract<ResolveResult, { status: "failed" }> | null;
+}
+
 /** `session`: Pi's ID of the open chat. */
 interface ChatRequest { cwd: string; session: string }
 /** What one action takes, apart from its name and from what every request here has. */
@@ -134,6 +145,13 @@ export const studioApi = {
   releaseFile: (cwd: string, key: string, version: string, file: string) => call<{ file: { path: string; text: string } }>(`resources/${key}/${encodeURIComponent(version)}?${query({ cwd, file })}`),
   bind: (body: BindRequest) => post<BindingChange>("bind", { ...body, apply: true }),
   unbind: (cwd: string, resource: string) => post<BindingChange>("unbind", { cwd, resource, apply: true }),
+  /** One that does not work out is an answer, too. */
+  trySelection: (body: SelectRequest, signal: AbortSignal) => post<SelectTrial>("select", { ...body, apply: false }, signal).catch((cause: unknown): SelectTrial => {
+    const trial = cause instanceof StudioCallError ? cause.body as Partial<SelectTrial> | null : null;
+    if (trial?.failure) return trial as SelectTrial;
+    throw cause;
+  }),
+  addSelection: (body: SelectRequest & { digest: string }) => post<{ status: string }>("select", { ...body, apply: true }),
   preview: (body: PlanRequest) => post<StudioPreview>("preview", body),
   apply: (body: ApplyRequest) => post<ApplyAnswer>("apply", body),
   addChat: (body: ChatRequest & { move?: boolean; restart?: boolean }) => post<object>("session", { ...body, action: "add", apply: true }),

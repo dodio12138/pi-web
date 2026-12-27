@@ -12,7 +12,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - A route is one line: `answerStudio(request, studioIsOn, work)`. It checks the request, then the switch, then the body, and turns whatever is thrown into `{ error: { code, message, details } }`. The table from code to status is in `lib/studio-http.ts` and nowhere else. A preview that does not resolve is 422 whatever its code.
 - `cwd` goes through `projectFolder()`, which is the explorer's own check for a folder it writes to. Every call into the package gets that folder as `at`, so a worktree works and the place where the project is registered, which nobody may have allowed here, is never touched instead.
 - The Studio's path comes from the settings only. No answer but the settings' own holds a path of this machine: do not pass on `project.root` or `previousRoot`. The tests look for one in every answer.
-- `apply` must be said in `bind` and `unbind`; a request without it is refused, not taken for a yes.
+- `apply` must be said in `bind`, `unbind` and `select`; a request without it is refused, not taken for a yes.
 - Never pass `request.signal` to an apply: it ends, or is taken back, whether or not the page is still there. A page that lost the answer sends the same request again and gets `unchanged`.
 
 ## The tab (`components/studio/`)
@@ -78,6 +78,12 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - `text-scan.ts` says where something stands and never what. A rule that keeps a file out has no way around it on the page, so it needs a pattern that is hardly ever wrong. No text may say that something holds no secret.
 - `ownSource()` makes the person's library with the first publication. It must not be called for anything but a press on that button, and never makes one after an approval was withdrawn.
 - `stateOf()` decides what is missing, whether anything is new, and which version is proposed. The page asks for all that is missing at once.
+
+## Several for the project
+- Choosing in the library (M5-ADR-0073): `selection.ts` holds the rules, `useSelection.ts` the choice and the requests, `StudioSelection.tsx` the line under the list and the page. What goes together is only ever Studio's answer (`trySelection()` in `packages/studio-core/src/project/selection.ts`): never work out a dependency in the page.
+- `POST select` without `apply` writes nothing and ends with the request; with it, it needs the digest of the trial that was shown, and does not end with the request. The answer before stays on the page while the next one is awaited, and nothing can be added from it.
+- `verdictOf()` tells apart what cannot be, what cannot be had, a missing solver and no answer. A new way to fail must become one of these, and only `fits` can be added.
+- The server keeps the last catalog that a trial has read (`CatalogMemory`) and uses it while the logs are the same. Only trials and adding use it, and one with problems is never kept.
 
 ## Sessions in the Studio
 - `packages/studio-core/src/context/` keeps which Pi session belongs to which project, and its events, in `.studio/db/context.sqlite` ([ADR 0038](../architecture/m3/adr/0038-sessions-in-studio.md)). Pi Web uses it only through the child process above; search, deleting sessions and backups are on the command line only.
@@ -159,4 +165,4 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - `app/api/studio/__fixtures__/faux-sessions.mjs` starts real sessions with a model that answers what the test says, and gives back the system prompt it was sent.
 - `app/api/studio/__fixtures__/studio-routes.mjs` calls the routes with an agent directory of their own. jiti keeps the first `node:fs/promises` function it was asked for, so faults injected with `patchFs()` do not reach code that jiti loaded: use the package natively for those.
 - Tests that need the solver use `solverTest` and are skipped without it; the CI job `solver` runs them through `packages/studio-core/scripts/test-solver.mjs`, which finds them below `app/api/studio/` by their import.
-- `e2e/studio.mjs` is a script of its own, because `run.mjs` checks a page with Studio off. It needs the solver; CI builds it in the `e2e` job. `e2e/studio-fixtures.mjs` makes the synthetic Studio, also for looking at the tab by hand. `e2e/studio-tasks.mjs` is the path of the tasks, with a model on 127.0.0.1, and `e2e/studio-library.mjs` that from a project into the library. `e2e/studio-shots.mjs` makes pictures into `test-results/studio-shots/` on CI or with `STUDIO_SHOTS=1`, and fails nothing.
+- `e2e/studio.mjs` is a script of its own, because `run.mjs` checks a page with Studio off. It needs the solver; CI builds it in the `e2e` job. `e2e/studio-fixtures.mjs` makes the synthetic Studio, also for looking at the tab by hand. `e2e/studio-tasks.mjs` is the path of the tasks, with a model on 127.0.0.1, `e2e/studio-library.mjs` that from a project into the library, and `e2e/studio-select.mjs` that of choosing several. `e2e/studio-shots.mjs` makes pictures into `test-results/studio-shots/` on CI or with `STUDIO_SHOTS=1`, and fails nothing.

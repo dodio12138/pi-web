@@ -127,8 +127,8 @@ export const KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 interface Kept<T> { at: number; cwd: string; value: T }
 const keyOf = (what: string, id: string) => `${PREFIX}${what}:${id}`;
 
-/** `put`: what is to go into the library. */
-type Written = "draft" | "note" | "put";
+/** `put`: what is to go into the library. `select`: what is chosen there for the project. */
+type Written = "draft" | "note" | "put" | "select";
 /** Keeps something that a person writes, by the task or question that it is for; null forgets it. False when the browser does not take it. */
 export function keepWritten<T>(what: Written, cwd: string, id: string, value: T | null): boolean {
   const storage = getBrowserStorage();

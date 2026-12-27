@@ -25,7 +25,7 @@ export function publisher({ studioRoot, libraryId, sourceId }) {
       }
       writeFileSync(join(draft, "resource.yaml"), JSON.stringify({
         schemaVersion: 1, identity: { libraryId, resourceId, slug }, kind, version, metadata: { name, description, tags }, entrypoints, license, permissionsRequested,
-        dependencies: needs.map((target) => ({ target: { libraryId, resourceId: target.resourceId }, range: "^1.0.0", type: "required" })),
+        dependencies: needs.map(({ resourceId: needed, range = "^1.0.0", feature }) => ({ target: { libraryId, resourceId: needed }, range, ...(feature ? { type: "optional", feature } : { type: "required" }) })),
       }));
       await publishDraft({ studioRoot, store, sourceId, draft });
       return { libraryId, resourceId, version, key: `${libraryId}/${resourceId}`, slug, name };
@@ -56,6 +56,29 @@ export async function createStudio(studioRoot) {
   const topics = ["关卡节奏", "存档", "输入缓冲", "Dialogue", "Camera", "Particles", "调色", "Pathfinding", "Inventory", "本地化", "Shaders", "Tilemaps", "Audio mix", "成就", "Boss patterns", "Tutorial", "Physics", "Menus", "Balancing", "回放", "Weather", "Quests", "Lighting"];
   for (const [index, topic] of topics.entries()) await publish(`topic-${index}`, { kind: index % 3 === 0 ? "knowledge" : "skill", name: topic, description: `Notes and steps about ${topic}.` });
   return { at, palette, painter, hero, tiles, starter, unknown, long };
+}
+
+/** A Studio for choosing several at once: two that need a third, two that never go together, and one that can bring more. Returns their names. */
+export async function createChoice(studioRoot, language) {
+  await initStudio({ path: studioRoot, name: "Choice" });
+  const at = { studioRoot, libraryId: createId("library"), sourceId: createId("source") };
+  await approveSource({ ...at, allow: ["publish", "lifecycle"] });
+  const publish = publisher(at);
+  const names = {
+    en: { colours: "Colours", painter: "Ship painter", waves: "Wave maker", harbour: "Harbour", lamps: "Lamps", frames: "Old frames", waver: "Flag waver", folder: "Flag folder" },
+    zh: { colours: "调色笔记", painter: "画船", waves: "海浪", harbour: "港口素材", lamps: "船灯", frames: "逐帧动画", waver: "旗子飘动", folder: "旗子收起" },
+  }[language];
+  const make = (slug, more) => publish(slug, { name: names[slug], description: `${names[slug]}: synthetic.`, ...more });
+  const colours = await make("colours", { kind: "knowledge", permissionsRequested: ["project.read"] });
+  const lamps = await make("lamps", { license: { status: "unknown" } });
+  await make("painter", { needs: [colours] });
+  await make("waves", { needs: [colours, { ...lamps, feature: "lamps" }] });
+  await make("harbour", { kind: "asset" });
+  const frames = await make("frames");
+  await make("frames", { resourceId: frames.resourceId, version: "2.0.0" });
+  await make("waver", { needs: [frames] });
+  await make("folder", { needs: [{ ...frames, range: "^2.0.0" }] });
+  return { names, frames };
 }
 
 const timestamp = "2026-08-23T00:00:00.000Z";

@@ -425,6 +425,18 @@ textarea.studio-input.is-tall { min-height: 92px; }
 .studio-put-version { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 12px; }
 .studio-put-version .studio-input { flex: none; width: 84px; }
 
+/* Several for the project (M5-ADR-0073): the same box before each row of the library. */
+.studio-row > .studio-tick { margin-inline-start: 0; }
+.studio-row > span.studio-tick { cursor: default; }
+.studio-select-list :is(.studio-line-form, .studio-under-row) { padding-inline: calc(var(--studio-target) + 37px) 8px; }
+.studio-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; overflow-wrap: anywhere; }
+.studio-verdict svg { flex-shrink: 0; }
+.studio-select-folder { max-width: calc(100% - 27px); margin: 0 0 4px; margin-inline-start: 27px; }
+.studio-select-folder > svg { flex-shrink: 0; }
+.studio-select-along > li { align-items: center; min-height: var(--studio-target); }
+.studio-select-along .studio-meta { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.studio-select-along .studio-name { flex: 0 1 auto; }
+
 @media (max-width: 640px), (pointer: coarse) {
   textarea.studio-input.is-wide { min-height: 44px; padding-block: 10px; }
   textarea.studio-input.is-tall { min-height: 116px; }

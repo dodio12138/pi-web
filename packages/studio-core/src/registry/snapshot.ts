@@ -33,7 +33,14 @@ export interface CatalogOptions {
   studioRoot: string;
   store: ContentStore;
 }
-export interface SnapshotOptions extends CatalogOptions {
+interface ReadingOptions {
+  /** Stops the reading, which is then CANCELLED. */
+  signal?: AbortSignal;
+  /** For one who asks again and again: holds the last catalog, which is read anew when a log has changed since. What was damaged since then is not noticed. */
+  memory?: CatalogMemory;
+}
+export interface CatalogMemory { studioRoot?: string; catalog?: Catalog }
+export interface SnapshotOptions extends CatalogOptions, ReadingOptions {
   /** What the resolver allows; passed on in the snapshot as it is. */
   policy: ResolverPolicy;
   /** The project that reads: nothing in its snapshot says that there are other libraries. Null is the person who owns the Studio and sees everything; it is never assumed. */
@@ -99,7 +106,7 @@ async function endOf(studioRoot: string, path: string, last: number): Promise<st
   return `${ino}:${ctimeNs}`;
 }
 
-async function sweep(studioRoot: string): Promise<Sweep> {
+async function sweep(studioRoot: string, signal?: AbortSignal): Promise<Sweep> {
   const { last: sources } = await sourceLog.list(studioRoot, SOURCES);
   const sourcesEnd = await endOf(studioRoot, SOURCES.path, sources);
   const problems: SnapshotProblem[] = [];
@@ -108,6 +115,8 @@ async function sweep(studioRoot: string): Promise<Sweep> {
     for (const libraryId of await idsIn(studioRoot, "library", "", problems)) {
       await noting(problems, { libraryId }, async () => {
         for (const resourceId of await idsIn(studioRoot, "resource", `/${libraryId}`, problems)) {
+          // No failure with a name, so it is not noted as one.
+          signal?.throwIfAborted();
           const key = { libraryId, resourceId };
           await noting(problems, key, async () => {
             const { heads } = await headsOf(studioRoot, key);
@@ -129,8 +138,8 @@ const stateOf = (found: Sweep) => digestOf(Buffer.from(JSON.stringify(found)));
  * log only grows, so if it now ends where it ended then, it did not change in
  * between, and all of them stood like that when this sweep began.
  */
-export async function catalogState(studioRoot: string): Promise<string> {
-  return stateOf(await sweep(studioRoot));
+export async function catalogState(studioRoot: string, signal?: AbortSignal): Promise<string> {
+  return stateOf(await sweep(studioRoot, signal));
 }
 
 /** Every library with an approved source or a record here. What cannot be listed is a problem that `readCatalog` reports. */
@@ -144,10 +153,10 @@ export async function catalogLibraries(studioRoot: string): Promise<StudioId<"li
  * The state of all logs at one moment. They only ever grow, so two sweeps with
  * the same result prove that everything stood exactly so between the two.
  */
-async function standingStill(studioRoot: string): Promise<Sweep> {
-  let before = await sweep(studioRoot);
+async function standingStill(studioRoot: string, signal?: AbortSignal): Promise<Sweep> {
+  let before = await sweep(studioRoot, signal);
   for (let count = 1; count < MAX_SWEEPS; count += 1) {
-    const now = await sweep(studioRoot);
+    const now = await sweep(studioRoot, signal);
     if (JSON.stringify(now) === JSON.stringify(before)) return now;
     before = now;
   }
@@ -180,8 +189,9 @@ export function strangerOf(sources: readonly Source[], { entry: { record }, even
 export const neverApproved = () => new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This source was never approved for the library." });
 
 /** All that `readCatalogSnapshot` gives a caller who may see everything, and the state it was read from. */
-export async function readCatalog({ studioRoot, store }: CatalogOptions): Promise<Catalog> {
-  const logs = await standingStill(studioRoot);
+export async function readCatalog({ studioRoot, store, signal, memory }: CatalogOptions & ReadingOptions): Promise<Catalog> {
+  if (memory?.catalog && memory.studioRoot === studioRoot && memory.catalog.state === await catalogState(studioRoot, signal)) return memory.catalog;
+  const logs = await standingStill(studioRoot, signal);
   const state = stateOf(logs);
   const { sources: changes, resources, problems } = logs;
   const sources = await readSources(studioRoot, changes);
@@ -205,6 +215,7 @@ export async function readCatalog({ studioRoot, store }: CatalogOptions): Promis
   const queue = resources.values();
   await Promise.all(Array.from({ length: WIDTH }, async () => {
     for (const { key, heads } of queue) {
+      signal?.throwIfAborted();
       await noting(problems, key, async () => {
         const { releases: found } = await readResource(studioRoot, key, heads);
         for (const [index, release] of found.entries()) await add(key, release, index + 1);
@@ -215,7 +226,7 @@ export async function readCatalog({ studioRoot, store }: CatalogOptions): Promis
   const order = (problem: SnapshotProblem) => JSON.stringify([problem.libraryId ?? "", problem.resourceId ?? "", problem.version ?? "", problem.sourceId ?? "", problem.error]);
   problems.sort((a, b) => compareCodeUnits(order(a), order(b)));
   releases.sort((a, b) => compareCodeUnits(a.at, b.at));
-  return {
+  const catalog: Catalog = {
     sources: sources.map(({ sourceId, libraryId }) => {
       const isIncomplete = problems.some((problem) => problem.libraryId === undefined || problem.libraryId === libraryId);
       // Counts the entries of the library's logs, which are only ever added: it never falls, and rises with every change. Of what cannot be listed nothing is counted.
@@ -226,6 +237,9 @@ export async function readCatalog({ studioRoot, store }: CatalogOptions): Promis
     problems,
     state,
   };
+  // What could not be read can be repaired without a word in any log.
+  if (memory) Object.assign(memory, { studioRoot, catalog: problems.length === 0 ? catalog : undefined });
+  return catalog;
 }
 
 /**
@@ -235,7 +249,9 @@ export async function readCatalog({ studioRoot, store }: CatalogOptions): Promis
  * Throws when the approved sources themselves cannot be read.
  */
 export async function readCatalogSnapshot({ policy, projectId, ...from }: SnapshotOptions): Promise<SnapshotReport> {
-  const { sources, releases, problems } = await readCatalog(from);
+  const { sources, releases, problems } = await readCatalog(from).catch((error: unknown) => {
+    throw from.signal?.aborted ? new StudioError("CANCELLED", { reason: "requested" }) : error;
+  });
   // Left out by mistake, it is no project, and that is an error below.
   if (projectId === null) return { snapshot: { sources, releases, policy }, problems };
   const readable = await readableLibraries(from.studioRoot, projectId);
