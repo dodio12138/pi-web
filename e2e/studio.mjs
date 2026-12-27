@@ -75,7 +75,8 @@ try {
   const quiet = () => page.waitForFunction(() => !document.querySelector('.studio-panel [aria-busy="true"]'));
   /** Tab until this is reached, as a person without a mouse does. */
   const tabTo = async (locator) => {
-    for (let presses = 0; presses < 80; presses += 1) {
+    // Once around the page, with every chat in the sidebar.
+    for (let presses = 0; presses < 200; presses += 1) {
       if (await locator.evaluate((element) => element === document.activeElement)) return;
       await page.keyboard.press("Tab");
     }

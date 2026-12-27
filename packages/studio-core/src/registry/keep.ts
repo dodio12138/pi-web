@@ -333,6 +333,7 @@ export async function publishFiles(options: PublishFilesOptions): Promise<KeptRe
   const tree = createTreeManifest([...entries]);
   const digest = treeDigest(tree);
   if (!tree.entries.some(({ type }) => type === "file")) throw invalid([{ pointer: "/entries", rule: "paths.none" }], "Files");
+  for (const name of ["name", "description"] as const) if (words[name].trim() === "") throw invalid([{ pointer: `/words/${name}`, rule: "text.blank" }], "Words");
   const libraryId = target.libraryId ?? ownSources(await readSources(studioRoot))[0]?.libraryId;
   if (libraryId) {
     const key = { libraryId, resourceId: target.resourceId };

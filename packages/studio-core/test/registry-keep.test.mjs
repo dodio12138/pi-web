@@ -117,6 +117,7 @@ test("ST-505: a new version knows its resource by where it came from, says what 
   assert.deepEqual(await publishFiles(requestOf(paths, again, { words: { version: "2.0.0" } })), { status: "unchanged", record: second });
   assert.equal((await releases(first)).length, 2);
   await assertCodeAsync(publishFiles(requestOf(paths, again, { words: { version: "1.0.5", description: "x" } })), "INVALID_SCHEMA", "version.notHigher");
+  for (const name of ["name", "description"]) await assertCodeAsync(publishFiles(requestOf(paths, again, { words: { version: "2.0.0", [name]: " " } })), "INVALID_SCHEMA", "text.blank");
   await assertCodeAsync(publishFiles(requestOf(paths, again, { words: { version: "next", description: "x" } })), "INVALID_SCHEMA");
 
   // Another version, published elsewhere, with what this page does not show.

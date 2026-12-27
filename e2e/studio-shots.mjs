@@ -52,7 +52,7 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
     const view = (index) => panel.locator(".studio-segments button").nth(index).click();
     let count = 0;
     const shot = async (what) => {
-      await page.waitForFunction(() => !document.querySelector('.studio-panel [aria-busy="true"], .studio-panel .sidebar-spin'));
+      await page.waitForFunction(() => ![...document.querySelectorAll('.studio-panel [aria-busy="true"], .studio-panel .sidebar-spin')].some((one) => one.getClientRects().length > 0));
       count += 1;
       await page.screenshot({ path: join(to, `${name}-${String(count).padStart(2, "0")}-${what}.png`) });
     };

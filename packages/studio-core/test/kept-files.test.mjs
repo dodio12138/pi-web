@@ -79,6 +79,7 @@ test("ST-505: what Git knows of a project's files, also of one below its reposit
   assert.ok(!names(await listProjectFolder(root, "")).some((name) => name.startsWith(".git/")));
   await assertCodeAsync(listProjectFolder(root, "src/a.txt"), "NOT_FOUND_OR_DENIED");
   await assertCodeAsync(listProjectFolder(root, "../"), "INVALID_SCHEMA");
+  await assertCodeAsync(listProjectFolder(root, ".git/refs"), "NOT_FOUND_OR_DENIED");
   assert.deepEqual(bytesOf(root), before);
   // A folder that Git ignores as a whole.
   put(root, { "build/deep/a.md": "a" });

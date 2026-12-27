@@ -61,6 +61,7 @@ export async function projectPlace(root: string, below: string): Promise<FilesPl
 export async function listProjectFolder(root: string, folder: string): Promise<ListedEntry[]> {
   let absolute = root;
   if (folder !== "") {
+    if (folder.split("/").some((name) => exclusionRule(name) !== null)) throw hidden();
     const found = await resolveInsideRoot(root, folder);
     if (found.type !== "directory") throw hidden();
     absolute = found.absolutePath;
