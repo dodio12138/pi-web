@@ -218,3 +218,9 @@ SDK 路径简写：`sdk/` = `node_modules/@earendil-works/pi-coding-agent/dist/c
 | Pi 自己的 `bash` 给命令的环境 | contract-confirmed | `getShellEnv()` 的全部，加上 `PI_SESSION_FILE` 等；长输出写进系统的临时文件夹 |
 | `executionMode: "sequential"` | runtime-tested | 一次回答里有一个这样的工具，全部调用就依次进行 |
 | 工具等几个小时 | contract-confirmed | Pi 对工具没有时限，等待时没有模型请求；真实的几小时 NOT RUN |
+
+## 15. Pi 1.12.0（2026-12-27）
+
+合并上游 `7e668475` 时升级。逐个文件比较了 1.11.0 和 1.12.0：`pi-agent-core`、`pi-codemode`、`pi-mcp`、`pi-schema` 相同；`pi-coding-agent` 的 `core/` 里只有 `bash` 工具从什么时候开始计时变了；其余是登录、模型的数据和说明。会话格式仍为 v3。
+
+`packages/studio-adapter-pi/test/` 的 99 项在 Node 25.8.2 上全部通过，包括真实 SDK 的会话、关卡、审批和工作流。结论与第 12 至 14 节相同，`PROVEN` 换成 1.12.0；别的版本仍然什么都不许做。

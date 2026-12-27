@@ -52,3 +52,7 @@ Gate（规范第 28 节）：完整的端到端测试；兼容 Pi 自己的会�
 | 任务图、看板、节点画布 | 不做 | 现在一个项目同时只做一件任务，列表够用；规范也说不要先做大图 |
 | 另做一套三栏 | 用 Pi Web 已有的 | 已经有了，再做一套就要维护两套 |
 | 创建项目时选模板 | 不做，留到以后 | 还没有一个真实的模板可用 |
+
+## 第 0 步：合并上游
+
+合并 `7e668475`（50 个提交），Pi SDK 从 1.11.0 到 1.12.0，核对见 [host-capabilities.md](../m0/host-capabilities.md) 第 15 节。冲突三处：`MermaidBlock.tsx` 用上游新的 `useHighlightTurn`，保留这边的代码折叠；`sessions.md`、`sidebar-actions.test.mjs` 两边的内容都留下。

@@ -4,16 +4,15 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
-import { vs } from "react-syntax-highlighter/dist/cjs/styles/prism";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/cjs/styles/prism";
+import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
+import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
+import { useBackToClose } from "@/hooks/useBackToClose";
 import { useTheme } from "@/hooks/useTheme";
 import { useFoldInPlace } from "@/hooks/useFoldInPlace";
 import { useI18n } from "@/hooks/useI18n";
-import { usePrismLanguage } from "@/hooks/usePrismLanguages";
+import { useHighlightTurn } from "@/hooks/usePrismLanguages";
 import { copyText } from "@/lib/clipboard";
 import { autoFoldStarts, computeFoldRanges, hiddenLines } from "@/lib/code-folding";
-import { takeHighlightBudget, waitForHighlight } from "@/lib/highlight-queue";
-import { prismLanguageReady } from "@/lib/prism-languages";
 
 interface MermaidBlockProps {
   code: string;
@@ -305,6 +304,7 @@ export function DiagramZoomDialog({ title, label, onClose, children }: {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [zoom, setZoom] = useState(1);
+  useBackToClose(true, onClose);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -611,15 +611,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
   const { ref: headerRef, holdPlace } = useFoldInPlace<HTMLDivElement>(open);
   // The block's language loads as it mounts, streaming or not, so a streamed
   // reply usually finds it ready when it ends.
-  const languageReady = usePrismLanguage(lang);
-  const [highlighted, setHighlighted] = useState(
-    () => !isStreaming && prismLanguageReady(lang) && takeHighlightBudget(code.length),
-  );
-
-  useEffect(() => {
-    if (isStreaming || highlighted || !languageReady) return;
-    return waitForHighlight(() => setHighlighted(true));
-  }, [isStreaming, highlighted, languageReady]);
+  const highlighted = useHighlightTurn(lang, code.length, !isStreaming);
 
   // No folds while streaming: the fence is plain text that grows every chunk.
   // Once it settles, a long fence opens with its larger blocks folded

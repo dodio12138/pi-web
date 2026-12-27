@@ -20,7 +20,7 @@ export interface PiHostProfile {
 }
 
 const PROVEN: Readonly<Record<string, HostCapabilities>> = Object.freeze({
-  "1.11.0": Object.freeze({
+  "1.12.0": Object.freeze({
     history: "tree",
     requestObservation: "none",
     compaction: "observe",
