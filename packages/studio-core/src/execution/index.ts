@@ -10,7 +10,7 @@ export { COMMAND_POLICY, type CommandRule, MARKS, type Mark, type Operation, typ
 export { type NewLog, type TaskRestoring, type Upgrade, type UpgradeOptions, backupTasks, beginNewTaskLog, restoreTasks, upgradeTasks } from "#execution/copies.ts";
 export { EXECUTION_FILE, executionDatabase } from "#execution/database.ts";
 export { type Handoff } from "#execution/handoff.ts";
-export { type Basis } from "#execution/git.ts";
+export { type Basis, isObjectName } from "#execution/git.ts";
 export {
   ANSWERS, type Answer, type AnswerOptions, type Answering, type ApprovalRequest, type CommandRecord, type OperationResult, type OperationState, answerApproval, listApprovals, readApproval, takeBackApproval,
 } from "#execution/operations.ts";

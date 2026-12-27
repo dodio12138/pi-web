@@ -13,6 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 // @ts-expect-error TS5097: Node needs the extension.
 import { StudioError, toStudioError, type StudioId } from "../packages/studio-core/src/index.ts";
 import {
+  isObjectName,
   acceptResult, answerApproval, cancelTask, cancelWorkflow, checkResult, continueWorkflow, createTask, doOnce, draftTaskSet, isFromSet, judgeCriterion, listTasks, listWorkflows, pauseWorkflow, previewMerge, readChanges, readOverview, readOverviews, readReview, readTask, readWorkflow, reviseTask,
   sendBack, shownText, startWorkflow, textOf, upgradeTasks,
   type Amounts, type Answer, type ChangeMark, type Claim, type CriterionStanding, type Driving, type Lack, type Mark, type MergePreview, type NoWorkflow, type NotAcceptable, type Overview, type RunOutcome, type ShownChange, type StepWhy, type TaskContent, type TaskStanding, type Wait,
@@ -212,7 +213,8 @@ export interface TaskMerge extends Pick<MergePreview, "status" | "conflicts" | "
 export type TaskDone = { /** It was done before, or somebody is at it: see `view`. */ isRepeated: boolean; view: TasksView; revision?: number; /** The drafts that were made, in their order. */ made?: string[]; driving?: Driving["status"]; status?: string };
 export interface TaskUpgrade { status: "changed" | "unchanged"; from: number; to: number; backup: string | null }
 
-const mergeOf = (commit: string) => `git merge --no-ff ${commit}`;
+/** For a person to paste, so only with what Git itself would call a commit. */
+const mergeOf = (commit: string): string[] => (isObjectName(commit) ? [`git merge --no-ff ${commit}`] : []);
 const hidden = () => new StudioError("NOT_FOUND_OR_DENIED", {});
 
 /** The two programs that go on alone. A build has made one file of each beside this one. */
@@ -256,7 +258,7 @@ function rowsOf({ tasks, approvals }: Overview): TaskRow[] {
         id: attempt.attemptId, number: attempt.number, since: attempt.startedAt, end: attempt.endedAt === null ? null : { outcome: attempt.outcome, reason: attempt.reason },
         use: { minutes: attempt.startedAt === null ? 0 : Math.max(0, until - Date.parse(attempt.startedAt) - attempt.waitedMs) / 60_000, ofMinutes: attempt.minutes, tokens: attempt.requests.tokens, ofTokens: attempt.tokens, unknown: attempt.requests.unknown },
       },
-      workflow: isOver ? null : { id: workflow!.workflowId, model: workflow!.model, tasks: workflow!.tasks, left: workflow!.left, isPaused: workflow!.state === "paused", merge: workflow!.steps.flatMap(({ halt }) => (halt?.why === "unmerged" ? halt.about.flatMap(({ commit }) => (commit ? [mergeOf(commit)] : [])) : [])) },
+      workflow: isOver ? null : { id: workflow!.workflowId, model: workflow!.model, tasks: workflow!.tasks, left: workflow!.left, isPaused: workflow!.state === "paused", merge: workflow!.steps.flatMap(({ halt }) => (halt?.why === "unmerged" ? halt.about.flatMap(({ commit }) => (commit ? mergeOf(commit) : [])) : [])) },
       result: review && review.hasResult ? { changes: review.changes, standings: review.standings, obstacles: review.obstacles } : null,
     };
   });
@@ -326,7 +328,7 @@ async function output({ studioRoot, projectId }: At, attempt: string, criterion:
 async function merge({ studioRoot, projectId }: At, attempt: string): Promise<TaskMerge> {
   const { status, conflicts, isResultTree, inTheWay, hasDrivers, result, into } = await previewMerge({ studioRoot, projectId, attemptId: attempt as StudioId<"attempt"> });
   // Without the folder, which is a path of this machine. It is for the project's own.
-  return { status, conflicts: conflicts.map(seenName), isResultTree, inTheWay: inTheWay.map(seenName), hasDrivers, command: status === "merged" ? null : mergeOf(result.commit), branch: into.branch };
+  return { status, conflicts: conflicts.map(seenName), isResultTree, inTheWay: inTheWay.map(seenName), hasDrivers, command: status === "merged" ? null : mergeOf(result.commit)[0] ?? null, branch: into.branch };
 }
 
 const startOf = async ({ studioRoot, projectId }: At, { tasks, model }: { tasks: readonly SeenTask[]; model: string }) =>
@@ -346,7 +348,7 @@ async function plan(at: At, request: Extract<TaskQuery, { action: "plan" }>): Pr
   return {
     why, digest, model: model && { name: model.name, provider: model.provider, id: model.id, isPriced: model.isPriced }, most: tasks.length > 0 ? { attempts: sum("attempts"), minutes: sum("minutes"), tokens: sum("tokens") } : null, about: others.map(({ taskId }) => taskId),
     tasks: tasks.map(({ task, content, most }) => ({ id: task.taskId, title: task.title, after: [...new Set(content.dependencies.map(({ taskId }) => taskId as string))].filter((id) => chosen.has(id)), most, commands: commandsOf(content) })),
-    merge: [...(first?.why === "unmerged" ? [first] : []), ...unmerged].map(({ task, basis }) => ({ task: task!.taskId, lines: basis!.standsOn!.flatMap(({ isIn, commit }) => (isIn ? [] : [mergeOf(commit)])) })),
+    merge: [...(first?.why === "unmerged" ? [first] : []), ...unmerged].map(({ task, basis }) => ({ task: task!.taskId, lines: basis!.standsOn!.flatMap(({ isIn, commit }) => (isIn ? [] : mergeOf(commit))) })),
     first: first && {
       why: first.why, commit: first.basis?.commit.slice(0, 8) ?? null, branch: first.basis?.branch ?? null, missing, ignored: (first.basis?.ignored ?? []).map(seenName),
     },

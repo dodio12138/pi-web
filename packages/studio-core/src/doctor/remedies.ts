@@ -72,11 +72,14 @@ export class Remedies {
   readonly root: string;
   readonly last: BackupRecord | null;
   readonly isThere: boolean;
+  /** Null also when it is not certain that nobody has changed it: then nothing is compared with it, and no command goes to it. */
   readonly backup: KeptBackup | null;
+  /** `unknown`: this Studio did not write down what it was like. Null when there is nothing to say. */
+  readonly distrust: "changed" | "unknown" | null;
   readonly #names = new Map<string, string>();
 
-  constructor(root: string, last: BackupRecord | null, isThere: boolean, backup: KeptBackup | null) {
-    [this.root, this.last, this.isThere, this.backup] = [root, last, isThere, backup];
+  constructor(root: string, last: BackupRecord | null, isThere: boolean, backup: KeptBackup | null, distrust: "changed" | "unknown" | null = null) {
+    [this.root, this.last, this.isThere, this.backup, this.distrust] = [root, last, isThere, backup, distrust];
   }
 
   /** The same thing gets the same name each time, and one that nobody has: what an earlier repair has kept stays. */
@@ -112,6 +115,7 @@ export async function remediesFor(root: string, signal?: AbortSignal): Promise<R
   if (!isThere) return new Remedies(root, last, false, null);
   try {
     const list = await readBackupList(last.folder);
+    if (last.seal !== list.seal) return new Remedies(root, last, true, null, last.seal ? "changed" : "unknown");
     // Without its own file nobody can say whether it is the same, and the record of the backup is its own.
     const own = await readStudio(root).then(({ studioId }) => studioId, () => null);
     if (own !== null && own !== list.head.studioId) return new Remedies(root, last, true, null);

@@ -16,12 +16,12 @@ export type Severity = "broken" | "look" | "note";
 /** Every kind of finding there is, and how bad it is. */
 export const FINDINGS = {
   "studio.missing": "broken", "studio.empty": "note", "studio.damaged": "broken", "studio.newer": "broken", "path.unreadable": "broken", "disk.full": "look", "disk.readOnly": "look",
-  "records.damaged": "broken", "deletions.damaged": "broken", "deletions.missing": "broken", "backups.damaged": "look",
+  "records.damaged": "broken", "deletions.damaged": "broken", "deletions.missing": "broken", "backups.damaged": "look", "backups.changed": "look", "backups.unknown": "look",
   "records.lost": "broken", "records.other": "broken", "resource.damaged": "broken", "release.lost": "broken", "release.nameless": "note", "release.content": "broken", "release.stranger": "broken", "release.unmarked": "look",
   "database.damaged": "broken", "database.missing": "look", "database.older": "look", "database.behind": "look", "index.damaged": "look",
   "project.gone": "look", "project.damaged": "broken", "project.lock": "broken", "project.interrupted": "look", "project.leftBehind": "broken", "project.records": "broken", "project.resources": "look", "project.files": "look", "project.changed": "note",
   "project.unknown": "broken", "project.repository": "look",
-  "attempt.over": "look", "attempt.unsure": "look", "attempt.undone": "look", "tree.unknown": "look", "tree.gone": "note",
+  "attempt.over": "look", "attempt.unsure": "look", "attempt.undone": "look", "attempt.elsewhere": "broken", "tree.unknown": "look", "tree.gone": "note",
   "node.unfit": "broken", "git.missing": "look", "solver.missing": "look", "solver.broken": "look",
   "files.unknown": "note", "files.left": "note",
 } as const satisfies Record<string, Severity>;

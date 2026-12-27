@@ -17,7 +17,7 @@ import { changedNames, repositoryState } from "#execution/git.ts";
 import { type OperationResult, type Wanted, allowedForRun, askForOperation, beginOperation, dropOperation, endOperation, hearAnswer, noteProcess } from "#execution/operations.ts";
 import { type ProcessIdentity, identityOf, leftBy, lookAround } from "#execution/processes.ts";
 import { type StartedCommand, startCommand } from "#execution/programs.ts";
-import type { TreePlace } from "#execution/work-tree.ts";
+import type { OwnPlace } from "#execution/own-place.ts";
 
 /** How long a command may take to end after it was told to. */
 const GRACE_MS = 2000;
@@ -25,7 +25,7 @@ const TRIES = 5;
 
 export interface CommandsOptions extends Omit<OperationFacts, "directory" | "folder" | "attemptId" | "fence"> {
   report: Report;
-  place: Pick<TreePlace, "repository" | "branch">;
+  place: Pick<OwnPlace, "repository" | "branch">;
   /** Aborted when the run is to stop. */
   signal: AbortSignal;
   /** How often to look for an answer, in milliseconds. */

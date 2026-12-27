@@ -45,19 +45,26 @@ test("ST-404, RT03: a yes is for this very operation, attempt, revision, fence a
     // Also with the digest of the one that was shown.
     assert.equal(await begin(yes, { wanted: { ...with_(more), digest: yes.wanted.digest } }), null, JSON.stringify(more));
   }
-  sql("DROP TRIGGER run_stays");
+  // Somebody who writes into the file. The trigger stands there again before Studio looks: a database without it is damaged.
+  const past = (trigger, statement, ...params) => {
+    const [{ sql: made }] = sql("SELECT sql FROM sqlite_schema WHERE name = ?", trigger);
+    sql(`DROP TRIGGER ${trigger}`);
+    sql(statement, ...params);
+    sql(made);
+  };
+  const [lease] = sql("SELECT * FROM leases");
   const changes = {
     "the task's revision": ["INSERT INTO task_revisions SELECT task_id, 2, author, recorded_at, content FROM task_revisions", "DELETE FROM task_revisions WHERE revision = 2"],
-    "the fence": ["UPDATE attempts SET fence = fence + 1", "UPDATE attempts SET fence = fence - 1"], "the lease": ["CREATE TABLE kept AS SELECT * FROM leases", "INSERT INTO leases SELECT * FROM kept", "DELETE FROM leases"],
-    "the policy": ["UPDATE runs SET profile = json_set(profile, '$.policy', 'sha256:other')", `UPDATE runs SET profile = json_set(profile, '$.policy', '${yes.wanted.operation.policy}')`],
+    "the fence": ["UPDATE attempts SET fence = fence + 1", "UPDATE attempts SET fence = fence - 1"], "the lease": ["DELETE FROM leases", () => sql(`INSERT INTO leases (${Object.keys(lease)}) VALUES (${Object.keys(lease).map(() => "?")})`, ...Object.values(lease))],
+    "the policy": ["sha256:other", yes.wanted.operation.policy].map((policy) => () => past("run_stays", "UPDATE runs SET profile = json_set(profile, '$.policy', ?)", policy)),
     "a wish to stop": ["INSERT INTO stop_requests SELECT attempt_id, 'x' FROM attempts", "DELETE FROM stop_requests"],
   };
-  for (const [name, [change, back, more]] of Object.entries(changes)) {
-    sql(change);
-    if (more) sql(more);
+  const make = (change) => (typeof change === "function" ? change() : sql(change));
+  for (const [name, [change, back]] of Object.entries(changes)) {
+    make(change);
     assert.equal(await begin(yes), null, name);
     if (name === "a wish to stop") assert.deepEqual(await listApprovals({ studioRoot, projectId: null }), []);
-    sql(back);
+    make(back);
     assert.equal(await stateOf(yes), "approved", name);
   }
   // The rows themselves cannot be made to say something else.
@@ -76,9 +83,8 @@ test("ST-404, RT03: a yes is for this very operation, attempt, revision, fence a
   await takeBackApproval({ studioRoot, projectId: null, operationId: forRun.operationId, by: "human", apply: true });
   assert.deepEqual([[...await allowedForRun(report)], await begin(forRun, again)], [[], null]);
   // A row that somebody has changed all the same is damage, and no command.
-  sql("DROP TRIGGER operation_stays");
   const forged = await question(report, "echo good");
-  sql("UPDATE operations SET content = replace(content, 'echo good', 'echo evil') WHERE operation_id = ?", forged.operationId);
+  past("operation_stays", "UPDATE operations SET content = replace(content, 'echo good', 'echo evil') WHERE operation_id = ?", forged.operationId);
   await assert.rejects(answer(forged), { code: "INTEGRITY_FAILED" });
   sql("UPDATE operations SET state = 'dropped' WHERE operation_id = ?", forged.operationId);
   // With the task all of it goes.

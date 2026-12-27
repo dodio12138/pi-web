@@ -23,9 +23,10 @@ import { projectionFile } from "#project/records.ts";
 import { codeOf, disk, publishFile, statOrNull, temporaryPath } from "#storage/files.ts";
 import { type Changes, type ListedTree, changesIn, commitOf, commitsOnlyInBranch, commitsOnlyInTree, git, gitThatWrites, refusal, treeEnvironment, treesOf } from "#execution/git.ts";
 import { digestsOf } from "#execution/content.ts";
+import { type OwnPlace, ownPlace } from "#execution/own-place.ts";
 import { type ProcessIdentity, ProcessIdentitySchema, isGit, lookAround, sightingOf } from "#execution/processes.ts";
 
-/** Where the work tree of an attempt is, as the database has it. */
+/** Where the work tree of an attempt is, as the database has it. Only for looking whether something is there: whoever does more needs an `OwnPlace`. */
 export interface TreePlace {
   attemptId: StudioId<"attempt">;
   projectId: StudioId<"project">;
@@ -65,7 +66,7 @@ export async function readMark(place: Pick<TreePlace, "repository" | "attemptId"
   }
 }
 /** Writes it before the process is let in. False when there is one already. */
-export async function writeMark(place: TreePlace, process: ProcessIdentity): Promise<boolean> {
+export async function writeMark(place: OwnPlace, process: ProcessIdentity): Promise<boolean> {
   const target = join(ownDirectory(place), MARK);
   const temporary = temporaryPath(target);
   try {
@@ -126,7 +127,7 @@ async function takeAway(path: string): Promise<void> {
 }
 
 /** Takes away what is left of a work tree in which nobody has work. */
-async function clear(place: TreePlace): Promise<void> {
+async function clear(place: OwnPlace): Promise<void> {
   if (await isThere(place.path)) {
     await takeAway(leaving(place));
     await disk(rename(place.path, leaving(place)));
@@ -161,7 +162,8 @@ export interface MadeTree {
 }
 
 /** Makes the work tree, or what is missing of it. One that is complete is never written anew: somebody may have worked in it. */
-export async function makeTree({ place, owner, commit, projectRoot, isFirst, ...options }: MakeOptions): Promise<MadeTree> {
+export async function makeTree({ place: named, owner, commit, projectRoot, isFirst, ...options }: MakeOptions): Promise<MadeTree> {
+  const place = await ownPlace(options.studioRoot, named);
   const { hasFolder, isKnown, isComplete } = await stateOfTree(place);
   // A Git that was left alone may only just have begun.
   if (!isFirst || hasFolder || isKnown) await assertNoGit(place);
@@ -226,7 +228,7 @@ async function repositoriesIn(root: string, folder = ""): Promise<string[]> {
 }
 
 /** Everything in a work tree that is nowhere else. What Studio itself put there, and nobody changed, is not work. When Git cannot say, that is an error and not nothing. `isHeld`: a result holds all files that Git does not ignore. */
-export async function workIn(place: TreePlace, isHeld = false): Promise<Work> {
+export async function workIn(place: OwnPlace, isHeld = false): Promise<Work> {
   const { hasFolder, isKnown } = await stateOfTree(place);
   if (!hasFolder) return isKnown ? { ...NO_WORK, commits: await commitsOnlyInTree(place.repository, { GIT_DIR: ownDirectory(place), GIT_COMMON_DIR: place.repository }) } : NO_WORK;
   if (!isKnown) throw notKnown();
@@ -260,10 +262,11 @@ export async function workIn(place: TreePlace, isHeld = false): Promise<Work> {
  * which. `wasNeverMade`: it may be the half of one, in which nobody was ever let.
  * What was looked at is moved aside in one step, and only then deleted.
  */
-export async function removeTree(place: TreePlace, { isDiscarded, wasNeverMade, isHeld }: { isDiscarded: boolean; wasNeverMade: boolean; isHeld: () => Promise<boolean> }): Promise<Work | null> {
+export async function removeTree(studioRoot: string, named: TreePlace, { isDiscarded, wasNeverMade, isHeld }: { isDiscarded: boolean; wasNeverMade: boolean; isHeld: (place: OwnPlace) => Promise<boolean> }): Promise<Work | null> {
+  const place = await ownPlace(studioRoot, named);
   await assertNoGit(place);
   if (!isDiscarded && !(wasNeverMade && !(await stateOfTree(place)).isComplete)) {
-    const work = await workIn(place, await isHeld());
+    const work = await workIn(place, await isHeld(place));
     if (hasWork(work)) return work;
   }
   await clear(place);

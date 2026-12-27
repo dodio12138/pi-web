@@ -21,12 +21,12 @@ import { type EarlierAttempt, type Handoff, handoffOf } from "#execution/handoff
 import { ATTEMPT_VARIABLE, signalAttempt } from "#execution/processes.ts";
 import { startAlone } from "#execution/programs.ts";
 import { standingsOf } from "#execution/receipts.ts";
-import { decisionsOf, resultsOf } from "#execution/result-records.ts";
-import type { Snapshot, StepOptions } from "#execution/steps.ts";
+import { decisionsOf, resultsOf, snapshotIn } from "#execution/result-records.ts";
+import type { StepOptions } from "#execution/steps.ts";
 import type { TaskContent } from "#execution/task-content.ts";
 import { type CommandRecord, commandRecords } from "#execution/operations.ts";
 import { assertPerson, damaged, revisionOf, taskFor } from "#execution/tasks.ts";
-import type { TreePlace } from "#execution/work-tree.ts";
+import { type OwnPlace, ownPlace } from "#execution/own-place.ts";
 
 /** Which host, model and rules a run was made with. */
 export interface RunProfile {
@@ -111,7 +111,7 @@ export interface Prepared {
   title: string;
   task: TaskContent;
   taskRevision: number;
-  place: TreePlace;
+  place: OwnPlace;
   limits: { minutes: number; tokens: number };
   handoff: Handoff;
   skills: AppliedSkills;
@@ -123,7 +123,7 @@ const nameOf = (directory: string) => directory.slice(directory.lastIndexOf("/")
 export async function prepareRun({ studioRoot, store, attemptId }: StepOptions & { attemptId: StudioId<"attempt"> }): Promise<Prepared> {
   const found = await keptExecution.read(studioRoot, (handle) => {
     const { place, attempt } = attemptFor(handle, attemptId, null);
-    const snapshot = handle.get<{ content: string }>("SELECT content FROM snapshots WHERE attempt_id = ?", attemptId);
+    const snapshot = snapshotIn(handle, attemptId);
     if (!attempt || !snapshot) return null;
     const earlier = attemptRecords(handle, null, "task_id = ?", attempt.taskId).flatMap(({ place: { branch, attemptId: id }, attempt: one }): EarlierAttempt[] => {
       if (!one || one.number >= attempt.number || one.endedAt === null || one.startedAt === null) return [];
@@ -137,10 +137,11 @@ export async function prepareRun({ studioRoot, store, attemptId }: StepOptions &
     const sentBack = last?.decision === "sentBack" && last.note !== null ? {
       attempt: attemptFor(handle, last.attemptId, null).attempt!.number, note: last.note, checks: result ? standingsOf(handle, result, task).flatMap(({ criterion: { criterionId }, state }) => (state === "open" ? [] : [{ criterionId, state }])) : [],
     } : null;
-    return { place, attempt, sentBack, snapshot: JSON.parse(snapshot.content) as Snapshot, earlier: earlier.sort((a, b) => a.number - b.number), task: revisionOf(handle, attempt.taskId, attempt.revision) };
+    return { place, attempt, sentBack, snapshot, earlier: earlier.sort((a, b) => a.number - b.number), task: revisionOf(handle, attempt.taskId, attempt.revision) };
   });
   if (!found) throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "attempt.notReady" }] }, { message: "The work tree of this attempt is not complete, or its task is gone, so there is nothing to begin with. See: studio task reconcile" });
-  const { place, attempt, snapshot, earlier, task, sentBack } = found;
+  const { attempt, snapshot, earlier, task, sentBack } = found;
+  const place = await ownPlace(studioRoot, found.place);
   const folder = resolve(place.path, place.prefix);
   const skills = await readAppliedSkills({ studioRoot, store, projectId: place.projectId, directory: folder });
   const notes: string[] = [];

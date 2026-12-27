@@ -5,6 +5,7 @@
 import { link, readFile, readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { decodeJson } from "#protocol/decode.ts";
 import { StudioError } from "#protocol/errors.ts";
 import { blobDigest } from "#protocol/digest.ts";
 import type { Progress } from "#backup/backup.ts";
@@ -12,6 +13,7 @@ import type { BackupContent } from "#backup/content.ts";
 import { objectRef, placeOf } from "#backup/inventory.ts";
 import type { BackupList } from "#backup/list.ts";
 import { folderAt, goOn } from "#backup/places.ts";
+import { trustIn } from "#backup/record.ts";
 import { opened } from "#backup/restore.ts";
 import { REVOKED_NAME } from "#registry/catalog.ts";
 import type { ContentRef, ContentStore } from "#registry/content-store.ts";
@@ -80,7 +82,36 @@ export interface LostRestoring {
   lost: number;
   /** Folders of records in which something else was written since, so that nothing can be put back there. */
   others: string[];
+  /** Whether it is the last backup of this Studio, just as it was made. Any other one is applied only by a person who has seen `adds`, and says so with `seal`. */
+  isKnown: boolean;
+  seal: string;
+  /** What it would add to what counts here, by name, unless it `isKnown`. */
+  adds: AddedByBackup[];
 }
+/** One record. `name`: the release, the folder of the project, or nothing. `ids`: whom it is about. */
+export interface AddedByBackup { what: "project" | "source" | "sourceWithdrawn" | "grant" | "grantWithdrawn" | "release" | "lifecycle" | "deleted"; name: string; ids: string[] }
+interface Entry { registration?: { projectId: string; root: string }; change?: { action: string; sourceId?: string; libraryId?: string; projectId?: string; allow?: string[]; grantId?: string; grant?: { subjectId: string; scopeId: string } }; slug?: string; record?: { libraryId: string; resourceId: string; version: string; releaseId: string }; event?: { state?: string; releaseId?: string } }
+function addedBy(path: string, bytes: Uint8Array, projectOf: ReadonlyMap<string, string>): AddedByBackup {
+  const { registration, change, slug, record } = decodeJson(bytes) as unknown as Entry;
+  if (registration) return { what: "project", name: registration.root, ids: [registration.projectId] };
+  if (record && slug) return { what: "release", name: `${slug} ${record.version}`, ids: [`${record.libraryId}/${record.resourceId}`] };
+  if (path.startsWith(".studio/catalog/")) return { what: "lifecycle", name: "", ids: [dirname(path).split("/").slice(-2).join("/")] };
+  if (change?.grant) return { what: "grant", name: "", ids: [change.grant.subjectId, change.grant.scopeId].map((id) => projectOf.get(id) ?? id) };
+  if (change?.grantId) return { what: "grantWithdrawn", name: "", ids: [change.grantId] };
+  if (change?.sourceId) return change.libraryId ? { what: "source", name: (change.allow ?? []).join(", "), ids: [change.sourceId, change.libraryId, ...(change.projectId ? [change.projectId] : [])] } : { what: "sourceWithdrawn", name: "", ids: [change.sourceId] };
+  return { what: "deleted", name: "", ids: [path] };
+}
+/** The projects of a backup, by the IDs under which grants know them. */
+async function projectsIn({ files }: BackupList, content: BackupContent): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  for (const { path } of files) {
+    if (!path.startsWith(".studio/local/projects/") || !await content.isSound(path)) continue;
+    const { registration } = decodeJson(await content.bytes(path, 64 * 1024)) as unknown as { registration?: { projectId: string; scopeId: string; actorId: string } };
+    if (registration) for (const id of [registration.scopeId, registration.actorId]) found.set(id, registration.projectId);
+  }
+  return found;
+}
+const notSeen = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "/digest", rule: "backup.notKnown" }] }, { message: "This is not the last backup of this Studio as it was made, so somebody may have put something into it. Look at what it would add, and name its digest." });
 /** Whoever is named comes before whoever names it, as when they were written. */
 const ORDER = ["/projects", "/sources", "/catalog/releases/", "/catalog/events/", "/grants", "/sessions", "/tasks"];
 const rankOf = (area: string) => ORDER.findIndex((part) => area.includes(part));
@@ -88,17 +119,21 @@ const rankOf = (area: string) => ORDER.findIndex((part) => area.includes(part));
 /**
  * Puts back what a Studio has lost since the backup, and nothing else: what was
  * written since stays. An object is what its digest says, and an entry of a log
- * is never another one, so there is nothing to decide.
+ * is never another one, so there is nothing to decide. That holds for the last
+ * backup as it was made. Any other may say what was never here, such as a grant.
  */
-export async function restoreLost({ backup, studioRoot, apply = false, signal, onProgress = () => {} }: { backup: string; studioRoot: string; apply?: boolean; signal?: AbortSignal; onProgress?: Progress }): Promise<LostRestoring> {
-  return opened(backup, signal, async ({ list, content }) => {
+export async function restoreLost({ backup, studioRoot, digest, apply = false, signal, onProgress = () => {} }: { backup: string; studioRoot: string; /** The seal that a preview gave. */ digest?: string; apply?: boolean; signal?: AbortSignal; onProgress?: Progress }): Promise<LostRestoring> {
+  return opened(backup, signal, async ({ folder, list, content }) => {
     const { head, files } = list;
     const root = await folderAt(studioRoot);
     if ((await readStudio(root)).studioId !== head.studioId) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This is the backup of another Studio." });
+    const isKnown = await trustIn(root, folder, list.seal) === "same";
+    if ((apply || digest !== undefined) && !isKnown && digest !== list.seal) throw notSeen();
+    const projectOf = isKnown ? new Map<string, string>() : await projectsIn(list, content);
     const store = openDiskStore(root);
     const objects = files.flatMap(({ path, sizeBytes }) => { const ref = objectRef(path, sizeBytes); return ref ? [{ path, ref }] : []; });
     const total = objects.reduce((sum, { ref }) => sum + ref.sizeBytes, 0);
-    const result: LostRestoring = { isWritten: false, files: 0, records: 0, lost: 0, others: [] };
+    const result: LostRestoring = { isWritten: false, files: 0, records: 0, lost: 0, others: [], isKnown, seal: list.seal!, adds: [] };
     let done = 0;
     for (const { path, ref } of objects) {
       goOn(signal);
@@ -124,6 +159,7 @@ export async function restoreLost({ backup, studioRoot, apply = false, signal, o
         const bytes = await content.isSound(path) ? await content.bytes(path, 64 * 1024) : null;
         if (!bytes || (!isMark(path) && !isSealedEntry(bytes, sequenceOf(path)))) { result.lost += 1; continue; }
         result.records += 1;
+        if (!isKnown && !isMark(path)) result.adds.push(addedBy(path, bytes, projectOf));
         if (apply) await putEntry(root, path, bytes, damaged.includes(path));
       }
     }

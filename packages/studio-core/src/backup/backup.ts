@@ -320,15 +320,16 @@ export async function backupStudio({ studioRoot, to, signal, onProgress = () => 
       },
     };
     goOn(signal);
+    let seal: BackupRecord["seal"];
     for (const listName of LISTS) {
-      await writeList(folder, listName, list);
+      seal = await writeList(folder, listName, list);
       if (typeof await readList(folder, listName) !== "object") throw notAsWritten();
     }
     await syncFolder(folder);
     await syncFolder(above);
     const record = { folder, startedAt: head.startedAt, sizeBytes };
     // It is a backup all the same if the Studio's own disk is full.
-    const isNoted = await noteBackup(root, record).then(() => true, () => false);
+    const isNoted = await noteBackup(root, { ...record, seal }).then(() => true, () => false);
     return { ...record, isNoted, name, files: files.length, counts: list.end.counts, problems, leftOut: notes.leftOut };
   } catch (error) {
     await writer?.abandon().catch(() => {});

@@ -484,6 +484,7 @@ await draftTaskSet({ studioRoot, store, projectId, release, by: "human", apply: 
 | `attempt-rules.ts` | 限额怎样分，凭什么说进程已经结束；纯函数 |
 | `steps.ts` | outbox 里要在数据库以外做的事，快照 |
 | `git.ts` | 怎样运行 Git，一个仓库能不能有工作树，命令前后仓库有什么不同（[ADR-0058](../../docs/architecture/m4/adr/0058-after-a-command.md)） |
+| `own-place.ts` | 数据库写的工作树位置，是不是 Studio 自己会选的那个 |
 | `work-tree.ts` | 工作树的建立、检查和删除，里面有什么是别处没有的 |
 | `runs.ts` | 运行的预览、启动、读取和停止，运行者写下的每一步（[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)） |
 | `runner.ts` | 运行者：从取得租约到最后一句话，限额，听人的停止 |
@@ -532,7 +533,7 @@ await restoreStudio({ backup: folder, to: newFolder, beside, isPartly: losses.le
 | `backup.ts`、`restore.ts` | 备份；查看、恢复，接过那以后删除和撤销的 |
 | `places.ts`、`record.ts` | 选的文件夹行不行、空间；备份到了哪里的记录 |
 
-`restoreLost({ backup, studioRoot, apply })`（`lost.ts`）只把现在的 Studio 丢了或坏了的发布内容和记录放回去，备份以后写的不动；`withDatabaseOf({ backup, name }, work)` 从整个的备份里取出一个数据库。磁盘满了或只读时也能备份，`isNoted` 说 Studio 自己有没有记下。
+`restoreLost({ backup, studioRoot, apply })`（`lost.ts`）只把现在的 Studio 丢了或坏了的发布内容和记录放回去，备份以后写的不动，不是记过摘要的那一份时要先看 `adds`，再给 `digest`；`withDatabaseOf({ backup, name }, work)` 从整个的备份里取出一个数据库。磁盘满了或只读时也能备份，`isNoted` 说 Studio 自己有没有记下。
 
 ## 好不好（`src/doctor/`）
 
@@ -659,7 +660,7 @@ npm run --silent studio -- session plan <会话> --branch <分支> --budget <Tok
 npm run --silent studio -- session search <文字> --project <项目 ID> --studio <根目录>
 npm run --silent studio -- backup --to <文件夹> --studio <根目录>          # 整个 Studio
 npm run --silent studio -- restore <备份> [--studio <现在用的>] [--to <新文件夹>] [--partly] [--apply]
-npm run --silent studio -- restore <备份> --lost --studio <根目录> [--apply]      # 只放回丢了的、坏了的内容和记录
+npm run --silent studio -- restore <备份> --lost --studio <根目录> [--digest <摘要>] [--apply]      # 只放回丢了的、坏了的内容和记录
 npm run --silent studio -- doctor --studio <根目录> [--verify]             # 整个 Studio 好不好、怎么办；只读。退出码 0 好的，1 有要做的，3 有看不了的
 npm run --silent studio -- session backup --to <新文件> --studio <根目录>
 npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库

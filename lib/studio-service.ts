@@ -620,7 +620,8 @@ async function lastBackupOf(studioRoot: string) {
   await loadCore();
   // Not all of `backup/`, which would bring the databases of the chats and tasks into this process.
   const { lastBackup } = await import("@/packages/studio-core/src/backup/record");
-  return lastBackup(studioRoot).catch(() => null);
+  const last = await lastBackup(studioRoot).catch(() => null);
+  return last && { folder: last.folder, startedAt: last.startedAt, sizeBytes: last.sizeBytes };
 }
 
 // Skills

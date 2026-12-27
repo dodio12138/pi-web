@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { readBackupList } from "../src/backup/list.ts";
 import { backupStudio, findBackups, lastBackup, lookAtBackup, restoreStudio } from "../src/backup/index.ts";
 import { answerApproval, listApprovals, listWorkflows, readAttempt, reconcileAttempts } from "../src/execution/index.ts";
 import { openDiskStore, registerProject } from "../src/registry/index.ts";
@@ -21,7 +22,7 @@ test("ST-601, O01: back up, lose the folder, put it back, compare all that can b
   assert.match(made.name, /^Test \d{4}-\d\d-\d\d \d\d-\d\d-\d\d$/);
   assert.deepEqual(readdirSync(made.folder).sort(), ["backup-2.jsonl", "backup.jsonl", "content-0001.bin"]);
   assert.ok(progress.every((part, index) => part <= 1 && part >= (progress[index - 1] ?? 0)) && progress.at(-1) === 1, "it only goes forward");
-  assert.deepEqual(await lastBackup(studioRoot), { folder: made.folder, startedAt: made.startedAt, sizeBytes: made.sizeBytes });
+  assert.deepEqual(await lastBackup(studioRoot), { folder: made.folder, startedAt: made.startedAt, sizeBytes: made.sizeBytes, seal: (await readBackupList(made.folder)).seal });
   assert.deepEqual(await everythingIn(studioRoot, { settled: true }), before, "and nothing of it has changed");
   // What was deleted is in no byte of it.
   const bytes = readFileSync(join(made.folder, "content-0001.bin"));

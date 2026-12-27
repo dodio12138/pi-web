@@ -24,6 +24,7 @@ export const WORDS: Partial<Record<SeenFinding["rule"], Said>> = {
   "project.gone": "settings.doctor.projectGone", "project.damaged": ({ commands }) => (commands.length > 1 ? "settings.doctor.projectMistake" : commands.length > 0 ? "settings.doctor.projectFile" : "settings.doctor.projectFileLost"),
   "project.lock": ({ commands }) => (commands[0]?.startsWith("mv ") ? "settings.doctor.lockAnew" : "settings.doctor.lock"), "project.interrupted": "settings.doctor.interrupted", "project.leftBehind": "settings.doctor.leftBehind",
   "project.records": "settings.doctor.records", "project.resources": "settings.doctor.putBack", "project.files": "settings.doctor.putBack", "project.unknown": "settings.doctor.projectUnknown", "project.repository": "settings.doctor.repository",
+  "backups.changed": "settings.doctor.backupChanged", "backups.unknown": "settings.doctor.backupUnknown", "attempt.elsewhere": "settings.doctor.elsewhere",
   "attempt.over": "settings.doctor.undone", "attempt.undone": "settings.doctor.undone", "tree.unknown": "settings.doctor.undone", "attempt.unsure": "settings.doctor.unsure",
   "node.unfit": "settings.doctor.node", "git.missing": "settings.doctor.git", "solver.broken": "settings.doctor.solver",
 };

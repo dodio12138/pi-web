@@ -20,6 +20,7 @@ import type { Content } from "#execution/content.ts";
 import { type MarkedChange, markedChanges } from "#execution/change-rules.ts";
 import { keptExecution } from "#execution/database.ts";
 import { commitTree, git, line, withSettings } from "#execution/git.ts";
+import type { OwnPlace } from "#execution/own-place.ts";
 import { type Change, RESULT_RULES, type RecordedResult, type Result, type Side, contentAt, keepCommit, ownCommitsIn, placeNow, repositoryWith, resultsOf, snapshotIn } from "#execution/result-records.ts";
 import type { Snapshot } from "#execution/steps.ts";
 import { assertPerson, taskFor } from "#execution/tasks.ts";
@@ -47,7 +48,7 @@ export interface Collecting {
 }
 
 type NotClosed = Exclude<NoResult, "problems" | "tooMany">;
-type Closed = { record: AttemptRecord; attempt: Attempt } & ({ snapshot: Snapshot; why: null } | { why: NotClosed });
+type Closed = { record: AttemptRecord; attempt: Attempt } & ({ record: { place: OwnPlace }; snapshot: Snapshot; why: null } | { why: NotClosed });
 /** An attempt whose work can be looked at: it is known that nothing of it writes any more. With `isWritten` that is written down, too. */
 export async function closedAttempt(studioRoot: string, { attemptId, projectId }: Pick<AttemptRequest, "attemptId" | "projectId">, isWritten: boolean): Promise<Closed> {
   const read = async () => {

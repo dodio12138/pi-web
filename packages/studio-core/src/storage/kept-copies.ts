@@ -8,7 +8,7 @@ import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot, type ResolvedPath } from "#protocol/fs-path.ts";
 import type { StudioId } from "#protocol/ids.ts";
 import { type BackupManifest, backupDatabase, restoreDatabase } from "#storage/backup.ts";
-import { type ReadHandle, openDatabase } from "#storage/connection.ts";
+import { type ReadHandle, type WriteHandle, openDatabase } from "#storage/connection.ts";
 import type { DatabaseDefinition } from "#storage/definition.ts";
 import { alreadyThere, removeDatabaseFiles, temporaryPath } from "#storage/files.ts";
 import type { Differences, KeptDatabase } from "#storage/kept-database.ts";
@@ -62,10 +62,12 @@ export interface RestoreKeptOptions {
 }
 
 /** Puts a backup in the place of the database, without what the log says is gone. */
-export async function restoreKept<Log, Found extends Differences, Early, Content>({ kept, studioRoot, studioId, backup, replaced, apply = false, definition = kept.definition, early, contentOf, before }: Place<Log, Found> & RestoreKeptOptions & {
+export async function restoreKept<Log, Found extends Differences, Early, Content>({ kept, studioRoot, studioId, backup, replaced, apply = false, definition = kept.definition, early, contentOf, rest, before }: Place<Log, Found> & RestoreKeptOptions & {
   /** What the backup holds before it is brought in line. */
   early: (handle: ReadHandle, log: Log) => Early;
   contentOf: (handle: ReadHandle) => Content;
+  /** Takes out of the backup what must not go on by itself. */
+  rest?: (handle: WriteHandle) => void;
   /** Runs before a sound database is replaced, when nobody else can write any more. */
   before?: (read: <T>(work: (handle: ReadHandle) => T) => T, log: Log) => Promise<void>;
 }) {
@@ -103,6 +105,7 @@ export async function restoreKept<Log, Found extends Differences, Early, Content
     let found: { early: Early; content: Content };
     try {
       const first = db.read((handle) => early(handle, log));
+      if (rest) db.transaction(rest);
       kept.settle(db, log);
       db.compact();
       found = { early: first, content: db.read(contentOf) };

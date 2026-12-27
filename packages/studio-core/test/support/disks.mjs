@@ -3,7 +3,7 @@
 // one has to be allowed to mount: as root, or on CI, where sudo asks nothing.
 // Each test detaches the one that it has made, by its device, and no other.
 import { execFileSync } from "node:child_process";
-import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, rmdirSync, statfsSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, rmdirSync, statfsSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -33,6 +33,8 @@ function onLinux(name, megabytes) {
   if (process.getuid() !== 0 && !process.env.CI) throw new Error("mounting a disk needs root here");
   // What is in a tmpfs is gone with it, so for a while it only gets another place.
   const [path, aside] = [name, `${name}-aside`].map((one) => mkdtempSync(join(tmpdir(), `${one}-`)));
+  // As a real one it belongs to somebody else: without the disk nothing can be written in its place.
+  for (const one of [path, aside]) chmodSync(one, 0o555);
   asRoot("mount", "-t", "tmpfs", "-o", `size=${megabytes}m,mode=0777,uid=${process.getuid()},gid=${process.getgid()}`, "tmpfs", path);
   asRoot("mount", "--make-private", path);
   let isAway = false;

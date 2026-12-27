@@ -6,7 +6,7 @@ import { createId, isId, type StudioId } from "#protocol/ids.ts";
 import type { HostEvent } from "#protocol/run.ts";
 import type { ReadHandle, WriteHandle } from "#execution/database.ts";
 import { type Amounts, NOTHING, DIMENSIONS, type Dimension, type RunOutcome, roomOf, shareOf } from "#execution/attempt-rules.ts";
-import type { Basis } from "#execution/git.ts";
+import { type Basis, isObjectName } from "#execution/git.ts";
 import type { ProcessIdentity } from "#execution/processes.ts";
 import { hidden } from "#registry/projects.ts";
 import { type TaskStep, stepFrom } from "#execution/task-rules.ts";
@@ -75,6 +75,20 @@ const parsed = <T>(text: string): T => {
   }
 };
 
+/** What names something for Git goes into its commands, and is shown for a person to paste. */
+export function withNames<T extends object>(record: T, ...names: unknown[]): T {
+  if (!names.every(isObjectName)) throw damaged();
+  return record;
+}
+function branchIn(name: string): string {
+  if (!/^(?!-)[^\s\p{Cc}~^:?*[\\]+$/u.test(name)) throw damaged();
+  return name;
+}
+function basisIn(text: string): Basis {
+  const basis = parsed<Basis>(text);
+  return withNames(basis, basis.commit, basis.tree, ...(basis.goesOn ? [basis.goesOn.base] : []), ...(basis.standsOn ?? []).map(({ commit }) => commit));
+}
+
 /** Commands of an agent, and checks of Studio, that were let begin and of which no end was written down. */
 const BEGUN = `
   SELECT operations.process, began_at FROM operations JOIN runs USING (run_id) WHERE runs.attempt_id = workspaces.attempt_id AND operations.state = 'running'
@@ -93,7 +107,7 @@ export function attemptRecords(handle: ReadHandle, projectId: StudioId<"project"
       (SELECT json_group_array(json_object('dimension', dimension, 'reserved', reserved, 'state', state, 'used', used)) FROM reservations WHERE reservations.attempt_id = workspaces.attempt_id) AS reservations
     FROM workspaces LEFT JOIN leases USING (attempt_id) LEFT JOIN attempts USING (attempt_id)
     ${conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY claimed_at, workspaces.attempt_id`, ...(projectId === null ? [] : [projectId]), ...params).map((row) => ({
-    place: { attemptId: row.attempt_id, projectId: row.project_id, repository: row.repository, path: row.path, prefix: row.prefix, branch: row.branch },
+    place: { attemptId: row.attempt_id, projectId: row.project_id, repository: row.repository, path: row.path, prefix: row.prefix, branch: branchIn(row.branch) },
     tree: row.tree,
     lease: row.has_lease ? { process: row.process === null ? null : parsed<ProcessIdentity>(row.process), renewedAt: row.renewed_at, expiresAt: row.expires_at, work: row.lease_work } : null,
     pending: (row.pending?.split(" ") ?? []) as Topic[],
@@ -101,7 +115,7 @@ export function attemptRecords(handle: ReadHandle, projectId: StudioId<"project"
     commands: parsed<ProcessIdentity[]>(row.commands),
     unnamedSince: row.unnamed_since,
     attempt: row.task_id === null ? null : {
-      taskId: row.task_id, revision: row.revision, number: row.number, fence: row.fence, status: row.status, claimedAt: row.claimed_at, startedAt: row.started_at, endedAt: row.ended_at, basis: parsed<Basis>(row.basis),
+      taskId: row.task_id, revision: row.revision, number: row.number, fence: row.fence, status: row.status, claimedAt: row.claimed_at, startedAt: row.started_at, endedAt: row.ended_at, basis: basisIn(row.basis),
       reservations: parsed<Reservation[]>(row.reservations!).sort((a, b) => DIMENSIONS.indexOf(a.dimension) - DIMENSIONS.indexOf(b.dimension)),
     },
   }));

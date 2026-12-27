@@ -188,7 +188,7 @@ export async function lookAtLibrary({ ways, store, sources, projects, indexed, v
     const name = `${slug} ${version}`;
     // Sources that the backup brings back need no other approval.
     const stranger = sources && !kept?.mends(".studio/local/sources") && strangerOf(sources, state);
-    if (stranger) findings.push(finding("release.stranger", { name, commands: [["studio", "source", "approve", libraryId, "--source", stranger, "--allow", "publish,lifecycle", "--studio", root]] }));
+    if (stranger) findings.push(finding("release.stranger", { name, commands: [["studio", "source", "approve", libraryId, "--source", stranger, "--allow", "publish,lifecycle", ...await whose(libraryId), "--studio", root]] }));
     const last = events.at(-1);
     if (lifecycle === "revoked" && last && !heads.revoked.includes(index + 1)) {
       findings.push(finding("release.unmarked", { name, commands: [["studio", "resource", "lifecycle", `${libraryId}/${resourceId}@${version}`, "revoked", "--irreversible", "--studio", root, "--source", last.event.sourceId]] }));
@@ -202,6 +202,23 @@ export async function lookAtLibrary({ ways, store, sources, projects, indexed, v
   if (left.count > 0) findings.push(finding("files.left", left));
   return { findings, releases: releases.length };
 
+  /**
+   * Who may read a library whose sources are lost. Its first approval settles
+   * that for good, so only what everything agrees on is filled in: each release
+   * says that it comes from the same project, and no other one uses it.
+   */
+  async function whose(libraryId: string): Promise<string[]> {
+    const named = new Set<string | undefined>();
+    for (const { releases: all } of histories) for (const { entry } of all) {
+      if (entry.record.libraryId === libraryId) named.add(await readManifest(store, entry).then(({ provenance }) => provenance?.sourceProjectId, () => undefined));
+    }
+    for (const project of projects ?? []) {
+      const lock = await readLockFile(project).then((file) => file?.lock, () => null);
+      if (lock?.instances.some((instance) => instance.libraryId === libraryId)) named.add(project.projectId);
+    }
+    const [owner, ...others] = named;
+    return owner && others.length === 0 && projects?.some(({ projectId }) => projectId === owner) ? ["--project", owner] : ["<--project and its ID, or --shared>"];
+  }
   /**
    * Releases of which something speaks and no record: the last backup, the
    * index, the lock of a project, and the store itself. Whoever is stopped while
@@ -242,7 +259,8 @@ export async function lookAtLibrary({ ways, store, sources, projects, indexed, v
 async function sameAgain(root: string, store: ContentStore, { entry }: ReleaseState, key: ResourceKey, sources: Source[] | null): Promise<string[]> {
   const provenance = await readManifest(store, entry).then((manifest) => manifest.provenance, () => undefined);
   if (provenance?.sourceProjectId && provenance.sourceFiles?.length) {
-    return ["studio", "resource", "keep", ...provenance.sourceFiles, "--project", provenance.sourceProjectId, "--target", formatResourceKey(key), "--version", entry.record.version, "--studio", root];
+    // Their names come from the project, and one may begin like an option.
+    return ["studio", "resource", "keep", "--project", provenance.sourceProjectId, "--target", formatResourceKey(key), "--version", entry.record.version, "--studio", root, "--", ...provenance.sourceFiles];
   }
   return ["studio", "resource", "publish", "<the folder that it was published from>", "--studio", root, "--source", sources?.find(({ libraryId }) => libraryId === key.libraryId)?.sourceId ?? "<source>"];
 }

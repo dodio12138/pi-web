@@ -26,7 +26,7 @@ import {
   cancelWorkflow, continueWorkflow, listWorkflows, pauseWorkflow, projectPlace, readWorkflow, readWorkflowFile, sendBack, shownText, startWorkflow, stopAttempt, takeBackApproval, takeUpResult, taskFileOf, textOf, upgradeTasks, waitsForPerson, withResultFiles, wordsOf,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
-import { backupStudio, findBackups, lookAtBackup, restoreLost, restoreStudio, withDatabaseOf } from "../src/backup/index.ts";
+import { backupStudio, findBackups, identityByBackup, lookAtBackup, restoreLost, restoreStudio, withDatabaseOf } from "../src/backup/index.ts";
 import { HIDDEN, commandLine, examineStudio, shellWord } from "../src/doctor/index.ts";
 // The package itself knows no host. Here the two are put together.
 import { piHostProfile, piSessions } from "../../studio-adapter-pi/src/index.ts";
@@ -41,8 +41,9 @@ const USAGE = `Usage:
       shows what a backup holds and what of it is damaged, and with --apply makes a Studio of it in a new folder; the one that you use now stays as it is
       <backup>: its folder, or the one that it is in
       --studio: the Studio that you use now: what was deleted, revoked or withdrawn in it since stays so. --partly: of a damaged backup, all that is whole
-  studio restore <backup> --lost --studio <root> [--apply]
+  studio restore <backup> --lost --studio <root> [--digest <digest>] [--apply]
       puts back only what this Studio has lost since: files of releases, and records that are gone or damaged. What was written since stays
+      --digest: needed for any backup but the last one as it was made: that you have seen what it would add. The preview prints it
   studio doctor --studio <root> [--verify]
       says whether the whole Studio is sound, what is not, and what to do about it. It only reads, also while everything goes on
       --verify: reads every byte of all releases, too, instead of only looking whether all of it is there
@@ -94,9 +95,9 @@ const USAGE = `Usage:
   studio resource publish <dir> --preview --studio <root> [--source <id>]
   studio resource lifecycle <library>/<resource>@<version> <state> --studio <root> --source <id> [--reason <text>]
       <state>: published, deprecated, yanked, archived, or revoked, which is final and needs --irreversible
-  studio source approve <library> --allow publish,lifecycle --studio <root> [--source <id>] [--project <id>]
+  studio source approve <library> --allow publish,lifecycle --studio <root> [--source <id>] [--project <id> | --shared]
       <library>: its ID, or new for a new library, whose ID is printed
-      --project: the library is private to this project; otherwise all projects share it
+      --project: the library is private to this project; otherwise all projects share it. --shared: says so for a library that has releases already
   studio source list --studio <root>
   studio source withdraw <id> --studio <root>
   studio registry rebuild [--verify] --studio <root>
@@ -1012,7 +1013,7 @@ function taskRestoringResult(restoring) {
       ...list(`Not in the backup, so ${isWritten ? "no longer here" : "they would go"}:`, missing ?? []),
       ...list(`Changed since the backup, so ${isWritten ? "as they were then" : "they would be as they were then"}, also what was cancelled since:`, older ?? []),
       ...list("At work when the backup was made. What became of these attempts since is not in it:", atWorkThen), ...list("At work now, and not in the backup. Their work trees stay:", atWorkNow ?? []),
-      ...(missing === null ? ["What is there now cannot be read, so this cannot say what the backup lacks."] : []), isWritten ? REPLACED[replaced] : PREVIEWED, ...(isWritten ? ["Before anything is claimed again: studio task reconcile --studio <root>"] : []),
+      ...(missing === null ? ["What is there now cannot be read, so this cannot say what the backup lacks."] : []), isWritten ? REPLACED[replaced] : PREVIEWED, ...(isWritten ? ["What was allowed then does not count any more, and a workflow that was not done has ended; its tasks can be started again.", "Before anything is claimed again: studio task reconcile --studio <root>"] : []),
     ],
   };
 }
@@ -1125,7 +1126,7 @@ function runPreviewResult(preview, name) {
       "Its other tools do not reach files outside of the project, those of Git and Studio, and those that usually hold secrets.",
       "It loads no extension, no MCP server, no hook, and no settings, neither yours nor the project's.",
       ...listed("Skills", skills.directories.map((path) => basename(path))), ...(skills.leftOut.length > 0 ? listed("Skills that are not given, because they are not as locked", skills.leftOut.map(({ name: skill, reason }) => `${skill}: ${reason}`)) : []),
-      ...handoffLines(handoff), "To do exactly this:", `  studio task run ${attempt.attemptId} --model ${shellWord(name)} --studio <root> --apply`, "Preview only: no model was asked, and nothing was written.",
+      ...handoffLines(handoff), "To do exactly this:", `  studio task run ${attempt.attemptId} --model=${shellWord(name)} --studio <root> --apply`, "Preview only: no model was asked, and nothing was written.",
     ],
   };
 }
@@ -1582,24 +1583,31 @@ async function fromBackup(name, given, put) {
   if (found.length > 1) return severalBackups(found);
   return untilStopped((signal) => withDatabaseOf({ backup: found[0]?.folder ?? given, name, signal }, put));
 }
-async function putLostBack(backup, { studio, apply }) {
-  const restoring = await untilStopped((signal) => restoreLost({ backup, studioRoot: studio, apply, signal }));
-  const { files, records, lost, others, isWritten } = restoring;
+const ADDS = {
+  project: ({ name, ids: [id] }) => `project ${id} in ${oneLine(name)}`, release: ({ name, ids: [key] }) => `release ${oneLine(name)}  ${key}`, lifecycle: ({ ids: [key] }) => `another state for a release of ${key}`,
+  source: ({ name, ids: [source, library, project] }) => `source ${source} may ${name} in ${library}, ${project ? `private to ${project}` : "which all projects read"}`, sourceWithdrawn: ({ ids: [source] }) => `source ${source} may do nothing any more`,
+  grant: ({ ids: [reader, owner] }) => `${reader} may read all that is private to ${owner}`, grantWithdrawn: ({ ids: [grant] }) => `${grant} is withdrawn`, deleted: ({ ids: [path] }) => `something that was deleted: ${path}`,
+};
+async function putLostBack(backup, { studio, digest, apply }) {
+  const restoring = await untilStopped((signal) => restoreLost({ backup, studioRoot: studio, digest, apply, signal }));
+  const { files, records, lost, others, isWritten, isKnown, seal, adds } = restoring;
   const found = [...(files > 0 ? [`${count(files, "file")} of releases`] : []), ...(records > 0 ? [count(records, "record")] : [])];
   return {
     code: lost + others.length > 0 ? 3 : 0, json: { restoring },
     lines: [
       found.length === 0 ? "Nothing that this backup holds is missing or damaged here." : `${found.join(" and ")} ${isWritten ? "put back" : "would be put back"}, as they were. What was written since stays.`,
       ...(lost > 0 ? [`${count(lost, "file")} can not be put back, because the backup is damaged there, too.`] : []),
-      ...(others.length > 0 ? listed("Not touched, because something else was written there since", others) : []), ...(found.length > 0 && !isWritten ? [PREVIEWED] : []),
+      ...(others.length > 0 ? listed("Not touched, because something else was written there since", others) : []),
+      ...(isKnown || found.length === 0 ? [] : [...listed("This is not the last backup of this Studio as it was made, so somebody may have put something into it. It says that these were here", adds.map((one) => ADDS[one.what](one))), ...(isWritten ? [] : [`If all of it is yours, add: --digest ${seal}`])]),
+      ...(found.length > 0 && !isWritten ? [PREVIEWED] : []),
     ],
   };
 }
-async function restore([given], { studio, to, partly: isPartly = false, lost = false, apply }) {
+async function restore([given], { studio, to, partly: isPartly = false, lost = false, digest, apply }) {
   const found = await findBackups(given);
   if (found.length > 1) return severalBackups(found);
   const options = { backup: found[0]?.folder ?? given, beside: studio };
-  if (lost) return putLostBack(options.backup, { studio, apply });
+  if (lost) return putLostBack(options.backup, { studio, digest, apply });
   if (apply) {
     const restored = withoutPlace(await untilStopped((signal) => restoreStudio({ ...options, to, isPartly, signal })));
     const { losses, knowsSince, untold, startedAt } = restored;
@@ -1609,7 +1617,7 @@ async function restore([given], { studio, to, partly: isPartly = false, lost = f
         `Restored as it was at ${startedAt}.`, ...lossLines(losses),
         ...(untold.length > 0 ? [`The Studio that you use now is damaged itself and could not tell all of this, so some of it may be back: ${untold.map((what) => UNTOLD[what]).join(", ")}.`] : []),
         ...(knowsSince ? ["From now on use only one of the two: neither knows what is done in the other."] : ["Nobody could say what was deleted, revoked or withdrawn since, so it is back."]),
-        "Nothing that was at work then goes on by itself. Look at: studio task reconcile", "A project whose folder is elsewhere now: studio project register",
+        "Nothing that was at work then goes on by itself, and a workflow that was not done has ended; its tasks can be started again. Look at: studio task reconcile", "A project whose folder is elsewhere now: studio project register",
       ],
     };
   }
@@ -1642,6 +1650,8 @@ export const FOUND = {
   "records.damaged": ({ what, commands }) => `Damaged: ${PARTS[what]}. ${what === "projects" ? "No project can be opened." : what === "sources" ? "Nothing can be published or applied." : "No project can read anything of the library."} ${commands[0]?.includes("--lost") ? "The last backup still has it." : "It cannot be mended. All that is whole goes into a new Studio, and you say this anew there."}`,
   "deletions.damaged": (one) => `The list of what was deleted of ${PARTS[one.what]} is damaged, so they stay closed. ${ofList(one)}`,
   "deletions.missing": (one) => `The list of what was deleted of ${PARTS[one.what]} is gone, so they stay closed. ${ofList(one)}`,
+  "backups.changed": ({ name }) => `The last backup is not as it was made: ${oneLine(name)}. Somebody has changed it, so nothing here goes by it. Make a new one; to look at what it holds: studio restore`,
+  "backups.unknown": ({ name }) => `The last backup was made before Studio kept a seal of each, so nobody can say whether it was changed since, and nothing here goes by it: ${oneLine(name)}. If you are sure of it, look at it with studio restore.`,
   "backups.damaged": () => "The list of your backups is damaged, so nobody knows when the last one was. The backups themselves are not touched by that. Move it away; the next backup begins a new one.",
   "records.lost": ({ what }) => `A part is gone that the last backup still has: ${PARTS[what]}.`,
   "records.other": ({ what, name }) => `${name === null ? PARTS[what] : `The records of ${oneLine(name)}`}: something was lost, and something else was written in its place since. Both cannot stand there. The last backup becomes a Studio of its own; bring over by hand what is newer here.`,
@@ -1649,7 +1659,7 @@ export const FOUND = {
   "release.nameless": ({ names, count: number }) => `${count(number, "release")} without a record, as after a publishing that was stopped: ${someOf(names, number)}. They harm nothing. To have one, publish it again.`,
   "resource.damaged": ({ name, commands }) => `The records of ${oneLine(name)} are damaged, so none of its versions can be used, and nothing can be resolved with its library. ${commands[0]?.includes("--lost") ? "The last backup still has them." : "They cannot be mended. All that is whole goes into a new Studio; publish this one there again."}`,
   "release.content": ({ name }) => `Files of ${oneLine(name)} are missing or damaged, so it cannot be applied. The same files put it right. If nobody has them any more, revoke this version: studio resource lifecycle`,
-  "release.stranger": ({ name }) => `${oneLine(name)} is from a source that this Studio does not know, so it is not used. If it is yours, approve the source again; if its library was private to a project, add --project, or all of them can read it.`,
+  "release.stranger": ({ name }) => `${oneLine(name)} is from a source that this Studio does not know, so it is not used. If it is yours, approve the source again. That settles for good who can read its library: --project keeps it private to that project, and --shared lets all projects read it.`,
   "release.unmarked": ({ name }) => `${oneLine(name)} is revoked, but the second mark of that is missing. The same once more writes it.`,
   "database.damaged": ({ what, commands }) => `Damaged: ${PARTS[what]}. ${commands[0]?.[2] === "restore" ? "The last backup brings back what was written until then. What is there now goes into a file beside the Studio." : "There is no backup of it. All that is whole goes into a new Studio, without these."}`,
   "database.missing": ({ what, commands }) => `Gone: ${PARTS[what]}. There was to be a database, and there is none. ${commands.length > 0 ? "The last backup brings back what was written until then." : "If you had any, they are lost, as there is no backup. New ones can be written."}`,
@@ -1669,6 +1679,7 @@ export const FOUND = {
   "project.repository": ({ name }) => `Git does not work in ${oneLine(name)}, so nobody knows which work trees there are. Look at what this says there: git status`,
   "attempt.over": ({ name }) => `Nobody works on this attempt any more, and that is not written down: ${oneLine(name)}`,
   "attempt.unsure": ({ name }) => `Nobody can say whether something of this attempt still runs: ${oneLine(name)}. Look for it and stop it, or restart the computer. If you are sure that nothing is left:`,
+  "attempt.elsewhere": ({ name }) => `The database names a folder for this attempt that Studio would not have chosen: ${oneLine(name)}. No command touches it. This happens when the database was changed, or the repository was moved in several steps.`,
   "attempt.undone": ({ name }) => `Something was left undone for this attempt: ${oneLine(name)}`,
   "tree.unknown": ({ name }) => `Nobody has written down this work tree, as after an older backup: ${oneLine(name)}`,
   "tree.gone": ({ name }) => `The work tree of this attempt was removed by somebody else: ${oneLine(name)}`,
@@ -1710,14 +1721,14 @@ const COMMANDS = {
   init: {
     operands: 0, needs: ["name", "path"], may: [],
     async run(_, options) {
-      const studio = await initStudio(options);
+      const studio = await initStudio({ ...options, identity: identityByBackup });
       return { code: 0, json: { studio }, lines: [`${studio.studioId}  ${oneLine(studio.name)}`] };
     },
   },
   backup: { operands: 0, needs: ["to", "studio"], may: [], run: backUp },
   restore: {
-    operands: 1, needs: [], may: ["studio", "to", "partly", "lost", "apply"],
-    check: (_, { studio, to, partly, lost, apply }) => (lost ? studio !== undefined && to === undefined && !partly : !apply || to !== undefined), run: restore,
+    operands: 1, needs: [], may: ["studio", "to", "partly", "lost", "digest", "apply"],
+    check: (_, { studio, to, partly, lost, digest, apply }) => (lost ? studio !== undefined && to === undefined && !partly : digest === undefined && (!apply || to !== undefined)), run: restore,
   },
   doctor: { operands: 0, needs: ["studio"], may: ["verify"], isForAnyFolder: true, run: doctor },
   "project create": {
@@ -1853,11 +1864,11 @@ const COMMANDS = {
     },
   },
   "source approve": {
-    operands: 1, needs: ["studio", "allow"], may: ["source", "project"],
+    operands: 1, needs: ["studio", "allow"], may: ["source", "project", "shared"],
     // A new library has no source yet that could be changed.
-    check: ([library], { allow, source }) => (library === "new" ? source === undefined : isId("library", library)) && allow.split(",").every((action, index, all) => ACTIONS.includes(action) && all.indexOf(action) === index),
-    run: async ([library], { studio, allow, project, source = createId("source") }) => sourceResult(await approveSource({
-      studioRoot: studio, sourceId: source, libraryId: library === "new" ? createId("library") : library, projectId: project, allow: allow.split(","),
+    check: ([library], { allow, source, project, shared }) => !(project && shared) && (library === "new" ? source === undefined : isId("library", library)) && allow.split(",").every((action, index, all) => ACTIONS.includes(action) && all.indexOf(action) === index),
+    run: async ([library], { studio, allow, project, shared, source = createId("source") }) => sourceResult(await approveSource({
+      studioRoot: studio, sourceId: source, libraryId: library === "new" ? createId("library") : library, projectId: project, isShared: shared, allow: allow.split(","),
     })),
   },
   "source list": {
@@ -2290,7 +2301,7 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly", "lost", "keep-folder", "drop-folder"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly", "lost", "shared", "keep-folder", "drop-folder"].map((name) => [name, { type: "boolean" }])),
   ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries", "attempt", "version", "license", "template"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", "also", "leave-out", "into", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };

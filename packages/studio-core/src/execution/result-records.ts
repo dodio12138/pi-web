@@ -13,9 +13,11 @@ import { readProject } from "#registry/projects.ts";
 import { statOrNull } from "#storage/files.ts";
 import { type Content, readContent } from "#execution/content.ts";
 import { type ReadHandle, keptExecution } from "#execution/database.ts";
+import { withNames } from "#execution/attempt-records.ts";
 import { OWN_REFS, commitOf, git, inParts, line, repositoryOf, withSettings } from "#execution/git.ts";
 import type { Snapshot } from "#execution/steps.ts";
 import { damaged } from "#execution/tasks.ts";
+import { type OwnPlace, ownPlace } from "#execution/own-place.ts";
 import { type TreePlace, inTree, stateOfTree } from "#execution/work-tree.ts";
 
 /** Another way to make a result, or to say what it changes, needs another number. */
@@ -76,7 +78,8 @@ interface Row { result_id: StudioId<"artifact">; digest: string; recorded_at: st
 export function resultsOf(handle: ReadHandle, attemptId: string): RecordedResult[] {
   return handle.all<Row>("SELECT result_id, digest, recorded_at, content FROM results WHERE attempt_id = ? ORDER BY rowid", attemptId).map(({ result_id: resultId, digest, recorded_at: recordedAt, content }) => {
     try {
-      return { ...JSON.parse(content) as Result, resultId, digest, recordedAt };
+      const result = JSON.parse(content) as Result;
+      return { ...withNames(result, result.base, result.commit, result.tree), resultId, digest, recordedAt };
     } catch (error) {
       throw damaged(error);
     }
@@ -84,7 +87,9 @@ export function resultsOf(handle: ReadHandle, attemptId: string): RecordedResult
 }
 export function snapshotIn(handle: ReadHandle, attemptId: string): Snapshot | null {
   const row = handle.get<{ content: string }>("SELECT content FROM snapshots WHERE attempt_id = ?", attemptId);
-  return row ? JSON.parse(row.content) as Snapshot : null;
+  if (!row) return null;
+  const snapshot = JSON.parse(row.content) as Snapshot;
+  return withNames(snapshot, snapshot.commit, snapshot.tree);
 }
 
 export interface Decision {
@@ -106,7 +111,7 @@ export const decisionsOf = (handle: ReadHandle, taskId: string): Decision[] => h
 });
 
 /** What stands in the work tree now, compared with a commit. */
-export const contentAt = (place: TreePlace, { notRecorded: { isSparse }, beyondDigests = {} }: Snapshot, commit: string, isWritten = true): Promise<Content> =>
+export const contentAt = (place: OwnPlace, { notRecorded: { isSparse }, beyondDigests = {} }: Snapshot, commit: string, isWritten = true): Promise<Content> =>
   readContent({ path: place.path, env: inTree(place), prefix: place.prefix, commit, isSparse, known: beyondDigests, isWritten });
 
 const folderOf = (attemptId: string) => `refs/studio/${attemptId}/`;
@@ -116,7 +121,7 @@ const NO_LOG = withSettings([["core.logAllRefUpdates", "false"]]);
 export const keepCommit = (directory: string, attemptId: string, commit: string) => git(directory, ["update-ref", "--no-deref", refOf(attemptId, commit), commit], undefined, undefined, NO_LOG);
 
 /** Commits that an agent, or a person after it, made in a work tree, and that begin nowhere else. */
-export async function ownCommitsIn(place: TreePlace, start: string): Promise<{ tips: string[]; count: number }> {
+export async function ownCommitsIn(place: OwnPlace, start: string): Promise<{ tips: string[]; count: number }> {
   const env = inTree(place);
   const refs = inParts(await git(place.path, ["for-each-ref", "--format=%(objectname)%00", ...OWN_REFS.map((name) => name.replace(/\*$/, ""))], undefined, undefined, env)).map((name) => name.trim());
   const tips = new Set<string>();
@@ -128,7 +133,7 @@ export async function ownCommitsIn(place: TreePlace, start: string): Promise<{ t
 }
 
 /** The repositories in which something of an attempt can be: where it was made, and where the project is by now. */
-async function repositoriesOf(studioRoot: string, { repository, projectId }: TreePlace): Promise<string[]> {
+async function repositoriesOf(studioRoot: string, { repository, projectId }: OwnPlace): Promise<string[]> {
   const now = await readProject(studioRoot, projectId).then(({ root }) => repositoryOf(root)).then(({ directory }) => directory, () => null);
   const found: string[] = [];
   for (const directory of new Set([repository, ...(now ? [now] : [])])) if ((await statOrNull(directory).catch(() => null))?.isDirectory()) found.push(directory);
@@ -136,18 +141,19 @@ async function repositoriesOf(studioRoot: string, { repository, projectId }: Tre
 }
 /** The repository that holds this commit, also after it was moved. */
 export async function repositoryWith(studioRoot: string, place: TreePlace, commit: string): Promise<string> {
-  for (const directory of await repositoriesOf(studioRoot, place)) if (await commitOf(directory, commit)) return directory;
+  for (const directory of await repositoriesOf(studioRoot, await ownPlace(studioRoot, place))) if (await commitOf(directory, commit)) return directory;
   throw new StudioError("SOURCE_UNAVAILABLE", { reason: "missingContent" }, { message: "The repository does not hold this result any more, or it is not where it was." });
 }
 
 /** Where an attempt is by now. When the repository was moved, and the project registered there, Git's part of the work tree is in the new one. */
-export async function placeNow(studioRoot: string, place: TreePlace): Promise<TreePlace> {
+export async function placeNow(studioRoot: string, named: TreePlace): Promise<OwnPlace> {
+  const place = await ownPlace(studioRoot, named);
   for (const repository of await repositoriesOf(studioRoot, place)) if ((await stateOfTree({ ...place, repository })).isKnown) return { ...place, repository };
   return place;
 }
 
 /** Whether a result that is still kept has all files of the work tree, but for ignored ones. When nobody can say, it has not. */
-export async function isHeld(studioRoot: string, place: TreePlace): Promise<boolean> {
+export async function isHeld(studioRoot: string, place: OwnPlace): Promise<boolean> {
   const found = await keptExecution.read(studioRoot, (handle) => ({ last: resultsOf(handle, place.attemptId).at(-1), snapshot: snapshotIn(handle, place.attemptId) }));
   if (!found?.last || !found.snapshot || !(await stateOfTree(place)).hasFolder) return false;
   const { last: { commit, tree }, snapshot } = found;
@@ -163,7 +169,7 @@ export interface KeptCommit {
 }
 /** The commits that only Studio's own names may hold. Null when no repository of it is there. */
 export async function keptCommits(studioRoot: string, place: TreePlace): Promise<KeptCommit[] | null> {
-  const [directory] = await repositoriesOf(studioRoot, place);
+  const [directory] = await repositoriesOf(studioRoot, await ownPlace(studioRoot, place));
   if (!directory) return null;
   const found: KeptCommit[] = [];
   for (const commit of (await git(directory, ["for-each-ref", "--format=%(objectname)", folderOf(place.attemptId)])).split("\n").filter(Boolean)) {
@@ -172,7 +178,7 @@ export async function keptCommits(studioRoot: string, place: TreePlace): Promise
   return found;
 }
 /** Forgets the names by which the results of an attempt were kept. */
-export async function dropResults(studioRoot: string, place: TreePlace): Promise<void> {
+export async function dropResults(studioRoot: string, place: OwnPlace): Promise<void> {
   for (const directory of await repositoriesOf(studioRoot, place)) {
     const refs = (await git(directory, ["for-each-ref", "--format=%(refname)", folderOf(place.attemptId)])).split("\n").filter(Boolean);
     if (refs.length > 0) await git(directory, ["update-ref", "--no-deref", "--stdin"], refs.map((ref) => `delete ${ref}\n`).join(""), undefined, NO_LOG);

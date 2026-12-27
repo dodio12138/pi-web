@@ -36,7 +36,11 @@ export async function doctorPath({ page, base, studioRoot, game, hero, tabTo, br
   await quiet.waitFor();
   assert.equal(await own.count(), 0);
   await press(quiet);
-  await own.getByText("Nothing is damaged.", { exact: true }).waitFor();
+  // An earlier part of studio.mjs has taken this project's folder away, and that is all there is to say.
+  const all = own.locator(".settings-studio-findings > li");
+  const gone = all.filter({ hasText: /^The project is not in .*\/lost\u2069 any more\. .*nothing is wrong\./ });
+  await gone.waitFor();
+  assert.equal(await all.count(), 1);
   assert.equal(await quiet.count(), 0);
   await press(button("Close"));
   await own.waitFor({ state: "detached" });
@@ -66,6 +70,8 @@ export async function doctorPath({ page, base, studioRoot, game, hero, tabTo, br
   assert.ok(existsSync(lost));
   await press(button("Check again"));
   await item.waitFor({ state: "detached" });
+  await gone.waitFor();
+  assert.equal(await all.count(), 1);
   await press(button("Close"));
   await own.waitFor({ state: "detached" });
   await page.keyboard.press("Escape");
@@ -97,6 +103,8 @@ export async function doctorPath({ page, base, studioRoot, game, hero, tabTo, br
   shell(await row.locator("code").innerText(), "/");
   await there.getByRole("button", { name: "再检查一次", exact: true }).tap();
   await row.waitFor({ state: "detached" });
+  await there.locator(".settings-studio-findings > li", { hasText: /\/lost\u2069 了，请说明它现在在哪里。已经不要了的，不用管。/ }).waitFor();
+  assert.equal(await there.locator(".settings-studio-findings > li").count(), 1);
   await there.getByRole("button", { name: "关闭", exact: true }).tap();
   await there.waitFor({ state: "detached" });
   await small.locator(".settings-studio-backup").getByRole("button", { name: "检查…", exact: true }).waitFor();

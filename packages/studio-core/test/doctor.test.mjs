@@ -172,7 +172,7 @@ const DAMAGES = {
 };
 
 const whatOnlyAPersonKnows = ({ place, asset, projects }, { name }) => ({
-  "<the folder that it was published from>": asset, "<its folder now>": join(place, "b2"), "<its folder>": join(place, name === projects.a ? "a" : "b"),
+  "<the folder that it was published from>": asset, "<--project and its ID, or --shared>": "--shared", "<its folder now>": join(place, "b2"), "<its folder>": join(place, name === projects.a ? "a" : "b"),
 });
 /** Something of the pages behind the first, which SQLite's own check finds. */
 function breakPages(path) {

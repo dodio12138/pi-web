@@ -227,6 +227,9 @@ export async function treesOf(directory: string): Promise<ListedTree[]> {
   return trees;
 }
 
+/** What Git calls a commit or a tree, and nothing that it would take for an option or another name. */
+export const isObjectName = (text: unknown): text is string => typeof text === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(text);
+
 /** Whether Git has this name for something, as a commit. */
 export async function commitOf(folder: string, name: string, env?: Record<string, string>): Promise<string | null> {
   const { code, stdout } = await tryGit(folder, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`], undefined, undefined, env);

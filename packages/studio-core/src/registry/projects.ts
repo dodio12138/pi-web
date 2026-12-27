@@ -65,6 +65,12 @@ export async function readProjects(studioRoot: string): Promise<Project[]> {
   return projectsOf(await projectLog.readAll(studioRoot, PROJECTS));
 }
 
+/** Where a project is registered, and where it was before, the last place first. */
+export async function rootsOf(studioRoot: string, projectId: string): Promise<string[]> {
+  const entries = await projectLog.readAll(studioRoot, PROJECTS);
+  return [...new Set(entries.flatMap(({ registration }) => (registration.projectId === projectId ? [registration.root] : [])).reverse())];
+}
+
 /**
  * Which Studio a folder is that has lost its studio.yaml: each of its projects
  * names it. Null when no project was ever registered there. Another ID would

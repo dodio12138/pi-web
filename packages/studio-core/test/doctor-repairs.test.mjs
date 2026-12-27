@@ -44,6 +44,7 @@ test("ST-602: a Studio that has lost its own file is the same one again, by what
   assert.deepEqual(brief(await examine(studioRoot)), ["studio.missing"]);
 });
 
+const only = ({ isWritten, files, records, lost, others }) => ({ isWritten, files, records, lost, others });
 test("ST-602: what the store has lost comes back from a backup, and nothing else: shown first, not from another Studio, and not what is damaged there, too", async (t) => {
   const s = await smallStudio(t);
   const { studioRoot, to, place } = s;
@@ -66,10 +67,10 @@ test("ST-602: what the store has lost comes back from a backup, and nothing else
   const all = readFileSync(content);
   const mend = spoil(content, all.indexOf(bytes[0]));
   const { restoring } = await studio(["restore", to, "--lost", "--studio", studioRoot, "--apply", "--json"], 3);
-  assert.deepEqual(restoring, { isWritten: true, files: 1, records: 0, lost: 1, others: [] });
+  assert.deepEqual(only(restoring), { isWritten: true, files: 1, records: 0, lost: 1, others: [] });
   assert.deepEqual(readFileSync(changed), bytes[1]);
   mend();
-  assert.deepEqual(await restoreLost({ backup: folder, studioRoot, apply: true }), { isWritten: true, files: 1, records: 0, lost: 0, others: [] });
+  assert.deepEqual(only(await restoreLost({ backup: folder, studioRoot, apply: true })), { isWritten: true, files: 1, records: 0, lost: 0, others: [] });
   assert.deepEqual([readFileSync(gone), brief(await examine(studioRoot, { verify: true }))], [bytes[0], []]);
   assert.equal((await listTasks({ studioRoot, projectId: s.projects.a })).length, 2, "and all else is as it is now");
 
@@ -104,9 +105,9 @@ test("ST-602: when nobody has the content any more, revoking the version is a wa
   const kept = objects(studioRoot, "blobs").find((path) => readFileSync(path, "utf8") === "more\n");
   rmSync(kept);
   const [{ commands: [command] }] = (await examine(studioRoot)).findings;
-  assert.deepEqual(command.slice(0, 4), ["studio", "resource", "keep", "notes"], "where the files are is known");
-  const again = await studio([...command.slice(1), "--json"]);
-  assert.equal((await studio([...command.slice(1), "--digest", again.digest, "--apply", "--json"])).status, "unchanged");
+  assert.deepEqual([command.slice(0, 3), command.slice(-2)], [["studio", "resource", "keep"], ["--", "notes"]], "where the files are is known");
+  const again = await studio(["--json", ...command.slice(1)]);
+  assert.equal((await studio(["--digest", again.digest, "--apply", "--json", ...command.slice(1)])).status, "unchanged");
   assert.deepEqual([readFileSync(kept, "utf8"), (await examine(studioRoot, { verify: true })).findings], ["more\n", []]);
   // Changed since, so it is not that file any more, and nothing wrong is stored.
   rmSync(kept);

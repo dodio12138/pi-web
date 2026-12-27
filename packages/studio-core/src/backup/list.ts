@@ -20,7 +20,7 @@ import { Compile } from "typebox/compile";
 import { decodeJson } from "#protocol/decode.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { StudioIdSchema } from "#protocol/ids.ts";
-import { BlobDigestSchema, LabelSchema, SchemaVersionSchema, UtcTimestampSchema } from "#protocol/schema/common.ts";
+import { type BlobDigest, BlobDigestSchema, LabelSchema, SchemaVersionSchema, UtcTimestampSchema } from "#protocol/schema/common.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { SCHEMA_VERSION, assessSchemaVersion } from "#protocol/version.ts";
 import { placeOf } from "#backup/inventory.ts";
@@ -73,6 +73,8 @@ export interface BackupList {
   problems: Named<"problem">[];
   leftOut: Named<"leftOut">[];
   end: Static<typeof EndSchema>;
+  /** The digest of all of it, as its last line says. Only of a list that was read. */
+  seal?: BlobDigest;
 }
 export const headOf = (head: Pick<BackupList["head"], "studioId" | "name" | "startedAt" | "volumeBytes">): BackupList["head"] => ({ schemaVersion: SCHEMA_VERSION as 1, kind: "studio-backup", ...head, notIncluded: [...NOT_INCLUDED] });
 
@@ -85,8 +87,8 @@ function* linesOf({ head, files, folders, problems, leftOut, end }: BackupList):
   yield end;
 }
 
-/** Writes one copy of the list, and flushes it. */
-export async function writeList(directory: string, name: string, list: BackupList): Promise<void> {
+/** Writes one copy of the list, and flushes it. Gives its seal. */
+export async function writeList(directory: string, name: string, list: BackupList): Promise<BlobDigest> {
   const handle = await disk(open(join(directory, name), "wx", 0o600));
   try {
     const hash = createHash("sha256");
@@ -101,8 +103,10 @@ export async function writeList(directory: string, name: string, list: BackupLis
       if (text.length >= MAX_LINE_BYTES) await flush();
     }
     await flush();
-    await disk(handle.writeFile(`${JSON.stringify({ seal: `sha256:${hash.digest("hex")}` })}\n`));
+    const seal = `sha256:${hash.digest("hex")}` as BlobDigest;
+    await disk(handle.writeFile(`${JSON.stringify({ seal })}\n`));
     await disk(handle.sync());
+    return seal;
   } finally {
     await handle.close();
   }
@@ -197,7 +201,7 @@ export async function readList(directory: string, name: string): Promise<BackupL
         // It is as it was written, so what is wrong with it was wrong then.
         if (failure !== null) throw failure;
         if (!collector.list.end) throw notAList("backup.list");
-        return collector.list as BackupList;
+        return { ...collector.list as BackupList, seal: value.seal };
       }
       hash.update(line);
       if (failure === null) try { collector.add(value); } catch (error) { failure = error; }

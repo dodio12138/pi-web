@@ -158,9 +158,12 @@ test("ST-403: without the ledger, without the attempt or with a clock that jumps
   sql("UPDATE tasks SET state = 'ready'");
   // Nobody can write: the run does not go on by itself.
   attempt = await again();
-  const broken = await runHere(attempt, [["ask"], ["hang"]], { timing: { ledger: 200 }, onStep: (name) => { if (name === "ask") sql("ALTER TABLE run_events RENAME TO elsewhere"); } });
+  const { prepare } = DatabaseSync.prototype;
+  t.after(() => { DatabaseSync.prototype.prepare = prepare; });
+  const refuse = function (statement) { if (/INSERT INTO run_events/.test(statement)) throw new Error("no events"); return prepare.call(this, statement); };
+  const broken = await runHere(attempt, [["ask"], ["hang"]], { timing: { ledger: 200 }, onStep: (name) => { if (name === "ask") DatabaseSync.prototype.prepare = refuse; } });
+  DatabaseSync.prototype.prepare = prepare;
   assert.deepEqual([broken.outcome, broken.reason], ["failed", "ledger"]);
-  sql("ALTER TABLE elsewhere RENAME TO run_events");
   sql("UPDATE attempts SET status = 'interrupted', ended_at = 'x' WHERE ended_at IS NULL");
   sql("UPDATE tasks SET state = 'ready'");
   // Stopped between the word and the sending: nothing was sent, and that is known.

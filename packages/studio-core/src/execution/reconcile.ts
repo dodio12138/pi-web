@@ -12,7 +12,7 @@ import { type Attempt, attemptOf, observe, treesOfProject, writeOver } from "#ex
 import { type ReadHandle, keptExecution } from "#execution/database.ts";
 import { type Repository, repositoryOf } from "#execution/git.ts";
 import { type StepOptions, type StepResult, carryOut } from "#execution/steps.ts";
-import { type TreePlace, readMark } from "#execution/work-tree.ts";
+import { type TreePlace, branchFor, readMark } from "#execution/work-tree.ts";
 
 /**
  * - `repeated`: a step outside of the database was still to do; see `steps`.
@@ -48,7 +48,7 @@ export async function unknownTrees(studioRoot: string, knownOf = inDatabase(stud
       const { directory, prefix }: Repository = await repositoryOf(root);
       const trees = await treesOfProject(studioRoot, projectId, directory);
       const known = new Set(await knownOf(projectId));
-      for (const { attemptId, path, branch, fence } of trees) if (!known.has(attemptId)) unknown.push({ place: { attemptId, projectId, repository: directory, path, prefix, branch: branch ?? `studio/${attemptId}` }, fence });
+      for (const { attemptId, path, fence } of trees) if (!known.has(attemptId)) unknown.push({ place: { attemptId, projectId, repository: directory, path, prefix, branch: branchFor(attemptId) }, fence });
     } catch (reason) {
       const error = toStudioError(reason);
       // One without a repository has no work trees.

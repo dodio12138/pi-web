@@ -283,7 +283,7 @@ test("R02: a search says that a library is incomplete, to whoever may see it, an
 
   // What a source has written that was never approved here is not shown, and not passed over.
   rmSync(join(studioRoot, ".studio/local"), { recursive: true });
-  await approveSource({ studioRoot, sourceId: theirs, libraryId: foreign.libraryId, allow: ["publish"] });
+  await approveSource({ studioRoot, sourceId: theirs, libraryId: foreign.libraryId, isShared: true, allow: ["publish"] });
   assert.deepEqual([await catalogLibraries(studioRoot), await search().then((found) => [shown(found), codes(found)])], [both, [[], ["PERMISSION_DENIED", "PERMISSION_DENIED"]]]);
   // Nobody can say whose this was.
   const release = join(studioRoot, ".studio/catalog/releases");

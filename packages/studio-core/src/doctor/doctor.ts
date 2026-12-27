@@ -177,6 +177,8 @@ export async function examineStudio({ studioRoot, verify = false, solver, signal
       onProgress(0.85 + 0.15 * (index + 1) / projects!.length);
     }
     onProgress(1);
+    // Of a backup without a seal it is only worth a word when it would have helped.
+    if (ways.distrust === "changed" || (ways.distrust === "unknown" && found.some(({ severity }) => severity === "broken"))) found.push(finding(`backups.${ways.distrust}`, { name: ways.last!.folder }));
     // A new Studio has nothing in it, and so has one that has lost everything.
     if (isKnown && projects?.length === 0 && sources?.length === 0 && releases === 0 && !found.some(({ severity }) => severity === "broken") && !await hasDatabase(root)) {
       found.push(finding("studio.empty", { commands: [["studio", "restore", "<a backup>", "--to", ways.free(`${root}-new`), "--apply"]] }));

@@ -22,6 +22,7 @@ import { decisionsOf, isHeld, resultsOf } from "#execution/result-records.ts";
 import { type Snapshot, type StepOptions, type StepResult, carryOut } from "#execution/steps.ts";
 import { type CurrentTask, type Tasks, inOrder, stateOf, stepFrom } from "#execution/task-rules.ts";
 import { type ListedTask, assertPerson, changedMeanwhile, currentTasks, damaged, listed, taskFor, writeState } from "#execution/tasks.ts";
+import { ownPlace } from "#execution/own-place.ts";
 import { type TreeState, type Work, branchFor, hasWork, ownerOf, readMark, stateOfTree, workIn, writeMark } from "#execution/work-tree.ts";
 
 /** An attempt with what can be seen of it now. */
@@ -360,7 +361,8 @@ export async function removeAttemptTree({ attemptId, by, discard = false, apply 
   const attempt = attemptOf((await observe([record]))[0]);
   if (record.tree === "removed") return { status: "unchanged", isWritten: false, attempt, work: null };
   if (record.lease) return { status: "refused", isWritten: false, attempt, work: null };
-  const looked = await isHeld(studioRoot, record.place).then((held) => workIn(record.place, held)).catch((error: unknown) => {
+  const place = await ownPlace(studioRoot, record.place);
+  const looked = await isHeld(studioRoot, place).then((held) => workIn(place, held)).catch((error: unknown) => {
     if (discard && error instanceof StudioError) return null;
     throw error;
   });
@@ -436,8 +438,9 @@ export async function startAttempt({ pid = process.pid, ...report }: Report & { 
   const record = await keptExecution.read(studioRoot, (handle) => current(handle, report));
   if (!record || !isOpen(record)) return { heard: await late(report, { said: "start" }) };
   if (record.tree !== "ready") throw new StudioError("SOURCE_UNAVAILABLE", { reason: "busy" }, { message: "The work tree of this attempt is not complete. See: studio task reconcile", retryable: true });
+  const place = await ownPlace(studioRoot, record.place);
   const identity = await identityOf(pid);
-  if (!await writeMark(record.place, identity)) return { heard: await late(report, { said: "start" }) };
+  if (!await writeMark(place, identity)) return { heard: await late(report, { said: "start" }) };
   const [renewedAt, expiresAt] = leaseTimes();
   const isIn = await keptExecution.change(studioRoot, (handle) => {
     if (!isOpen(current(handle, report))) return false;
@@ -445,7 +448,7 @@ export async function startAttempt({ pid = process.pid, ...report }: Report & { 
     handle.run("UPDATE attempts SET status = 'running', started_at = ? WHERE attempt_id = ?", renewedAt, attemptId);
     return true;
   });
-  return isIn ? { heard: "accepted", folder: resolve(record.place.path, record.place.prefix), env: { [ATTEMPT_VARIABLE]: attemptId }, expiresAt, identity } : { heard: await late(report, { said: "start" }) };
+  return isIn ? { heard: "accepted", folder: resolve(place.path, place.prefix), env: { [ATTEMPT_VARIABLE]: attemptId }, expiresAt, identity } : { heard: await late(report, { said: "start" }) };
 }
 
 /** Says that the process is still there. To be done well before `LEASE_SECONDS` are over; also after that it counts, as long as nobody has given the attempt up. */

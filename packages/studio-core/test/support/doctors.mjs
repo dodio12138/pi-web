@@ -25,7 +25,8 @@ async function studio(words) {
     const { plan } = JSON.parse(await run([...words, "--json"]));
     return run(["apply", words[1], "--digest", plan.digest, ...words.slice(2).filter((word) => word !== "--preview")]);
   }
-  if (words[1] === "keep") return run([...words, "--digest", JSON.parse(await run([...words, "--json"])).digest, "--apply"]);
+  // First, because names of files can come last.
+  if (words[1] === "keep") return run(["--digest", JSON.parse(await run(["--json", ...words])).digest, "--apply", ...words]);
   await run(words);
   return run([...words, "--apply"]);
 }

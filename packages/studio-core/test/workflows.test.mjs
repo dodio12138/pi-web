@@ -1,6 +1,6 @@
 // ST-406, T03: workflows from their start to their end, with an agent that asks no model: what is agreed to, what happens by itself, and where it waits for a person.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -207,7 +207,7 @@ test("ST-406, T03: another attempt only after a fault of the model, as often as 
 
 test("ST-406, T03, W01: what nobody saw end needs a look, and is not done again, neither by itself nor by an older database", { timeout: 120_000 }, async (t) => {
   const s = await workflowSetting(t);
-  const { studioRoot, ready, begin, drive, goOn, show, list, sql, numberOf, lastOf, start, attempt, restarted, giveUp, backup, restore, reconcile, log, checked, begun, projects } = s;
+  const { studioRoot, ready, begin, drive, goOn, show, list, sql, numberOf, lastOf, start, attempt, restarted, giveUp, backup, reconcile, log, checked, begun, projects } = s;
   const id = await ready({ criteria: [counted(log)], limits: LIMITS });
   const workflow = await begin({ retries: 5 });
   const before = await backup();
@@ -229,9 +229,10 @@ test("ST-406, T03, W01: what nobody saw end needs a look, and is not done again,
   await goOn(workflow);
   assert.deepEqual([(await drive(workflow))["task-1-work"], numberOf(id), (await show(workflow)).state], ["needsLook interrupted", 1, "needsLook"]);
 
-  // Somebody puts a database back in which there was no attempt yet.
+  // Somebody puts a database back in which there was no attempt yet, by hand: with the command it would have ended.
   assert.deepEqual(readdirSync(join(studioRoot, ".studio/local/workflows")), [`${workflow}.${id}.${lastOf(id)}`]);
-  await restore(before);
+  for (const suffix of ["-wal", "-shm"]) rmSync(`${s.database}${suffix}`, { force: true });
+  copyFileSync(before, s.database);
   assert.deepEqual([(await show(workflow)).steps[0].why, numberOf(id)], ["olderDatabase", 0]);
   assert.equal((await goOn(workflow)).status, "nothing");
   assert.deepEqual([(await drive(workflow))["task-1-work"], numberOf(id)], ["needsLook olderDatabase", 0]);

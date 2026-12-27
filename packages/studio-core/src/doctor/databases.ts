@@ -12,6 +12,7 @@ import { type AttemptRecord, attemptRecords } from "#execution/attempt-records.t
 import { observe } from "#execution/attempts.ts";
 import { keptExecution } from "#execution/database.ts";
 import { readDeletions } from "#execution/deletions.ts";
+import { ownPlace } from "#execution/own-place.ts";
 import { unknownTrees } from "#execution/reconcile.ts";
 import { currentTasks } from "#execution/tasks.ts";
 import { isLocked } from "#project/write-lock.ts";
@@ -117,6 +118,11 @@ export async function lookAtAttempts(root: string, { attempts, titles }: Tasks, 
     const { place: { attemptId }, attempt, pending } = record;
     const title = attempt && titles.get(attempt.taskId);
     const name = title ? `${title} (${attempt.number})` : attemptId;
+    // No command would touch it, so none is offered. What is closed is not asked for: that takes a Git for each.
+    if ((record.lease || pending.length > 0) && await ownPlace(root, record.place).then(() => false, isDamage)) {
+      findings.push(finding("attempt.elsewhere", { name }));
+      continue;
+    }
     if (standing === "over") findings.push(finding("attempt.over", { name, commands: reconcile }));
     else if (standing === "quarantined") findings.push(finding("attempt.unsure", { name, commands: [["studio", "task", "give-up", attemptId, "--processes-gone", "--studio", root]] }));
     else if (standing === "preparing" || pending.length > 0) findings.push(finding("attempt.undone", { name, commands: reconcile }));

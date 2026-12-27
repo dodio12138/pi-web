@@ -9,6 +9,8 @@
 // They also say whose a library is (M1-ADR-0027): `local` sources make one that
 // all projects share, `project` sources one that is private to their project.
 
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
 import { compareCodeUnits } from "#protocol/canonical.ts";
@@ -18,7 +20,9 @@ import { EventIdSchema, LibraryIdSchema, ProjectIdSchema, SourceIdSchema, create
 import { UtcTimestampSchema, withRule } from "#protocol/schema/common.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { LOG_FIELDS, numberedLog, type LogPlace } from "#registry/numbered-log.ts";
+import { RELEASES_PATH } from "#registry/catalog.ts";
 import { readProject } from "#registry/projects.ts";
+import { codeOf, fileError } from "#storage/files.ts";
 
 /** `publish`: add releases to the library. `lifecycle`: change the state of any release in it. */
 const SourceActionSchema = Type.Union([Type.Literal("publish"), Type.Literal("lifecycle")]);
@@ -135,20 +139,33 @@ export interface ApproveOptions {
   /** The registered project whose private library this is. Without one the library is shared by all. */
   projectId?: StudioId<"project">;
   allow: SourceAction[];
+  /** The person says that all projects may read this library, which has releases already. Needed when nothing here says whose it is any more. */
+  isShared?: boolean;
 }
 
+/** Whether something was ever published to it here. */
+const hasReleases = (studioRoot: string, libraryId: string) => readdir(join(studioRoot, RELEASES_PATH, libraryId)).then((names) => names.length > 0, (error: unknown) => {
+  if (["ENOENT", "ENOTDIR"].includes(codeOf(error))) return false;
+  throw fileError(error);
+});
+
 /** Lets a source act on one library. The first approval also settles for good whether that is shared or private, and whose. Safe to repeat. */
-export async function approveSource({ studioRoot, sourceId, libraryId, projectId, type = projectId === undefined ? "local" : "project", allow }: ApproveOptions): Promise<SourceChange> {
+export async function approveSource({ studioRoot, sourceId, libraryId, projectId, type = projectId === undefined ? "local" : "project", allow, isShared = false }: ApproveOptions): Promise<SourceChange> {
   const approval = { sourceId, libraryId, type, ...(projectId === undefined ? {} : { projectId }), allow };
   if (!approvalValidator.Check(approval)) throw invalid(schemaIssues(approvalValidator.Errors(approval)), "SourceApproval");
   if (!isSupported(type)) throw unsupportedType(type);
   if (projectId !== undefined) await readProject(studioRoot, projectId);
   const wanted = [...allow].sort(compareCodeUnits);
+  const isAskedFor = projectId === undefined && !isShared && await hasReleases(studioRoot, libraryId);
   return change(studioRoot, sourceId, (known, sources) => {
     // Its releases say where they came from, so the ID must go on meaning the same source.
     if (known && !isSameSource(known, approval)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This source is already approved for another library, type or project." });
     if (isOfAnother(sources, approval)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This library is already shared, or private to another project. That cannot change." });
     if (known && known.allow.join() === wanted.join()) return null;
+    // Whose it was stood in the record of its sources only, and that is lost. Shared by mistake it would be shared for good.
+    if (isAskedFor && !sources.some((source) => source.libraryId === libraryId)) {
+      throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "/projectId", rule: "source.whose" }] }, { message: "This library has releases already, and nothing says any more whether it was private. Name the project that it belongs to, or say that all projects may read it. That cannot be changed later." });
+    }
     return { eventId: createId("event"), recordedAt: new Date().toISOString(), action: "approve", ...approval, allow: wanted };
   });
 }

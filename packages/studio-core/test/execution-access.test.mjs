@@ -61,7 +61,7 @@ const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree
 /** Of a whole project, or of no Studio at all. */
 const OTHERS = ["createTask", "doOnce", "draftTaskSet", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "lookAtTaskSet", "openTaskSet", "orderTasks", "publishTaskSet", "readOverview", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];
 /** Know nothing of any Studio. */
-const PURE = ["isFromSet", "listProjectFolder", "marksOf", "patchBetween", "projectPlace", "shownText", "textOf", "waitsForPerson", "wordsOf"];
+const PURE = ["isFromSet", "listProjectFolder", "isObjectName", "marksOf", "patchBetween", "projectPlace", "shownText", "textOf", "waitsForPerson", "wordsOf"];
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
 
 test("ST-401: no function and no command is missing from the table", async () => {

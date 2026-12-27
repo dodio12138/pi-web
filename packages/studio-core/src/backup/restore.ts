@@ -19,7 +19,7 @@ import { assertRoom, folderAt, goOn, newFolder, placeIn, publicError, syncFolder
 import { noteBackup } from "#backup/record.ts";
 import { carryClosings, hasClosings } from "#context/closings.ts";
 import { keptContext } from "#context/database.ts";
-import { layToRest } from "#execution/copies.ts";
+import { layAllToRest } from "#execution/copies.ts";
 import { keptExecution } from "#execution/database.ts";
 import { carryDeletions, hasDeletions } from "#execution/deletions.ts";
 import { noteStarted, startedAttempts } from "#execution/workflow-records.ts";
@@ -30,7 +30,7 @@ import { readProjects } from "#registry/projects.ts";
 import { approveSource, readSources, withdrawSource } from "#registry/sources.ts";
 import { createFile, readStudio, yamlOf } from "#registry/studio.ts";
 import { codeOf, statOrNull, temporaryPath, writeVerified } from "#storage/files.ts";
-import { type BackupManifest, manifestPath, migrateDatabase, restoreDatabase } from "#storage/index.ts";
+import { type BackupManifest, manifestPath, migrateDatabase, openDatabase, restoreDatabase } from "#storage/index.ts";
 
 const KEPT = { context: keptContext, execution: keptExecution };
 const MAX_MANIFEST_BYTES = 64 * 1024;
@@ -209,6 +209,15 @@ async function putDatabase(folder: string, staging: string, name: DatabaseName, 
     await restoreDatabase({ backup: join(staging, basename(target)), definition, target, studioId });
     // The backup is still there, so this needs none of its own.
     await migrateDatabase({ path: target, definition: { ...definition, authority: "rebuildable" } });
+    // Before what was deleted since is taken out: what that leaves to do is this Studio's own.
+    if (name === "execution") {
+      const db = openDatabase({ path: target, definition });
+      try {
+        db.transaction(layAllToRest);
+      } finally {
+        db.close();
+      }
+    }
     return true;
   } catch (error) {
     if (!(error instanceof StudioError) || !["INTEGRITY_FAILED", "INVALID_SCHEMA", "SOURCE_INCOMPLETE", "RECOVERY_REQUIRED"].includes(error.code)) throw error;
@@ -323,9 +332,9 @@ export async function restoreStudio({ backup, to, isParent = false, beside, isPa
       const untold = knowsSince ? await carryOver(await folderAt(beside!), folder, [...new Map(found.releases.filter(({ path }) => !without.has(path)).map(({ key }) => [key.resourceId, key])).values()]) : [];
       // Now both databases leave out what the logs say is gone.
       await asItWas(keptContext.read(folder, () => null));
-      await asItWas(layToRest(folder));
+      await asItWas(keptExecution.read(folder, () => null));
 
-      if (losses.length === 0) await noteBackup(folder, { folder: backupFolder, startedAt: head.startedAt, sizeBytes: end.sizeBytes });
+      if (losses.length === 0) await noteBackup(folder, { folder: backupFolder, startedAt: head.startedAt, sizeBytes: end.sizeBytes, seal: from.list.seal });
       if (!content.file(STUDIO_FILE) || bad.has(STUDIO_FILE)) await createFile(folder, STUDIO_FILE, yamlOf("StudioManifest", { schemaVersion: 1, studioId: head.studioId, name: head.name }));
       else await rename(join(staging, STUDIO_FILE), join(folder, STUDIO_FILE));
       await rm(staging, { recursive: true });

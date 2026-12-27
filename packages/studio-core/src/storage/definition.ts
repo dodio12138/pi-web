@@ -5,7 +5,7 @@
 import { canonicalBytes } from "#protocol/canonical.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { digestOf } from "#protocol/sha256.ts";
-import type { SqlConnection } from "#storage/driver.ts";
+import { type SqlConnection, nodeSqliteDriver } from "#storage/driver.ts";
 import { damaged, sqliteCode } from "#storage/errors.ts";
 import { migrationSqlProblem } from "#storage/sql-script.ts";
 
@@ -80,10 +80,31 @@ export function assertApplication(connection: SqlConnection, definition: Databas
   if (found !== definition.applicationId) throw invalid([{ pointer: "", rule: "database.wrongApplication" }], documentType(definition));
 }
 
+const SCHEMA = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name";
+/** By the migrations, which are frozen; each version once. */
+const schemas = new WeakMap<DatabaseDefinition["migrations"], Map<number, string>>();
+/** All that a database of this version holds in tables, indexes, triggers and views, as its migrations make it. */
+function schemaOf(definition: DatabaseDefinition, version: number): string {
+  const known = schemas.get(definition.migrations) ?? new Map<number, string>();
+  const made = known.get(version);
+  if (made !== undefined) return made;
+  const connection = nodeSqliteDriver.open(":memory:", { readOnly: false, busyTimeoutMs: 0 });
+  try {
+    connection.exec(CREATE_HISTORY);
+    for (const { sql } of definition.migrations.slice(0, version)) connection.exec(sql);
+    const schema = JSON.stringify(connection.all(SCHEMA));
+    if (Object.isFrozen(definition.migrations)) schemas.set(definition.migrations, known.set(version, schema));
+    return schema;
+  } finally {
+    connection.close();
+  }
+}
+
 /**
  * The version of an open database, 0 for one without any content. Throws for a
  * file of another kind, a newer database, and a history that differs from this
- * build's. Call it inside a transaction, or another process may migrate between
+ * build's. Checksums only say which migrations it claims, so what is there is
+ * compared, too: a trigger that somebody added would act for the person. Call it inside a transaction, or another process may migrate between
  * two of its reads.
  */
 export function inspectHistory(connection: SqlConnection, definition: DatabaseDefinition): number {
@@ -101,6 +122,7 @@ export function inspectHistory(connection: SqlConnection, definition: DatabaseDe
   if (history.some((row, index) => row.checksum !== expected[index])) {
     throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "A migration that was already applied has changed since." });
   }
+  if (JSON.stringify(connection.all(SCHEMA)) !== schemaOf(definition, found)) throw damaged("The database holds tables, indexes, triggers or views that Studio did not make, or lacks some of its own.");
   return found;
 }
 

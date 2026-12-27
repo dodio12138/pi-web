@@ -12,6 +12,7 @@ import { ATTEMPT_RULES } from "#execution/attempt-rules.ts";
 import { type AttemptRecord, type Topic, attemptRecords, endAttemptRecord, enqueue, finish, isLive, now, release, setTree } from "#execution/attempt-records.ts";
 import { type WriteHandle, keptExecution } from "#execution/database.ts";
 import type { Basis } from "#execution/git.ts";
+import { ownPlace } from "#execution/own-place.ts";
 import { dropResults, isHeld } from "#execution/result-records.ts";
 import { type MadeTree, type Work, makeTree, readMark, removeTree } from "#execution/work-tree.ts";
 
@@ -104,7 +105,7 @@ async function remove({ studioRoot }: StepOptions, { place, attempt }: AttemptRe
   const { attemptId } = place;
   try {
     const wasMade = !attempt || await readMark(place) !== null || await keptExecution.read(studioRoot, (handle) => handle.get("SELECT 1 FROM snapshots WHERE attempt_id = ?", attemptId) !== undefined);
-    const work = await removeTree(place, { isDiscarded: topic === "tree.discard", wasNeverMade: !wasMade, isHeld: () => isHeld(studioRoot, place) });
+    const work = await removeTree(studioRoot, place, { isDiscarded: topic === "tree.discard", wasNeverMade: !wasMade, isHeld: (own) => isHeld(studioRoot, own) });
     await keptExecution.change(studioRoot, (handle) => { if (finish(handle, topic, attemptId)) setTree(handle, attemptId, work ? "ready" : "removed"); });
     return { attemptId, topic, ...(work ? { status: "refused", work } : { status: "done" }) };
   } catch (reason) {
@@ -116,7 +117,7 @@ async function remove({ studioRoot }: StepOptions, { place, attempt }: AttemptRe
 export async function letGo(studioRoot: string, { place }: Pick<AttemptRecord, "place">): Promise<StepResult> {
   const { attemptId } = place;
   try {
-    await dropResults(studioRoot, place);
+    await dropResults(studioRoot, await ownPlace(studioRoot, place));
     await keptExecution.change(studioRoot, (handle) => finish(handle, "refs.drop", attemptId));
     return { attemptId, topic: "refs.drop", status: "done" };
   } catch (reason) {
