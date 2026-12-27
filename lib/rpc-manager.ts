@@ -86,6 +86,7 @@ import {
 } from "./agent-session-wrapper";
 import { readSessionLifecycles, recordSessionStart } from "./rpc-session-lifecycle";
 import { refusal } from "./errors";
+import { assertNoStudioRun } from "./studio-run-session";
 
 // The wrapper is in lib/agent-session-wrapper.ts; its public names stay importable from here.
 export { AgentSessionWrapper, MCP_WAIT_STOPPED_MESSAGE, SESSION_IDLE_TIMEOUT_MS, resolveActiveToolNames, resolveSessionIdleTimeoutMs, resolveSessionShutdownDeadlineMs } from "./agent-session-wrapper";
@@ -366,6 +367,7 @@ export async function setRpcSessionTools(
       throw refusal("Session not found", 404);
     }
     const manager = SessionManager.open(sessionFile, undefined);
+    assertNoStudioRun(manager.getCwd());
     if (readSubagentSessionResources(manager.getEntries())) {
       throw refusal("Subagent tool selection is fixed by its profile", 409);
     }
@@ -774,6 +776,7 @@ export async function startRpcSession(
     sessionManager = SessionManager.create(cwd, undefined);
   }
   const sessionCwd = sessionManager.getCwd();
+  assertNoStudioRun(sessionCwd);
   const sessionEntries = sessionManager.getEntries();
   const hasPersistedSubagentSnapshot = sessionFile && hasSubagentResourceSnapshot(sessionEntries);
   const subagentResources = sessionFile

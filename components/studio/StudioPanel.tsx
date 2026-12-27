@@ -14,7 +14,9 @@ import { StudioPreviewView } from "./StudioPreview";
 import { StudioProjectList } from "./StudioProjectList";
 import { StudioResource } from "./StudioResource";
 import { StudioSelection } from "./StudioSelection";
+import type { OpenChat as OpenAnyChat } from "./StudioTaskLinks";
 import { NEW_TASK, StudioTasks, TASK_LIST, type TaskPlace } from "./StudioTasks";
+import { useStudioAsk } from "./studio-ask";
 import { asClientError, studioApi, type ClientError, type KeepDone, type PlanIntent, type StudioPreview, type StudioRelease } from "./studio-client";
 import { forgetRun, resumeApply, startApply, useApplyRun } from "./studio-runs";
 import { folderName, gateOf, keyOf, someNames, waitingCount, type Gate } from "./studio-view";
@@ -60,6 +62,9 @@ interface Props {
   sessionId: string | null;
   onSessionReloaded: () => void;
   onOpenSettings: () => void;
+  /** The open chat is that of a run: `cwd` is its project's, and it is no chat of that. */
+  isRun?: boolean;
+  onOpenChat: OpenAnyChat;
   chat: OpenChat;
 }
 
@@ -69,7 +74,7 @@ export function StudioPanel(props: Props) {
   return <StudioFolder key={props.cwd ?? ""} {...props} view={view} onView={setView} />;
 }
 
-function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, chat, view, onView }: Props & { view: View; onView: (view: View) => void }) {
+function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, isRun = false, onOpenChat, chat, view, onView }: Props & { view: View; onView: (view: View) => void }) {
   const { t } = useI18n();
   const [saved] = useState(() => savedPlace(cwd ?? ""));
   const run = useApplyRun(cwd ?? "");
@@ -145,6 +150,10 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     // Before the first answer nobody knows, and then the tab still counts as just opened.
     wasActive.current = active && tasks !== null;
   }, [active, view, waits, waitingNow, tasks, onView]);
+
+  // Something for the tasks, from the chat beside them. They take it.
+  const ask = useStudioAsk(cwd ?? "");
+  useEffect(() => { if (ask) onView("tasks"); }, [ask, onView]);
 
   // What goes into the library. When it is there, its own page has the next step.
   const [libraryTurn, setLibraryTurn] = useState(0);
@@ -308,9 +317,9 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
             />
           ))}
           {/* What is tried out belongs to one chat, and ends with it. */}
-          <StudioTasks cwd={cwd} place={place} isShown={active && view === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} />
+          <StudioTasks cwd={cwd} place={place} isShown={active && view === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} />
           {sessionId === null
-            ? <Scroller isShown={active && view === "context"}><StateMessage>{t("studio.context.empty")}</StateMessage></Scroller>
+            ? <Scroller isShown={active && view === "context"}><StateMessage>{t(isRun ? "studio.context.run" : "studio.context.empty")}</StateMessage></Scroller>
             : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && view === "context"} onAnnounce={setAnnouncement} />}
         </>
       )}

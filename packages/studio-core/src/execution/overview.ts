@@ -23,6 +23,8 @@ import type { StepStanding } from "#execution/workflow-rules.ts";
 
 export interface TaskStanding {
   task: ListedTask;
+  /** All that there were, the first one first. */
+  attempts: StudioId<"attempt">[];
   limits: TaskLimits | null;
   /** What one more attempt may use at most. Null without limits, and when they are used up. */
   next: Amounts | null;
@@ -57,10 +59,11 @@ export interface Overview {
 
 const isAtRest = ({ state }: CurrentTask) => state === "accepted" || state === "cancelled";
 
-/** The last attempt at each task. */
-function lastAttempts(handle: ReadHandle, projectId: StudioId<"project">): Map<string, AttemptRecord> {
-  const found = new Map<string, AttemptRecord>();
-  for (const record of attemptRecords(handle, projectId)) if (record.attempt && record.attempt.number > (found.get(record.attempt.taskId)?.attempt!.number ?? 0)) found.set(record.attempt.taskId, record);
+/** The attempts at each task, the first one first. */
+function attemptsByTask(handle: ReadHandle, projectId: StudioId<"project">): Map<string, AttemptRecord[]> {
+  const found = new Map<string, AttemptRecord[]>();
+  for (const record of attemptRecords(handle, projectId)) if (record.attempt) found.set(record.attempt.taskId, [...found.get(record.attempt.taskId) ?? [], record]);
+  for (const records of found.values()) records.sort((a, b) => a.attempt!.number - b.attempt!.number);
   return found;
 }
 function attemptIn(handle: ReadHandle, last: AttemptRecord | undefined): TaskStanding["attempt"] {
@@ -112,11 +115,12 @@ export async function readOverview({ studioRoot, projectId }: { studioRoot: stri
     const looker = lookerIn(handle, started);
     const tasks = looker.tasksOf(projectId);
     const workflows = workflowsIn(handle, looker, projectId);
-    const attempts = lastAttempts(handle, projectId);
+    const attempts = attemptsByTask(handle, projectId);
     return {
       tasks: inOrder([...tasks.values()]).map((task) => {
-        const attempt = isAtRest(task) ? null : attemptIn(handle, attempts.get(task.taskId));
-        return { task: listed(task, tasks), limits: task.content.limits ?? null, next: task.content.limits ? shareOf(roomOf(task.content.limits, task.spent)) : null, attempt, workflow: workflows.get(task.taskId) ?? null, review: task.state === "review" && attempt ? reviewIn(handle, attempt.attemptId, task) : null };
+        const own = attempts.get(task.taskId) ?? [];
+        const attempt = isAtRest(task) ? null : attemptIn(handle, own.at(-1));
+        return { task: listed(task, tasks), attempts: own.map(({ place }) => place.attemptId), limits: task.content.limits ?? null, next: task.content.limits ? shareOf(roomOf(task.content.limits, task.spent)) : null, attempt, workflow: workflows.get(task.taskId) ?? null, review: task.state === "review" && attempt ? reviewIn(handle, attempt.attemptId, task) : null };
       }),
       approvals: waitingCommands(handle, projectId).filter((one) => isOpen(handle, one)).map((one) => ({
         ...one, number: handle.get<{ count: number }>("SELECT count(*) AS count FROM operations WHERE run_id = ? AND rowid <= (SELECT rowid FROM operations WHERE operation_id = ?)", one.runId, one.operationId)!.count,

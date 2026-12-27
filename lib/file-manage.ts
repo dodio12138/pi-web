@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { hasParentDirectorySegment, hasWindowsStreamSegment, isPathWithinRoots, resolveRealRoots } from "./path-security";
 import { isGitName, validateUploadFileNames } from "./file-upload";
+import { isStudioRunFolder } from "./studio-run-session";
 
 /**
  * The explorer's three writes besides uploads: create a folder, move or rename
@@ -62,6 +63,7 @@ export function resolveManagedDirectory(directory: string, allowedRoots: Set<str
     throw new FileManageError(403, "Access denied");
   }
   refuseGitPath(realDirectory, resolveRealRoots(allowedRoots));
+  if (isStudioRunFolder(realDirectory)) throw new FileManageError(403, "These files are Pi's work on a task of Studio's");
   if (hasWindowsStreamSegment(realDirectory)) {
     throw new FileManageError(403, "Access denied");
   }

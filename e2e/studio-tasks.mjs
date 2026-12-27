@@ -13,6 +13,7 @@ const run = (command) => ({ calls: [["bash", { command }]] });
 const DONE = { text: "done" };
 /** What the model does for each task, one step after the other. The second attempt is known by the person's words. */
 const PLANS = [
+  [/harbour wall/, [write("wall.txt", "red\n"), DONE]],
   [/friendlier/, [write("hello.txt", "Good morning!\n"), DONE]],
   [/greeting/, [run("curl http://127.0.0.1:9/words"), write("hello.txt", "Hey.\n"), DONE]],
   [/钟/, [run("echo 叮"), write("bell.txt", "叮\n"), DONE]],

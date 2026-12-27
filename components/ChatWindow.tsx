@@ -3,7 +3,7 @@ import type { Translate } from "@/lib/i18n/types";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { getSideChatHistoryState, isHiddenRelation, SIDE_BOUNDARY_MESSAGE_TYPE } from "@/lib/session-family";
 import Image from "next/image";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type DragEvent, type ReactNode, type SetStateAction } from "react";
 import type {
   AgentMessage,
   AssistantContentBlock,
@@ -51,7 +51,7 @@ import { lastSeenNoModels, recordModelAvailability, showsModelOnboarding } from 
 import { ChatMinimap, minimapHasRows, useMessageRefs } from "./ChatMinimap";
 import { EntryLabelMark } from "./EntryLabel";
 import { MobileMinimap } from "./MobileMinimap";
-import { QuoteSelectionPopover } from "./QuoteSelectionPopover";
+import { QuoteSelectionPopover, type QuoteSelectionPopoverProps } from "./QuoteSelectionPopover";
 import { ExtensionHeader, ExtensionStatusBar } from "./ExtensionStatusBar";
 import { AnsiText } from "./AnsiText";
 import { CloseIcon } from "./SidebarIcons";
@@ -149,6 +149,10 @@ interface Props {
   onFilesUploaded?: () => void;
   onOpenSubagent?: (sessionId: string, label: string) => void;
   quoteSelectionEnabled?: boolean;
+  /** What stands in the composer's place when the chat can only be read (fork only: a run of Studio's). */
+  readOnlyBar?: ReactNode;
+  /** A selected passage becomes the draft of a task of Studio's (fork only). */
+  onPassageToTask?: QuoteSelectionPopoverProps["onNewTask"];
   initialPrompt?: string;
   onInitialPromptConsumed?: () => void;
   /** Completion sound state + controls, owned by AppShell so tasks finishing in
@@ -336,8 +340,10 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, durationMs, cost, ca
 /** Whether this page has already put the caret in the main composer once (#1973). */
 let composerFocusedOnPageLoad = false;
 const noop = () => {};
+/** Nothing here takes a file, and the browser is not to open it instead. */
+const refuseDrop = (event: DragEvent) => { event.preventDefault(); event.dataTransfer.dropEffect = "none"; };
 
-export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, projectKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, panel = false, mobileMinimapOpen = false, onMobileMinimapClose, onSideSession, modelsRefreshKey, chatInputRef, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagent, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio }: Props) {
+export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, projectKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, panel = false, mobileMinimapOpen = false, onMobileMinimapClose, onSideSession, modelsRefreshKey, chatInputRef, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagent, quoteSelectionEnabled = false, readOnlyBar, onPassageToTask, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = !isHiddenRelation(session?.relation);
@@ -1119,7 +1125,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     : null;
 
   // Nothing can be sent without a model: while the providers show, they are the page's one step.
-  const chatInputElement = offerProviders ? null : (
+  const chatInputElement = readOnlyBar ?? (offerProviders ? null : (
     <ChatInput
       ref={chatInputRef}
       onSend={handleSend}
@@ -1178,7 +1184,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       cwd={session?.cwd ?? newSessionCwd}
       onAttachFiles={onAttachFiles}
     />
-  );
+  ));
 
   if (loading) {
     return (
@@ -1202,8 +1208,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       ref={chatRootRef}
       className="chat-content relative flex h-full min-w-0 flex-col overflow-hidden"
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
+      onDragEnter={readOnlyBar ? undefined : handleDragEnter}
+      onDragOver={readOnlyBar ? refuseDrop : handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
@@ -1365,10 +1371,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     onOpenSubagent={onOpenSubagent}
                     entryId={entryIds[idx]}
                     searchBlock={entryIds[idx] === pendingSearchScroll?.entryId ? searchBlock : undefined}
-                    onFork={bashRunning || isNew ? undefined : forkFromMessage}
+                    onFork={bashRunning || isNew || readOnlyBar ? undefined : forkFromMessage}
                     forkEntryId={liveEntryId}
                     forking={forkingEntryId === (entryIds[idx] ?? liveEntryId)}
-                    onEditContent={sessionBusy ? undefined : handleEditContent}
+                    onEditContent={sessionBusy || readOnlyBar ? undefined : handleEditContent}
                     onCancelEdit={cancelEdit}
                     isEditing={editEntryId === entryIds[idx]}
                     showTimestamp={showTimestamp}
@@ -1376,7 +1382,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                     writtenFiles={options.writtenFiles}
                     turnDurationMs={options.turnDurationMs}
-                    onCompact={options.recoverTruncation ? handleCompact : undefined}
+                    onCompact={options.recoverTruncation && !readOnlyBar ? handleCompact : undefined}
                     isCompacting={options.recoverTruncation ? isCompacting : undefined}
                     compactError={options.recoverTruncation ? compactError : undefined}
                   />
@@ -1618,11 +1624,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         </>}
       </div>
 
-      {quoteSelectionEnabled && (
+      {quoteSelectionEnabled && !readOnlyBar && (
         <QuoteSelectionPopover
           rootRef={messageContentRef}
           chatInputRef={chatInputRef}
           startSideChat={onSideSession && !isHiddenRelation(session?.relation) ? startSideChat : undefined}
+          onNewTask={onPassageToTask}
         />
       )}
 

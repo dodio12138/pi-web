@@ -30,6 +30,18 @@ export function assertPerson(by: "human"): void {
 
 export const damaged = (cause?: unknown) => new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: "A task is damaged.", cause });
 
+/**
+ * The passage of a chat that a task was written from (M5-ADR-0074), by the
+ * host's own IDs. Whether it is still there is not known here. It belongs to
+ * the first revision, stands beside what that says, and never changes.
+ */
+export interface TaskOrigin { sessionId: string; /** Null when the chat did not know it yet. */ entryId: string | null }
+const HOST_ID = /^[!-~]{1,128}$/;
+function assertOrigin({ sessionId, entryId }: TaskOrigin): void {
+  const wrong = [["sessionId", sessionId], ["entryId", entryId ?? "-"]].filter(([, id]) => typeof id !== "string" || !HOST_ID.test(id));
+  if (wrong.length > 0) throw invalid(wrong.map(([name]) => ({ pointer: `/origin/${name}`, rule: "id.invalid" })), "Task");
+}
+
 interface RevisionRow { task_id: StudioId<"task">; revision: number; recorded_at: string; content: string }
 interface EdgeRow { task_id: string; revision: number; type: TaskDependency["type"]; target_id: StudioId<"task">; artifact_kind: TaskDependency["artifactKind"] | null }
 
@@ -43,7 +55,9 @@ function contentReader(edges: readonly EdgeRow[]): (row: RevisionRow) => TaskCon
   }
   return ({ task_id: id, revision, content }) => {
     try {
-      return { ...JSON.parse(content) as Omit<TaskContent, "dependencies">, dependencies: known.get(`${id} ${revision}`) ?? [] };
+      const said = JSON.parse(content) as Omit<TaskContent, "dependencies"> & { origin?: TaskOrigin };
+      delete said.origin;
+      return { ...said, dependencies: known.get(`${id} ${revision}`) ?? [] };
     } catch (error) {
       throw damaged(error);
     }
@@ -163,8 +177,8 @@ function assertDependencies(tasks: Tasks, { dependencies }: TaskContent, before?
 
 export const changedMeanwhile = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "task.changed" }] }, { message: "This task has another revision by now. Look at it again." });
 
-function writeRevision(handle: WriteHandle, { taskId, revision, content: { dependencies, ...content } }: CurrentTask): void {
-  handle.run("INSERT INTO task_revisions (task_id, revision, author, recorded_at, content) VALUES (?, ?, 'human', ?, ?)", taskId, revision, new Date().toISOString(), JSON.stringify(content));
+function writeRevision(handle: WriteHandle, { taskId, revision, content: { dependencies, ...content } }: CurrentTask, origin?: TaskOrigin): void {
+  handle.run("INSERT INTO task_revisions (task_id, revision, author, recorded_at, content) VALUES (?, ?, 'human', ?, ?)", taskId, revision, new Date().toISOString(), JSON.stringify(origin ? { ...content, origin: { sessionId: origin.sessionId, entryId: origin.entryId } } : content));
   for (const [index, { type, taskId: target, artifactKind = null }] of dependencies.entries()) {
     handle.run("INSERT INTO task_edges (task_id, revision, ord, type, target_id, artifact_kind) VALUES (?, ?, ?, ?, ?, ?)", taskId, revision, index, type, target, artifactKind);
   }
@@ -185,16 +199,18 @@ export interface CreateTaskOptions {
   task: unknown;
   /** Made up by whoever has to know it before. One that there is already, or was, is refused. */
   taskId?: StudioId<"task">;
+  origin?: TaskOrigin;
   /** Without it nothing is written. */
   apply?: boolean;
 }
 
 /** Writes down a new task as a draft, or says what it would be. */
-export async function createTask({ studioRoot, projectId, by, task, taskId = createId("task"), apply = false }: CreateTaskOptions): Promise<TaskChange> {
+export async function createTask({ studioRoot, projectId, by, task, taskId = createId("task"), origin, apply = false }: CreateTaskOptions): Promise<TaskChange> {
   assertPerson(by);
   // Not the owner: a task is always of one project.
   if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");
   if (!isId("task", taskId)) throw invalid([{ pointer: "/taskId", rule: "id.invalid" }], "TaskId");
+  if (origin) assertOrigin(origin);
   const content = taskContent(task);
   await assertReader(studioRoot, projectId);
   const next: CurrentTask = { taskId, projectId, createdAt: new Date().toISOString(), state: "draft", stateVersion: 1, revision: 1, content, spent: NOTHING, accepted: null };
@@ -208,7 +224,7 @@ export async function createTask({ studioRoot, projectId, by, task, taskId = cre
     if (deleted.has(taskId) || handle.get("SELECT 1 FROM tasks WHERE task_id = ?", taskId)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "There is a task with this ID already, or there was one." });
     const change = decide(currentTasks(handle, projectId));
     handle.run("INSERT INTO tasks (task_id, project_id, created_at, state, state_version) VALUES (?, ?, ?, ?, ?)", next.taskId, projectId, next.createdAt, next.state, next.stateVersion);
-    writeRevision(handle, next);
+    writeRevision(handle, next, origin);
     return { ...change, isWritten: true, taskId: next.taskId };
   });
 }
@@ -335,6 +351,10 @@ export interface Task extends ListedTask {
   dependents: Pick<ListedTask, "taskId" | "title" | "state">[];
   /** The attempt whose work there is to look at: the one that was accepted, or else the last one that began. */
   worked: StudioId<"attempt"> | null;
+  /** The passage that it was written from. */
+  origin: TaskOrigin | null;
+  /** The attempts that got as far as a session of the host, the first one first. Whether that is still there is not known here. */
+  sessions: { attemptId: StudioId<"attempt">; number: number; sessionId: string }[];
 }
 
 /** One task with everything it ever said. */
@@ -350,6 +370,9 @@ export async function readTask({ studioRoot, projectId, taskId }: TaskRequest): 
       dependents: dependentsOf(taskId, tasks).map((other) => ({ taskId: other.taskId, title: other.content.title, state: stateOf(other, tasks) })),
       worked: ((task.state === "accepted" && handle.get<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM decisions WHERE task_id = ? AND decision = 'accepted' ORDER BY seq DESC LIMIT 1", taskId))
         || handle.get<{ attempt_id: StudioId<"attempt"> }>("SELECT attempt_id FROM attempts WHERE task_id = ? AND started_at IS NOT NULL ORDER BY number DESC LIMIT 1", taskId))?.attempt_id ?? null,
+      origin: (JSON.parse(rows[0].content) as { origin?: TaskOrigin }).origin ?? null,
+      sessions: handle.all<{ attemptId: StudioId<"attempt">; number: number; sessionId: string }>(
+        "SELECT attempt_id AS attemptId, number, session_id AS sessionId FROM attempts JOIN runs USING (attempt_id) WHERE task_id = ? AND session_id IS NOT NULL ORDER BY number", taskId),
     };
   });
   if (!found) throw hidden();

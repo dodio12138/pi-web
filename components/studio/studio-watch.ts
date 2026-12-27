@@ -54,6 +54,9 @@ export function acceptTasks(cwd: string, view: TasksView): void {
 
 export const useTasks = (cwd: string | null): Watched => useSyncExternalStore(subscribe, () => (cwd && states.get(cwd)) || NOTHING, () => NOTHING);
 
+/** Whether this folder is a project whose tasks can be read: only then one can be written. */
+export const useHasTasks = (cwd: string | null): boolean => useSyncExternalStore(subscribe, () => Boolean(cwd && states.get(cwd)?.view), () => false);
+
 /** Keeps looking, and says how many tasks of this folder wait for the person. */
 export function useWaitingTasks(cwd: string | null, { isOn, isShown }: { isOn: boolean; isShown: boolean }): number {
   useEffect(() => {

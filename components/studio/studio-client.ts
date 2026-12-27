@@ -11,7 +11,7 @@ import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 // Types only from studio-core: its code belongs to the server.
 
 export type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, ViewOf };
-export type { TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
+export type { Passage, TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
 export type TaskContent = TaskDetail["content"];
 export type { BindingOverview, FileOperation, FoundResource, ProjectOverview, ProjectPlan, SearchReport };
 

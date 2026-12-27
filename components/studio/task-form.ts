@@ -1,6 +1,6 @@
 import { literalWord, formatShellCommand, shellAssignment, splitShellWords } from "@/lib/shell-words";
 import { getBrowserStorage } from "@/lib/browser-storage";
-import type { TaskContent } from "./studio-client";
+import type { ClientError, Passage, TaskContent } from "./studio-client";
 import { newId } from "./new-id";
 
 // What a person writes about a task (M4-ADR-0067): the form, what it makes of a
@@ -21,7 +21,7 @@ export interface TaskForm {
   scope: string | null;
   checks: CheckRow[];
   limits: Record<keyof Limits, string>;
-  /** What the form does not show, and leaves as it is. */
+  /** What must be done before (`dependencies`), and what the form does not show and leaves as it is. */
   rest: Pick<TaskContent, "priority" | "inputs" | "dependencies">;
 }
 
@@ -109,16 +109,30 @@ export interface TaskDraft {
   base: number | null;
   from: TaskForm;
   form: TaskForm;
+  /** Of a new one: the passage that it was begun with. */
+  origin?: Passage;
 }
 const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 export const isDirty = ({ from, form }: Pick<TaskDraft, "from" | "form">) => !isSame(from, form);
-export const newTaskDraft = (): TaskDraft => ({ id: `task_${newId()}`, base: null, from: emptyForm(), form: emptyForm() });
+/** `passage`: what a person has selected in a chat. It is theirs to change, and unsaved like any other. */
+export const newTaskDraft = (passage?: Passage & { text: string }): TaskDraft => ({
+  id: `task_${newId()}`, base: null, from: emptyForm(), form: { ...emptyForm(), ...(passage ? { objective: passage.text } : {}) }, ...(passage ? { origin: { session: passage.session, entry: passage.entry } } : {}),
+});
 export const draftOf = ({ id, revision, content }: { id: string; revision: number; content: TaskContent }): TaskDraft => ({ id, base: revision, from: formOf(content), form: formOf(content) });
 /** The person has seen what the task says by now, and still wants what they changed: just those fields. */
 export function keepMine({ from, form, id }: TaskDraft, now: { revision: number; content: TaskContent }): TaskDraft {
   const theirs = formOf(now.content);
-  const mine = Object.fromEntries((Object.keys(theirs) as (keyof TaskForm)[]).map((key) => [key, isSame(from[key], form[key]) ? theirs[key] : form[key]])) as unknown as TaskForm;
-  return { id, base: now.revision, from: theirs, form: mine };
+  const over = <T extends object>(before: T, mine: T, now: T): T => Object.fromEntries((Object.keys(now) as (keyof T)[]).map((key) => [key, isSame(before[key], mine[key]) ? now[key] : mine[key]])) as T;
+  return { id, base: now.revision, from: theirs, form: { ...over(from, form, theirs), rest: over(from.rest, form.rest, theirs.rest) } };
+}
+
+/** What a task waits for is chosen from the project's tasks. How they depend on each other is Studio's to judge. */
+export const withFirst = ({ rest, ...form }: TaskForm, taskId: string): TaskForm => ({ ...form, rest: { ...rest, dependencies: [...rest.dependencies, { taskId: taskId as TaskContent["dependencies"][number]["taskId"], type: "requires" }] } });
+export const withoutFirst = ({ rest, ...form }: TaskForm, taskId: string): TaskForm => ({ ...form, rest: { ...rest, dependencies: rest.dependencies.filter((one) => one.taskId !== taskId) } });
+/** The chosen task that waits for this one already, when that is why it was refused. */
+export function circleIn({ details }: ClientError, dependencies: TaskContent["dependencies"]): string | null {
+  const [issue] = (details as { issues?: { rule: string; pointer: string }[] } | undefined)?.issues ?? [];
+  return issue?.rule === "dependency.cycle" ? dependencies[Number(issue.pointer.split("/")[2])]?.taskId ?? null : null;
 }
 
 const PREFIX = "pi-web:studio-task:";

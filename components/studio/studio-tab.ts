@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { studioApi, type StudioSettingsChange, type StudioSettingsView } from "./studio-client";
 
-export { useWaitingTasks } from "./studio-watch";
+export { useHasTasks, useWaitingTasks } from "./studio-watch";
+export { askStudio } from "./studio-ask";
 
 // Whether there is a Studio at all, for the top bar, the tab and the settings.
 // This is the only part of the tab that a page with Studio off loads, and

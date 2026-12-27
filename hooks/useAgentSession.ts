@@ -22,6 +22,7 @@ import { normalizeToolCalls } from "@/lib/normalize";
 import { AgentCommandError, agentStatusUrl, EXTENSION_REPORTED_CODE, isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
 import { createSideChat, SIDE_REFUSAL_MESSAGES } from "@/lib/side-chat-client";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
+import { runFolderOf } from "@/lib/studio-run-folder";
 import { forkFailureMessage } from "@/lib/sidebar-actions";
 import {
   deleteSessionViewSnapshot,
@@ -127,6 +128,8 @@ function withoutMessage(messages: AgentMessage[], message: AgentMessage): AgentM
   const index = messages.lastIndexOf(message);
   return index === -1 ? messages : [...messages.slice(0, index), ...messages.slice(index + 1)];
 }
+
+const STUDIO_RUN_READ_MS = 5_000;
 
 function countUserMessages(messages: readonly AgentMessage[], key: string): number {
   return messages.reduce((count, message) => (
@@ -524,6 +527,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   isCompactingRef.current = isCompacting;
   extensionUiCountRef.current = openExtensionUiCount;
 
+  const isStudioRun = runFolderOf(session?.cwd) !== null;
+
   // What the end of a left session's stream grace finds (useSessionEventStream):
   // a run under way shows here and keeps the stream; a compaction checks again.
   const checkGraceEnd = async (sid: string, isCurrent: () => boolean): Promise<EventStreamGraceCheck> => {
@@ -552,7 +557,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     ensureEventsConnected, maintainEventsConnected, closeEvents,
     cancelEventStreamGrace, scheduleEventStreamClose, withSessionStartStream, readAgain,
   } = useSessionEventStream({
-    selectedSessionId: session?.id,
+    // No agent of this server's works in a run of Studio's, so there is no stream (fork only).
+    selectedSessionId: isStudioRun ? undefined : session?.id,
     idle: !agentRunning && !bashRunning && !isCompacting && openExtensionUiCount === 0,
     sessionIdRef,
     sessionPropIdRef,
@@ -1046,6 +1052,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // session. This is deliberately a non-prompt command: it creates no message
   // or model run, but lets users inspect the exact prompt before sending one.
   const loadSystemInfo = useCallback(async () => {
+    if (isStudioRun) return;
     const sid = sessionIdRef.current ?? await ensureNewSession();
     if (!sid) return;
 
@@ -1056,7 +1063,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
     syncLiveModel(state);
     setSystemPrompt(state.systemPrompt ?? "");
-  }, [ensureNewSession, loadTools, syncLiveModel]);
+  }, [ensureNewSession, isStudioRun, loadTools, syncLiveModel]);
 
   const replaceSlashCommands = useCallback((commands: SlashCommandInfo[]) => {
     slashCommandsRef.current = commands;
@@ -2750,6 +2757,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Another process writes it (fork only, M5-ADR-0074), so the page looks again by itself.
+  useEffect(() => {
+    if (!isStudioRun || !existingSessionId) return;
+    const timer = setInterval(() => { if (document.visibilityState === "visible") void loadSession(existingSessionId); }, STUDIO_RUN_READ_MS);
+    return () => clearInterval(timer);
+  }, [existingSessionId, isStudioRun, loadSession]);
 
   useEffect(() => {
     onSystemPromptChange?.(systemPrompt);

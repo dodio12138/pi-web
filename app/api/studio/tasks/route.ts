@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 //   upgrade { apply }                     the database of an older Studio, after a backup
 // What a person decides also takes { request }: an ID for just this. The same once more does nothing more, and
 // with another content it is 409, as is a revision, digest or attempt that is not the one there is now:
-//   write { task, revision, content }     `revision` is null for a new one, whose ID the page has made up
+//   write { task, revision, content, origin? }    `revision` is null for a new one, whose ID the page has made up, and `origin` the passage of a chat that it is from
 //   start { task, revision, model, digest }    goOn { workflow, again? }    pause, cancel { workflow }    giveUp { task, revision }
 //   answer { question, digest, answer, note? }
 //   judge, check { attempt, digest, criterion, … }    stopCheck { attempt }    accept { attempt, digest, revision }    sendBack { …, note, goesOn }

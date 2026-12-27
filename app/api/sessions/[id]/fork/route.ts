@@ -4,7 +4,7 @@ import { allowFileRoot } from "@/lib/file-access";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { sideChatNameFromText } from "@/lib/session-family";
-import { statSync } from "fs";
+import { existsSync, statSync } from "fs";
 import { createSideSession, forkSessionBranch, forkSessionBranchToCwd, forkSessionIntoCwd, readForkSourceTitle, SessionForkError } from "@/lib/session-fork";
 import { normalizeWorkspacePath } from "@/lib/workspace-settings";
 import {
@@ -12,11 +12,13 @@ import {
   invalidateSessionListCache,
   invalidateSessionPathCache,
   readLatestSessionEntryId,
+  readSessionHeader,
   readSessionInfo,
   resolveSessionPath,
 } from "@/lib/session-reader";
 import type { SessionInfo } from "@/lib/types";
 import { errorMessage } from "@/lib/errors";
+import { isStudioRunFolder } from "@/lib/studio-run-session";
 
 export const dynamic = "force-dynamic";
 
@@ -74,6 +76,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       invalidateSessionListCache();
       return refusal(404, "not_found", "Session not found");
     }
+    // Beside a run of Studio's, or into its folder, a copy could only be read as well. Into another folder it is an ordinary chat.
+    const copyCwd = continueCwd ?? targetCwd ?? (existsSync(sourcePath) ? readSessionHeader(sourcePath)?.cwd : undefined);
+    if (copyCwd && isStudioRunFolder(copyCwd)) return refusal(409, "studio-run", "This is Pi's work on a task of Studio's. Continue it in another folder.");
     if (targetCwd !== undefined && !continueCwd) return await forkIntoCwd(id, sourcePath, targetCwd);
     // The title the sidebar shows for the source, which the copy's name
     // starts with (null: the source has none, the copy stays unnamed). Read

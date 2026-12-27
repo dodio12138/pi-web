@@ -42,10 +42,12 @@ export type TaskQuery =
   /** What a start would be. */
   | { action: "plan"; task: string; revision: number; model: string }
   | { action: "upgrade"; apply: boolean };
+/** Where a passage begins: the chat, and the message in it if that had an ID already. */
+export interface Passage { session: string; entry: string | null }
 /** Each says what the person has seen, and has an ID (`request`) by which it is done once. */
 export type TaskOrder = { request: string } & (
   /** `revision` is null for a new one, whose ID the page has made up. */
-  | { action: "write"; task: string; revision: number | null; content: Partial<TaskContent> }
+  | { action: "write"; task: string; revision: number | null; content: Partial<TaskContent>; /** The passage that a new one was written from, by Pi's IDs. */ origin?: Passage }
   | { action: "start"; task: string; revision: number; model: string; digest: string }
   | { action: "answer"; question: string; digest: string; answer: Answer; note?: string }
   | { action: "judge"; attempt: string; digest: string; criterion: string; isPassed: boolean; note?: string }
@@ -73,7 +75,9 @@ export interface TaskRow {
   why: StepWhy | null;
   waits: boolean;
   lacks: Lack[];
-  waitsFor: { title: string | null; reason: Wait["reason"] }[];
+  waitsFor: { id: string; title: string | null; reason: Wait["reason"] }[];
+  /** All that there were, by their IDs. The folder of a run is named after its attempt. */
+  attempts: string[];
   /** The last attempt. `since`: when it began. `end`: how it ended. */
   attempt: null | { id: string; number: number; since: string | null; end: { outcome: RunOutcome | null; reason: string | null } | null; use: { minutes: number; ofMinutes: number; tokens: number; ofTokens: number; /** Requests of which nobody knows what they used. */ unknown: number } };
   /** The person has had a check run once more, by itself, and its end is not known yet. */
@@ -147,6 +151,11 @@ export interface TaskDetail {
   lastNote: string | null;
   /** The process that drives it has ended without a word, which the view cannot know. */
   isGone: boolean;
+  origin: Passage | null;
+  /** The chat of each attempt that got as far as one. */
+  chats: { attempt: string; number: number; session: string }[];
+  /** Of all these chats those that Pi Web does not have any more. Said by the server: no path comes here. */
+  gone?: string[];
 }
 export interface TaskCommand { id: string; text: Shown; directory: string; seconds: number; marks: Mark[] }
 export interface TaskPlan {
@@ -193,13 +202,13 @@ async function list({ studioRoot, projectId }: At): Promise<TasksView> {
   const { tasks, approvals } = await readOverview({ studioRoot, projectId });
   const now = Date.now();
   const rows = tasks.map((standing): TaskRow => {
-    const { task, attempt, workflow, review, next } = standing;
+    const { task, attempts, attempt, workflow, review, next } = standing;
     const isChecked = attempt !== null && checking.has(attempt.attemptId);
     const { moment, why } = momentOf(standing, { isAsking: approvals.some(({ taskId }) => taskId === task.taskId), isBeingStopped: workflow !== null && stopping.has(workflow.workflowId), isBeingChecked: isChecked });
     const isOver = !workflow?.isCurrent || ["done", "stopped", "cancelled"].includes(workflow.state);
     const until = attempt?.endedAt ? Date.parse(attempt.endedAt) : now;
     return {
-      id: task.taskId, title: task.title, revision: task.revision, moment, why, waits: isWaiting(moment), lacks: task.lacks, waitsFor: task.waitsFor.map(({ title, reason }) => ({ title, reason })), isChecked: isChecked && moment === "checking", next,
+      id: task.taskId, title: task.title, revision: task.revision, moment, why, waits: isWaiting(moment), lacks: task.lacks, waitsFor: task.waitsFor.map(({ taskId: on, title, reason }) => ({ id: on, title, reason })), attempts, isChecked: isChecked && moment === "checking", next,
       attempt: attempt && {
         id: attempt.attemptId, number: attempt.number, since: attempt.startedAt, end: attempt.endedAt === null ? null : { outcome: attempt.outcome, reason: attempt.reason },
         use: { minutes: attempt.startedAt === null ? 0 : Math.max(0, until - Date.parse(attempt.startedAt) - attempt.waitedMs) / 60_000, ofMinutes: attempt.minutes, tokens: attempt.requests.tokens, ofTokens: attempt.tokens, unknown: attempt.requests.unknown },
@@ -236,10 +245,10 @@ function checkOf({ criterion: { criterionId: id, kind, description }, state, rec
 async function detail({ studioRoot, projectId }: At, taskId: string): Promise<TaskDetail> {
   const flow = (await readOverview({ studioRoot, projectId })).tasks.find(({ task }) => task.taskId === taskId)?.workflow;
   const isGone = flow?.state === "running" && (await readWorkflow({ studioRoot, projectId, workflowId: flow.workflowId })).driver === null;
-  const { taskId: id, title, revision, state, content, worked } = await readTask({ studioRoot, projectId, taskId: taskId as StudioId<"task"> });
+  const { taskId: id, title, revision, state, content, worked, origin, sessions } = await readTask({ studioRoot, projectId, taskId: taskId as StudioId<"task"> });
   const review = worked && await readReview({ studioRoot, projectId, attemptId: worked });
   return {
-    id, title, revision, state, content, isGone, commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
+    id, title, revision, state, content, isGone, origin: origin && { session: origin.sessionId, entry: origin.entryId }, chats: sessions.map(({ attemptId, number, sessionId }) => ({ attempt: attemptId, number, session: sessionId })), commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
     review: review ? { attempt: worked, digest: review.result?.digest ?? null, commit: review.result?.commit.slice(0, 8) ?? null, checks: review.standings.map(checkOf), hasRoom: review.hasRoom } : null,
   };
 }
@@ -308,7 +317,15 @@ async function carryOut(at: At & { root: string }, order: TaskOrder): Promise<Om
       const { limits, ...content } = order.content;
       const task = { schemaVersion: 1, ...content, allowedChanges: await withFolders(at.root, content.allowedChanges), ...(limits ? { limits } : {}) };
       const taskId = order.task as StudioId<"task">;
-      const { status, revision } = order.revision === null ? await createTask({ ...person, task, taskId }) : await reviseTask({ ...person, taskId, revision: order.revision, task });
+      const { origin } = order;
+      const { status, revision, cycle } = order.revision === null
+        ? await createTask({ ...person, task, taskId, ...(origin ? { origin: { sessionId: origin.session, entryId: origin.entry } } : {}) })
+        : await reviseTask({ ...person, taskId, revision: order.revision, task });
+      if (cycle) {
+        // By its place in what was sent, because no error holds a title.
+        const index = content.dependencies?.findIndex((dependency) => dependency.taskId === cycle[1].taskId);
+        throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: `/dependencies/${index}/taskId`, rule: "dependency.cycle" }] }, { message: "These tasks would wait for each other." });
+      }
       return { status, revision };
     }
     case "start": {

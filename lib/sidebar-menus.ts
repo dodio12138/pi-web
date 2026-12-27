@@ -11,6 +11,7 @@
 import type { MessageKey, Translate } from "./i18n/types";
 import { adjacentProjectMove, isGroupExpanded, type SessionRowContext, type SidebarFamilyStatus, type SidebarProject } from "./session-tree";
 import type { ProjectMovePosition } from "./session-ui-state-shared";
+import { runFolderOf } from "./studio-run-folder";
 import { projectNameMenuEntries, sessionMenuEntries, type SessionMenuActionId } from "./sidebar-actions";
 
 /** An item's icon, by name: the sidebar draws it (components/SidebarIcons.tsx). */
@@ -96,11 +97,13 @@ const SESSION_ACTION_ICONS: Record<SessionMenuActionId, SidebarMenuIcon> = {
  * first (its "…"), unless Shift was held: `run` is told.
  */
 export function sessionMenuItems(
-  row: { context: SessionRowContext; status: SidebarFamilyStatus },
+  row: { context: SessionRowContext; status: SidebarFamilyStatus; family?: { root: { cwd: string } } },
   t: Translate,
   run: (id: SessionMenuActionId, shiftKey: boolean) => void,
 ): SidebarMenuEntry[] {
-  return sessionMenuEntries(row.context, row.status).map((entry, index): SidebarMenuEntry => {
+  // A run of Studio's can only be read (fork only): its file is not changed, and a copy beside it could do no more.
+  const isRun = runFolderOf(row.family?.root.cwd) !== null;
+  return sessionMenuEntries(row.context, row.status).filter((entry) => !(isRun && entry.kind === "action" && (entry.id === "rename" || entry.id === "fork"))).map((entry, index): SidebarMenuEntry => {
     if (entry.kind === "separator") return { type: "separator", id: `separator-${index}` };
     const label = t(SESSION_ACTION_LABEL_KEYS[entry.id]);
     return {

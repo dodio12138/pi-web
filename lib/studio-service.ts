@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
@@ -12,7 +12,7 @@ import { readSessionHeader, resolveSessionPath } from "./session-reader";
 import { runContext } from "./studio-context";
 import { askStudioTasks, endStudioTasks } from "./studio-tasks";
 import type { KeepOrder, KeepQuery } from "./studio-keep";
-import type { TaskOrder, TaskQuery } from "./studio-tasks-child";
+import type { TaskDetail, TaskOrder, TaskQuery } from "./studio-tasks-child";
 import { StudioRequestError, studioErrorStatus, type StudioAnswer } from "./studio-http";
 import { isStudioSolverFound, readStudioSettings, studioSolver, writeStudioSettings, type StudioSettings } from "./studio-settings";
 import { normalizeWorkspacePath } from "./workspace-settings";
@@ -130,7 +130,7 @@ const REQUESTS = {
   tasks: Compile(Type.Union([
     task("list", {}), task("task", { task: Id }), task("changes", { attempt: Id, path: Type.Optional(Text) }), task("output", { attempt: Id, criterion: Id }), task("merge", { attempt: Id }),
     task("plan", { task: Id, revision: Expected, model: Text }), task("upgrade", { apply: Type.Boolean() }),
-    order("write", { task: Id, revision: Type.Union([Expected, Type.Null()]), content: Type.Unsafe<Extract<TaskOrder, { action: "write" }>["content"]>(Type.Record(Type.String({ maxLength: 32 }), Type.Unknown())) }),
+    order("write", { task: Id, revision: Type.Union([Expected, Type.Null()]), content: Type.Unsafe<Extract<TaskOrder, { action: "write" }>["content"]>(Type.Record(Type.String({ maxLength: 32 }), Type.Unknown())), origin: Type.Optional(strict({ session: HostId, entry: Type.Union([HostId, Type.Null()]) })) }),
     order("start", { task: Id, revision: Expected, model: Text, digest: Digest }),
     order("answer", { question: Id, digest: Digest, answer: Type.Union([Type.Literal("once"), Type.Literal("run"), Type.Literal("no")]), note: Said }),
     order("judge", { attempt: Id, digest: Digest, criterion: Id, isPassed: Type.Boolean(), note: Said }),
@@ -435,7 +435,20 @@ export async function studioTasks(settings: StudioSettings, body: unknown): Prom
   const { state, place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
   // An attempt begins from the folder where the project is registered, and nobody may have allowed that one here.
   if (state === "elsewhere") throw elsewhere();
-  return { body: await askStudioTasks({ ...request, studioRoot, projectId, root: at }) };
+  // A chat of another folder is not named in a task of this one. One that is gone meanwhile is.
+  if (request.action === "write" && request.origin) await sessionFile(request.origin.session, at);
+  const answer = await askStudioTasks({ ...request, studioRoot, projectId, root: at });
+  if (request.action !== "task") return { body: answer };
+  const detail = JSON.parse(answer) as TaskDetail;
+  const chats = new Set([...detail.chats.map(({ session }) => session), ...(detail.origin ? [detail.origin.session] : [])]);
+  const gone: string[] = [];
+  for (const session of chats) if (!await isChatThere(session)) gone.push(session);
+  return { body: { ...detail, gone } };
+}
+/** The place that is known may be that of a file which was deleted elsewhere. */
+async function isChatThere(session: string): Promise<boolean> {
+  const path = await resolveSessionPath(session);
+  return path !== null && existsSync(path);
 }
 
 // From a project into the library

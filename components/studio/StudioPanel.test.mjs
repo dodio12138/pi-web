@@ -114,9 +114,11 @@ test("a page with Studio off loads the switch and nothing else of it", async () 
   assert.deepEqual([...shell.matchAll(/^import .*from "\.\/studio\/([^"]+)";/gm)].map(([, name]) => name), ["studio-tab"]);
   assert.match(shell, /\{studio\.isOn && \(\s*<button/);
   // Its panel belongs to the open chat's folder, a worktree's included, and not to the workspace.
-  assert.match(shell, /<StudioPanel active=\{[^}]*\} cwd=\{projectTrustCwd\}/);
+  // Only the chat of a run is about the project from which its work tree was made (M5-ADR-0074).
+  assert.match(shell, /<StudioPanel active=\{[^}]*\} cwd=\{studioCwd\}/);
+  assert.match(shell, /const studioCwd = studioRun\?\.project \?\? projectTrustCwd;/);
   // The style comes with the panel. The settings block is in the page before the switch is on.
-  for (const name of ["studio-tab.ts", "studio-client.ts", "studio-view.ts", "StudioSettings.tsx"]) assert.doesNotMatch(await read(`./${name}`), /studio\.css|from "\.\/Studio(Panel|Parts)/, name);
+  for (const name of ["studio-tab.ts", "studio-ask.ts", "studio-client.ts", "studio-view.ts", "StudioSettings.tsx"]) assert.doesNotMatch(await read(`./${name}`), /studio\.css|from "\.\/Studio(Panel|Parts)/, name);
   assert.match(await read("./StudioPanel.tsx"), /import "\.\/studio\.css";/);
 });
 

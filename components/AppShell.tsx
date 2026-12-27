@@ -31,7 +31,7 @@ import { AgentSessionPanel, sessionTitle } from "./AgentSessionPanel";
 import { DebugPanelBoundary } from "./DebugPanelBoundary";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { AtlasPanel } from "./atlas/AtlasPanel";
-import { STUDIO_TAB_ID, useStudioTab, useWaitingTasks } from "./studio/studio-tab";
+import { STUDIO_TAB_ID, askStudio, useHasTasks, useStudioTab, useWaitingTasks } from "./studio/studio-tab";
 import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
 import { useTheme } from "@/hooks/useTheme";
@@ -108,6 +108,7 @@ import { loadPagePart } from "@/lib/page-part";
 import { readJsonOrThrow } from "@/lib/fetch-json";
 import { errorMessage } from "@/lib/errors";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
+import { runFolderOf } from "@/lib/studio-run-folder";
 
 // Lazy-load default-closed heavy panels (xterm, FileViewer, Settings, Debug, etc.)
 // so the initial `/` route avoids parsing and shipping their bundles until opened.
@@ -118,6 +119,7 @@ const SystemPromptPanel = dynamic(() => loadPagePart(() => import("./SystemPromp
 const ToolDefinitionsPanel = dynamic(() => loadPagePart(() => import("./ToolDefinitionsPanel").then((mod) => mod.ToolDefinitionsPanel)), { ssr: false });
 const DebugPanel = dynamic(() => loadPagePart(() => import("./DebugPanel").then((mod) => mod.DebugPanel)), { ssr: false });
 const TerminalPanel = dynamic(() => loadPagePart(() => import("./TerminalPanel").then((mod) => mod.TerminalPanel)), { ssr: false });
+const StudioRunBar = dynamic(() => loadPagePart(() => import("./studio/StudioRunBar").then((mod) => mod.StudioRunBar)), { ssr: false });
 const StudioPanel = dynamic(() => loadPagePart(() => import("./studio/StudioPanel").then((mod) => mod.StudioPanel)), { ssr: false });
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
@@ -1787,16 +1789,19 @@ export function AppShell() {
     if (!next) setRightPanelOpen(false);
   }, [terminalTabs, longLivedUiFeed, panelStripIds, fileTabs, setStudioOpen, translate]);
 
+  const showStudio = useCallback(() => {
+    setStudioOpen(true);
+    setActiveFileTabId(STUDIO_TAB_ID);
+    setRightPanelOpen(true);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile, setStudioOpen]);
   const handleOpenStudio = useCallback(() => {
     if (studioOpen && rightPanelOpen && activeFileTabId === STUDIO_TAB_ID) {
       handleCloseFileTab(STUDIO_TAB_ID);
       return;
     }
-    setStudioOpen(true);
-    setActiveFileTabId(STUDIO_TAB_ID);
-    setRightPanelOpen(true);
-    if (isMobile) setSidebarOpen(false);
-  }, [activeFileTabId, handleCloseFileTab, isMobile, rightPanelOpen, setStudioOpen, studioOpen]);
+    showStudio();
+  }, [activeFileTabId, handleCloseFileTab, rightPanelOpen, showStudio, studioOpen]);
 
   const handleOpenAtlas = useCallback(() => {
     if (atlasOpen && rightPanelOpen && activeFileTabId === ATLAS_TAB_ID) {
@@ -1990,7 +1995,21 @@ export function AppShell() {
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
   // How many of the project's tasks wait for the person (fork only).
-  const studioWaiting = useWaitingTasks(projectTrustCwd, { isOn: studio.isOn, isShown: rightPanelOpen && activeFileTabId === STUDIO_TAB_ID });
+  const studioRun = runFolderOf(projectTrustCwd);
+  /** The chat of a run is about its project, not about the work tree that it ran in. */
+  const studioCwd = studioRun?.project ?? projectTrustCwd;
+  const hasStudioTasks = useHasTasks(studioCwd);
+  const studioSessionId = selectedSession?.id;
+  const studioWaiting = useWaitingTasks(studioCwd, { isOn: studio.isOn, isShown: rightPanelOpen && activeFileTabId === STUDIO_TAB_ID });
+  const openStudioChat = (sessionId: string, entryId: string | null) => {
+    const session = sessionCatalog.find((item) => item.id === sessionId);
+    if (!session) return false;
+    // On a phone, or drawn out, the panel covers it.
+    if (isMobile) setRightPanelOpen(false);
+    setRightPanelExpanded(false);
+    handleSelectSession(session, false, entryId ?? undefined);
+    return true;
+  };
   const hasRecentProjects = useMemo(
     () => sessionCatalog.some((session) => Boolean(session.projectRoot ?? session.cwd)),
     [sessionCatalog],
@@ -3428,6 +3447,8 @@ export function AppShell() {
               onFilesUploaded={handleExplorerRefresh}
               onOpenSubagent={handleOpenSubagentTab}
               quoteSelectionEnabled={quoteSelectionEnabled}
+              readOnlyBar={studioRun && studioCwd ? <StudioRunBar cwd={studioCwd} attempt={studioRun.attempt} isOn={studio.isOn} onOpenTask={(task) => { askStudio({ cwd: studioCwd, task }); showStudio(); }} /> : undefined}
+              onPassageToTask={studio.isOn && hasStudioTasks && studioCwd && studioSessionId ? ({ text, entryId }) => { askStudio({ cwd: studioCwd, passage: { text, session: studioSessionId, entry: entryId } }); showStudio(); } : undefined}
               soundEnabled={soundEnabled}
               onSoundToggle={onSoundToggle}
               playDoneSound={playDoneSound}
@@ -3644,7 +3665,7 @@ export function AppShell() {
           )}
           {studioOpen && (
             <div hidden={activeFileTabId !== STUDIO_TAB_ID} style={{ width: "100%", height: "100%" }}>
-              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={projectTrustCwd} sessionId={selectedSession?.id ?? null} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} chat={studioChat} />
+              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={studioCwd} sessionId={studioRun ? null : selectedSession?.id ?? null} isRun={studioRun !== null} onOpenChat={openStudioChat} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} chat={studioChat} />
             </div>
           )}
           {terminalTabs.map((tab) => (

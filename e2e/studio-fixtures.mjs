@@ -110,6 +110,30 @@ export function longChat(turns = 12) {
   return entries;
 }
 
+/** Where a task comes from: two passages, with enough around them that a chat has to scroll to show them. */
+export function passageChat([first, second]) {
+  const entries = [];
+  const add = (role, content) => entries.push(entry(`p${entries.length}`, entries.at(-1)?.id ?? null, role, content));
+  add("user", "What is missing at the harbour?");
+  add("assistant", [{ type: "text", text: `${first}\n\n${second}` }]);
+  for (let turn = 0; turn < 8; turn += 1) {
+    add("user", `And then, ${turn + 1}?`);
+    add("assistant", [{ type: "text", text: "The ships wait outside.\n\n".repeat(6).trim() }]);
+  }
+  return entries;
+}
+
+/** Selects a paragraph of a chat as a person does. By touch there is no drag to repeat, so the selection is made and the finger lifted. */
+export async function selectPassage(page, text, { isTouch = false } = {}) {
+  const passage = page.locator(".chat-transcript p").filter({ hasText: text }).first();
+  await passage.scrollIntoViewIfNeeded();
+  if (!isTouch) return passage.click({ clickCount: 3 });
+  await passage.evaluate((element) => {
+    getSelection().selectAllChildren(element);
+    element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" }));
+  });
+}
+
 /** One model that is never called, so that a new chat shows its composer. */
 export function writeModels(agentDir) {
   mkdirSync(agentDir, { recursive: true });

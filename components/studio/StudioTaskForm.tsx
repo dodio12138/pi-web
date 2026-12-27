@@ -4,9 +4,10 @@ import { ConfigButton } from "../SettingsUi";
 import { CloseIcon, FolderIcon, PlusIcon, RestoreIcon, TerminalIcon } from "../SidebarIcons";
 import { BackRow, ErrorText, Notice, Scroller, useTextDirection } from "./StudioParts";
 import { Disclosure, EyeMark, OrderButton, type Orders } from "./StudioTaskParts";
+import { AddFirst, FirstTasks } from "./StudioTaskLinks";
 import { TaskWords } from "./StudioTaskWords";
-import type { TaskContent } from "./studio-client";
-import { addCheck, contentOf, isComplete, isDirty, numberOf, titleOf, type CheckRow, type FormProblem, type TaskDraft, type TaskForm } from "./task-form";
+import type { TaskContent, TaskRow } from "./studio-client";
+import { addCheck, circleIn, contentOf, isComplete, isDirty, numberOf, titleOf, withFirst, withoutFirst, type CheckRow, type FormProblem, type TaskDraft, type TaskForm } from "./task-form";
 import { amountsText } from "./task-view";
 
 // Writing down a task: what shall be done, where, and how that is known. The
@@ -14,8 +15,10 @@ import { amountsText } from "./task-view";
 
 const isComposing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229;
 
-export function StudioTaskForm({ draft, theirs, orders, isShown, onChange, onBack, onDiscard, onKeepMine, onSave }: {
+export function StudioTaskForm({ draft, rows, theirs, orders, isShown, onChange, onBack, onDiscard, onKeepMine, onSave, onFocus }: {
   draft: TaskDraft;
+  /** The project's tasks. */
+  rows: readonly TaskRow[];
   /** What the task says by now, when that is not what this began from. */
   theirs: { revision: number; content: TaskContent } | null;
   orders: Orders;
@@ -25,6 +28,7 @@ export function StudioTaskForm({ draft, theirs, orders, isShown, onChange, onBac
   onDiscard: () => void;
   onKeepMine: () => void;
   onSave: (content: TaskContent, begin: boolean) => void;
+  onFocus: (name: string) => void;
 }) {
   const { t, locale } = useI18n();
   const dir = useTextDirection();
@@ -57,6 +61,11 @@ export function StudioTaskForm({ draft, theirs, orders, isShown, onChange, onBac
     const name = field === "check" && "id" in more ? `[data-check=${JSON.stringify(more.id)}]` : `[data-field=${JSON.stringify(field)}]`;
     requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(name)?.focus());
   };
+  const { dependencies } = form.rest;
+  const others = rows.some(({ id: one }) => one !== draft.id);
+  // What waits for another task cannot begin, so nothing here says that it can.
+  const canBegin = isComplete(said) && dependencies.every(({ taskId }) => rows.find(({ id: one }) => one === taskId)?.moment === "accepted" && !rows.find(({ id: one }) => one === draft.id)?.waitsFor.some(({ id: one }) => one === taskId));
+  const circle = orders.error && circleIn(orders.error, dependencies);
   const limits = [numberOf(form.limits.attempts), numberOf(form.limits.minutes), numberOf(form.limits.tokens)];
   const isLimitWrong = has("attempts") || has("minutes") || has("tokens");
   const wrong = (text: string, of: string) => <p id={of} role="alert" className="studio-error">{text}</p>;
@@ -107,6 +116,12 @@ export function StudioTaskForm({ draft, theirs, orders, isShown, onChange, onBac
               <ConfigButton size="small" variant="ghost" onClick={() => add("manual")}><PlusIcon />{t("studio.task.addLook")}</ConfigButton>
             </div>
           </Field>
+          {(others || dependencies.length > 0) && (
+            <Field label={t("studio.task.first")}>
+              {dependencies.length > 0 && <FirstTasks dependencies={dependencies} rows={rows} onRemove={(one) => { onChange(withoutFirst(form, one)); onFocus("add-first"); }} />}
+              <AddFirst task={draft.id} dependencies={dependencies} rows={rows} onAdd={(one) => onChange(withFirst(form, one))} />
+            </Field>
+          )}
           <Disclosure key={isLimitWrong ? "wrong" : "right"} defaultOpen={isLimitWrong} label={t("studio.task.limits")} note={<bdi>{limits.every((one) => one !== null) ? amountsText({ attempts: limits[0]!, minutes: limits[1]!, tokens: limits[2]! }, t, locale) : t("studio.task.numberWrong")}</bdi>}>
             <div className="studio-limits">
               {(["attempts", "minutes", "tokens"] as const).map((field) => (
@@ -121,10 +136,10 @@ export function StudioTaskForm({ draft, theirs, orders, isShown, onChange, onBac
       </Scroller>
       <footer className="studio-footer">
         <div className="studio-width">
-          <div className="studio-footer-status" role="status" dir={dir}>{orders.error && !theirs ? <span className="studio-error"><ErrorText error={orders.error} /></span> : null}</div>
+          <div className="studio-footer-status" role="status" dir={dir}>{orders.error && !theirs ? <span className="studio-error">{circle ? t("studio.task.circle", { title: rows.find(({ id: one }) => one === circle)?.title ?? "?" }) : <ErrorText error={orders.error} />}</span> : null}</div>
           <div className="studio-footer-buttons">
-            <OrderButton orders={orders} name="save" isDisabled={theirs !== null} variant={isComplete(said) ? "secondary" : "primary"} onPress={() => save(false)}>{t("studio.save")}</OrderButton>
-            {isComplete(said) && <OrderButton orders={orders} name="saveAndBegin" isDisabled={theirs !== null} variant="primary" onPress={() => save(true)}>{t("studio.task.begin")}</OrderButton>}
+            <OrderButton orders={orders} name="save" isDisabled={theirs !== null} variant={canBegin ? "secondary" : "primary"} onPress={() => save(false)}>{t("studio.save")}</OrderButton>
+            {canBegin && <OrderButton orders={orders} name="saveAndBegin" isDisabled={theirs !== null} variant="primary" onPress={() => save(true)}>{t("studio.task.begin")}</OrderButton>}
           </div>
         </div>
       </footer>

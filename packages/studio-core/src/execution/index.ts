@@ -33,7 +33,7 @@ export { type Snapshot, type StepOptions, type StepResult } from "#execution/ste
 export { type TaskContent, readTaskFile, readWorkflowFile, taskFileOf } from "#execution/task-content.ts";
 export { type Lack, type TaskState, type Wait } from "#execution/task-rules.ts";
 export {
-  type ChangeTaskOptions, type CreateTaskOptions, type Dependent, type ListedTask, type Task, type TaskChange, type TaskOrder, type TaskRequest, type TaskRevision,
+  type ChangeTaskOptions, type CreateTaskOptions, type Dependent, type ListedTask, type Task, type TaskChange, type TaskOrder, type TaskOrigin, type TaskRequest, type TaskRevision,
   cancelTask, createTask, listTasks, orderTasks, readTask, releaseTask, reviseTask,
 } from "#execution/tasks.ts";
 export { type TaskDeletion, deleteTask } from "#execution/task-deletion.ts";

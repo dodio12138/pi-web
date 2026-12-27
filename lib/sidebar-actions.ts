@@ -173,6 +173,8 @@ export async function deleteSessionFamily(
 ): Promise<void> {
   const session = family.root;
   const res = await fetchImpl(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+  // A run of Studio's that is still at work is kept (fork only, lib/studio-run-session.ts).
+  if (res.status === 409) throw new Error((await res.json() as { error?: string }).error);
   if (res.ok) [session, ...family.subagents].forEach((member) => clearDraft(member.id));
   onDeleted?.(session.id);
 }

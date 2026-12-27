@@ -11,8 +11,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { createStudio, longChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
+import { createStudio, longChat, passageChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
+import { PASSAGES, linksPath } from "./studio-links.mjs";
 import { selectFolders, selectPath } from "./studio-select.mjs";
 import { shotFolders, studioShots } from "./studio-shots.mjs";
 import { emptyFolder, tasksModel, tasksPath } from "./studio-tasks.mjs";
@@ -42,6 +43,7 @@ try {
   const requests = await tasksModel(place, agentDir, (work) => atEnd.push(work));
   const work = emptyFolder(place);
   writeSession(agentDir, "work", work);
+  writeSession(agentDir, "talk", work, passageChat(PASSAGES));
   const folders = libraryFolders(place, agentDir);
   const choosing = selectFolders(place, agentDir);
   forShots = shotFolders(place, agentDir);
@@ -362,6 +364,7 @@ try {
   assert.deepEqual(readFileSync(chatFile).subarray(0, chatBytes.length), chatBytes, "and Pi's file is as it was");
 
   await tasksPath({ page, base, folder: work, requests, tabTo, browser });
+  await linksPath({ page, base, tabTo, browser });
   await libraryPath({ page, base, place, studioRoot, folders, tabTo, browser });
   await selectPath({ page, base, place, studioRoot, folders: choosing, tabTo, browser });
   await page.goto(`${base}/?session=long`);

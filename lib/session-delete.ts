@@ -31,6 +31,7 @@ import { sessionPathKey } from "./session-path";
 import { forgetSessionUiState } from "./session-ui-state";
 import { SUBAGENT_META_TYPE } from "./subagents";
 import { errorMessage } from "./errors";
+import { isStudioRunAlive } from "./studio-run-session";
 
 // The ids deleted here, newest last, so a page still on one is told it ended
 // (`wasSessionDeleted()`, the events route) instead of retrying a 404. An
@@ -62,7 +63,7 @@ export interface SessionDeleteResult {
   deleted: string[];
   /** Named ids with neither a file nor a cached path. */
   missing: string[];
-  /** Named ids kept because a session of theirs runs (`keepRunning` only). */
+  /** Named ids kept because a session of theirs runs (`keepRunning` only), or a run of Studio's still writes it. */
   running: string[];
 }
 
@@ -92,10 +93,17 @@ export async function deleteSessions(
 
   // Read only the bounded headers before deleting.
   const parentPathByKey = new Map<string, string | undefined>();
-  for (const filePath of targets.values()) {
+  const heldByStudio: string[] = [];
+  for (const [id, filePath] of targets) {
     let parentSessionPath: string | undefined;
     try {
-      parentSessionPath = readSessionHeader(filePath)?.parentSession;
+      const header = readSessionHeader(filePath);
+      if (isStudioRunAlive(header?.cwd)) {
+        targets.delete(id);
+        heldByStudio.push(id);
+        continue;
+      }
+      parentSessionPath = header?.parentSession;
     } catch (error) {
       // Empty runtime sessions have a cached path before their first disk write.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -141,7 +149,7 @@ export async function deleteSessions(
   // parent: wrappers are shut down in this order.
   const runningIds = options.keepRunning ? new Set(getRunningRpcSessionIds()) : new Set<string>();
   const deletedSessionIds = new Set<string>();
-  const running: string[] = [];
+  const running: string[] = [...heldByStudio];
   for (const id of targets.keys()) {
     if (deletedSessionIds.has(id)) continue;
     const family: string[] = [];

@@ -17,6 +17,8 @@ export interface QuoteSelectionPopoverProps {
   revealComposer?: () => void;
   /** Ask in side chat; absent where a side chat cannot start (a side chat itself). */
   startSideChat?: (prompt: string, quote: string) => Promise<string | null | undefined>;
+  /** The draft of a task of Studio's from it (fork only). `entryId`: of the message that it begins in, once it has one. */
+  onNewTask?: (passage: { text: string; entryId: string | null }) => void;
 }
 
 function selectedRange(): Range | null {
@@ -47,10 +49,11 @@ function keepSelectionInside(selection: Selection, root: HTMLElement): void {
  * ChatWindow: a selection made or cleared re-renders this popover alone, never
  * the transcript, whose render grows with every loaded turn.
  */
-export function QuoteSelectionPopover({ rootRef, chatInputRef, filePath, revealComposer, startSideChat }: QuoteSelectionPopoverProps) {
+export function QuoteSelectionPopover({ rootRef, chatInputRef, filePath, revealComposer, startSideChat, onNewTask }: QuoteSelectionPopoverProps) {
   const { t } = useI18n();
   const [quotedSelection, setQuotedSelection] = useState<{
     text: string;
+    entryId: string | null;
     top: number;
     left: number;
   } | null>(null);
@@ -97,6 +100,7 @@ export function QuoteSelectionPopover({ rootRef, chatInputRef, filePath, revealC
       const rect = range.getBoundingClientRect();
       setQuotedSelection({
         text,
+        entryId: (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)?.closest("[data-entry-id]")?.getAttribute("data-entry-id") ?? null,
         top: Math.min(window.innerHeight - 44, rect.bottom + 8),
         left: Math.max(64, Math.min(window.innerWidth - 64, rect.left + rect.width / 2)),
       });
@@ -274,6 +278,22 @@ export function QuoteSelectionPopover({ rootRef, chatInputRef, filePath, revealC
             <path d="M21 12a8 8 0 0 1-8 8H5.5a2 2 0 0 1-1.4-3.4A8 8 0 1 1 21 12z" />
           </svg>
           <span>{t("chat.askInSideChat")}</span>
+        </button>
+      )}
+      {onNewTask && (
+        <button
+          type="button"
+          className="file-viewer-icon-button"
+          title={t("studio.task.new")}
+          aria-label={t("studio.task.new")}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => { onNewTask(quotedSelection); closeQuotedSelection(); window.getSelection()?.removeAllRanges(); }}
+          style={{ width: "auto", height: 35, flex: "0 0 auto", gap: 5, padding: "0 10px", border: "none", fontSize: 12, fontWeight: 500 }}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4 7l2 2 3-4M4 17l2 2 3-4M13 7h7M13 17h7" />
+          </svg>
+          <span>{t("studio.task.new")}</span>
         </button>
       )}
       </>}

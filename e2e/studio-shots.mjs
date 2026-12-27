@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createChoice, writeSession } from "./studio-fixtures.mjs";
+import { createChoice, passageChat, selectPassage, writeSession } from "./studio-fixtures.mjs";
 
 const isWanted = Boolean(process.env.CI || process.env.STUDIO_SHOTS);
 const PIXEL = { "pi-skin": "pixel", "pi-theme": "starward" };
@@ -15,6 +15,7 @@ const VARIANTS = {
 const SKILL = "---\nname: ship-painter\ndescription: 画船和船灯：先定轮廓，再上两层颜色，最后点灯。\n---\n\n# 画船\n\n1. 先画轮廓\n2. 再上色\n3. 灯放在最上面一层\n";
 // Put together here, so that no file of the repository holds one.
 const TOKEN = ["gh", "p_a1B2c3D4e5F6g7H8i9J0k1L2"].join("");
+const PASSAGE = "把码头的墙刷成红色，雾里也看得见。";
 const FILES = {
   "技能/画船/SKILL.md": SKILL, "技能/画船/参考/调色.md": "# 调色\n\n海是深蓝，灯是暖黄。\n", "技能/画船/参考/雾.md": "# 雾\n\n雾里的船只留轮廓。\n", "技能/画船/build/cache.bin": "x", ".gitignore": "build/\n.studio/\n",
   "技能/发布助手/SKILL.md": "---\nname: 发布助手\ndescription: 把小游戏打包上传。\n---\n", "技能/发布助手/上传.sh": `echo 开始\nTOKEN=${TOKEN}\npassword="mima12345678"\n`, "技能/发布助手/.env": "KEY=1\n",
@@ -35,7 +36,7 @@ export function shotFolders(place, agentDir) {
     writeSession(agentDir, `shot-${name}`, folder);
     const choosing = join(place, "shots", name, "港口");
     mkdirSync(choosing);
-    writeSession(agentDir, `choice-${name}`, choosing);
+    writeSession(agentDir, `choice-${name}`, choosing, passageChat([PASSAGE, "再在码头上挂三盏灯。"]));
     return [name, folder];
   }));
 }
@@ -75,7 +76,7 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await tick(inside ?? first).click();
     };
     try {
-      await context.addInitScript((kept) => { for (const [key, value] of Object.entries(kept)) localStorage.setItem(key, value); }, storage);
+      await context.addInitScript((kept) => { for (const [key, value] of Object.entries(kept)) localStorage.setItem(key, value); }, { ...storage, "pi-quote-selection-enabled": "true" });
       await send("settings", "PUT", { enabled: true, studioRoot: join(place, "shots", name, "studio"), create: { name: "灯塔工作室" } });
       await send("project", "POST", { cwd: folder, action: "create", name: "灯塔" });
       await open(`shot-${name}`);
@@ -157,6 +158,34 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await button("应用").waitFor();
       await shot("preview-of-them");
 
+      // Tasks and the chat that they are from: three, of which the last waits for both.
+      const write = (id, title, on = []) => send("tasks", "POST", {
+        cwd: join(place, "shots", name, "港口"), action: "write", request: crypto.randomUUID(), task: id, revision: null, origin: { session: `choice-${name}`, entry: "p1" },
+        content: { title, objective: title, allowedChanges: ["./"], limits: { attempts: 3, minutes: 180, tokens: 9_000_000 }, criteria: [{ criterionId: "look-1", kind: "manual", description: "雾里也看得见" }], dependencies: on.map((taskId) => ({ taskId, type: "requires" })) },
+      });
+      const [ships, bell, party] = Array.from({ length: 3 }, () => `task_${crypto.randomUUID()}`);
+      await write(ships, "给三艘船各画一面旗");
+      await write(bell, "钟声在雾里传得更远，晚上轻一点");
+      await write(party, "船都靠岸以后放烟花", [ships, bell]);
+      await open(`choice-${name}`);
+      await view(3);
+      await panel.locator(".studio-task", { hasText: "放烟花" }).first().click();
+      await panel.getByText("先等这些").waitFor();
+      await shot("waits-for-two");
+      if (width < 500) await page.getByRole("button", { name: "隐藏文件面板" }).filter({ visible: true }).last().click();
+      await selectPassage(page, PASSAGE, { isTouch: true });
+      const offered = page.getByRole("toolbar").getByRole("button", { name: "新任务" });
+      await offered.waitFor();
+      await shot("a-passage");
+      await offered.click();
+      await panel.locator('[data-field="objective"]').waitFor();
+      await button("要先做完的任务").click();
+      await page.getByRole("menuitem").first().waitFor();
+      await shot("what-comes-first");
+      await page.getByRole("menuitem").filter({ hasText: "画一面旗" }).click();
+      await shot("a-draft-from-a-passage");
+      await button("返回").click();
+
       // The task on the phone that the test has just accepted.
       await send("settings", "PUT", { studioRoot });
       await open("work");
@@ -166,6 +195,15 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await panel.locator(".studio-task", { hasText: "钟" }).filter({ visible: true }).first().click();
       await button("留下其中的…").click();
       await shot("from-a-task");
+      await button("返回").click();
+      await view(3);
+      await button("返回").click();
+      await panel.locator(".studio-task", { hasText: "Add a greeting" }).filter({ visible: true }).first().click();
+      await panel.locator(".studio-chats a").first().waitFor();
+      await shot("chats-of-a-task");
+      await panel.locator(".studio-chats a").first().click();
+      await page.locator("[data-studio-run-task]").waitFor();
+      await shot("chat-of-a-run");
     } catch (error) {
       console.warn(`Pictures, ${name}: ${error.message}`);
       await page.screenshot({ path: join(to, `${name}-stopped-here.png`) }).catch(() => {});

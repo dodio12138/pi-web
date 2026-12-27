@@ -22,6 +22,8 @@ import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
 import { readSideRelation, sideOwnEntries } from "@/lib/side-session";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
 import { deleteSessions } from "@/lib/session-delete";
+import { errorMessage, httpErrorStatus } from "@/lib/errors";
+import { assertNoStudioRun } from "@/lib/studio-run-session";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 
 export async function GET(
@@ -200,6 +202,7 @@ export async function PATCH(
       if (!filePath) return false;
       // No wrapper: appendSessionInfo on a fresh manager, bypassing the cache.
       const sm = openSessionManager(filePath, { mutable: true });
+      assertNoStudioRun(sm.getHeader()?.cwd);
       sm.appendSessionInfo(trimmed);
       invalidateSessionManagerCache(filePath);
       invalidateSessionListCache();
@@ -210,6 +213,7 @@ export async function PATCH(
     }
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if (httpErrorStatus(error) !== 500) return NextResponse.json({ error: errorMessage(error) }, { status: httpErrorStatus(error) });
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }
@@ -221,7 +225,9 @@ export async function DELETE(
 ) {
   const { id } = await params;
   try {
-    const { missing } = await deleteSessions([id]);
+    const { missing, running } = await deleteSessions([id]);
+    // Only a run of Studio's is kept without `keepRunning`.
+    if (running.length > 0) return NextResponse.json({ error: "Pi is still at work on this task of Studio's. Stop it first." }, { status: 409 });
     if (missing.length > 0) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }

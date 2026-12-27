@@ -165,6 +165,7 @@ import {
 } from "./SidebarIcons";
 import { copyText } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
+import { runFolderOf } from "@/lib/studio-run-folder";
 
 interface FileManagerAvailability {
   supported: boolean;
@@ -1871,10 +1872,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     try {
       await deleteSessionFamily(family, fetch, onSessionDeleted);
       void loadSessions();
-    } catch {
-      // The row stays; the next refresh shows what happened.
+    } catch (error) {
+      // The row stays; the next refresh shows what happened. A run of Studio's that is at work was refused (fork only).
+      if (runFolderOf(session.cwd)) showToast(t("sidebar.deleteFailed", { error: errorMessage(error) }));
     }
-  }, [loadSessions, onSessionDeleted]);
+  }, [loadSessions, onSessionDeleted, showToast, t]);
 
   // Only Shift skips the confirmation (Shift+click, Shift+Enter or Shift+D in the menu).
   const requestDelete = useCallback((family: SessionFamily, shiftKey: boolean) => {

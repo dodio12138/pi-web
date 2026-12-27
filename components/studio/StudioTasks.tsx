@@ -6,9 +6,11 @@ import { PencilIcon, SpinnerIcon } from "../SidebarIcons";
 import { Busy, ErrorText, Notice, Scroller, StateMessage } from "./StudioParts";
 import { Disclosure, MomentIcon, useOrders } from "./StudioTaskParts";
 import { StudioTaskForm } from "./StudioTaskForm";
+import type { OpenChat } from "./StudioTaskLinks";
 import { StudioTaskPage } from "./StudioTaskPage";
 import { StudioTaskStart } from "./StudioTaskStart";
-import { asClientError, taskApi, type ClientError, type TaskContent, type TaskRow } from "./studio-client";
+import { asClientError, taskApi, type ClientError, type Passage, type TaskContent, type TaskRow } from "./studio-client";
+import { takeAsk, useStudioAsk } from "./studio-ask";
 import { resumeOrders } from "./studio-orders";
 import { refreshTasks, useTasks } from "./studio-watch";
 import { draftOf, isDirty, keepMine, keepWritten, newTaskDraft, titleOf, writtenFor, type TaskDraft } from "./task-form";
@@ -24,8 +26,8 @@ export const TASK_LIST: TaskPlace = { task: null, page: "task" };
 /** Asks for a new one, which then gets an ID of its own. */
 export const NEW_TASK: TaskPlace = { task: "new", page: "edit" };
 
-export function StudioTasks({ cwd, place, isShown, onPlace, onKeep, onFocus, onAnnounce }: {
-  cwd: string; place: TaskPlace; isShown: boolean; onPlace: (place: TaskPlace) => void; onKeep: (attempt: string, title: string) => void; onFocus: (name: string | null) => void; onAnnounce: (text: string) => void;
+export function StudioTasks({ cwd, place, isShown, onPlace, onKeep, onFocus, onAnnounce, onOpenChat }: {
+  cwd: string; place: TaskPlace; isShown: boolean; onPlace: (place: TaskPlace) => void; onKeep: (attempt: string, title: string) => void; onFocus: (name: string | null) => void; onAnnounce: (text: string) => void; onOpenChat: OpenChat;
 }) {
   const { t } = useI18n();
   const { view, error } = useTasks(cwd);
@@ -83,18 +85,30 @@ export function StudioTasks({ cwd, place, isShown, onPlace, onKeep, onFocus, onA
     return () => { isOver = true; };
   }, [needsLook, row?.revision, cwd, id, drafts, setDraft]);
 
-  const write = () => {
-    const next = newTaskDraft();
+  const write = (passage?: Passage & { text: string }) => {
+    const next = newTaskDraft(passage);
     setDraft(next.id, next);
     go({ task: next.id, page: "edit" }, "write");
   };
   const isNew = place.task === NEW_TASK.task;
   useEffect(() => { if (isNew) write(); });
+  // From the chat. What is being written here already stays in the list, as whenever somebody goes on to something else.
+  const ask = useStudioAsk(cwd);
+  const hasView = view !== null;
+  useEffect(() => {
+    if (!ask || !hasView || !takeAsk(ask)) return;
+    if ("passage" in ask) write(ask.passage);
+    else if (place.task !== ask.task) go({ task: ask.task, page: "task" }, "back");
+  });
+  const placeNow = useRef(place);
+  useEffect(() => { placeNow.current = place; });
   const save = async (content: TaskContent, begin: boolean) => {
     if (!draft) return;
-    const done = await orders.give(begin ? "saveAndBegin" : "save", { action: "write", task: draft.id, revision: draft.base, content });
+    const done = await orders.give(begin ? "saveAndBegin" : "save", { action: "write", task: draft.id, revision: draft.base, content, ...(draft.base === null && draft.origin ? { origin: draft.origin } : {}) });
     if (!done) return;
     setDraft(draft.id, null);
+    // The person may be at something else by now.
+    if (placeNow.current.task !== draft.id) return;
     go({ task: draft.id, page: begin ? "start" : "task" }, begin ? "start" : "begin");
   };
   const discard = () => {
@@ -132,7 +146,7 @@ export function StudioTasks({ cwd, place, isShown, onPlace, onKeep, onFocus, onA
         {error && <Notice tone="error" action={<ConfigButton size="small" onClick={() => void refreshTasks(cwd)}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></Notice>}
         {lost && <Notice tone="error" onClose={() => setLost(null)}><ErrorText error={lost} /></Notice>}
         {upgraded !== null && <Notice onClose={() => setUpgraded(null)}>{t("studio.task.upgraded")} <code className="studio-inline-code" dir="ltr">{upgraded}</code></Notice>}
-        {view.rows.length + unsaved.length === 0 ? <StateMessage action={<ConfigButton variant="primary" data-studio-focus="new-task" onClick={write}>{t("studio.task.new")}</ConfigButton>}>{t("studio.task.empty")}</StateMessage> : (
+        {view.rows.length + unsaved.length === 0 ? <StateMessage action={<ConfigButton variant="primary" data-studio-focus="new-task" onClick={() => write()}>{t("studio.task.new")}</ConfigButton>}>{t("studio.task.empty")}</StateMessage> : (
           <div className="studio-task-groups">
             {unsaved.length > 0 && (
               <ul className="studio-list">{unsaved.map((one) => (
@@ -149,13 +163,13 @@ export function StudioTasks({ cwd, place, isShown, onPlace, onKeep, onFocus, onA
       </Scroller>
       {!isListShown && isEditing && (draft ? (
         <StudioTaskForm
-          key={`${draft.id} ${draft.base}`} draft={draft} theirs={theirs?.id === draft.id && theirs.revision !== draft.base ? theirs : null} orders={orders} isShown={isShown}
+          key={`${draft.id} ${draft.base}`} draft={draft} theirs={theirs?.id === draft.id && theirs.revision !== draft.base ? theirs : null} orders={orders} isShown={isShown} rows={view.rows} onFocus={onFocus}
           onChange={(form) => setDraft(draft.id, { ...draft, form })} onBack={back} onDiscard={discard} onKeepMine={() => { if (theirs) setDraft(draft.id, keepMine(draft, theirs)); setTheirs(null); orders.clear(); }} onSave={(content, begin) => void save(content, begin)}
         />
       ) : <Scroller isShown={isShown}>{editError ? <Notice tone="error"><ErrorText error={editError} /></Notice> : <Busy label={t("studio.loading")} />}</Scroller>)}
       {!isListShown && !isEditing && row && (page === "start" && row.moment === "ready"
         ? <StudioTaskStart key={`${row.id} ${row.revision}`} cwd={cwd} row={row} orders={orders} isShown={isShown} onBack={back} onBegun={() => go({ task: row.id, page: "task" }, "back")} />
-        : <StudioTaskPage key={row.id} cwd={cwd} row={row} questions={view.questions.filter(({ task }) => task === row.id)} isShown={isShown} onBack={back} onKeep={(attempt) => onKeep(attempt, row.title)} onFocus={onFocus} onEdit={() => go({ task: row.id, page: "edit" }, "write")} onStart={() => go({ task: row.id, page: "start" }, "start")} />)}
+        : <StudioTaskPage key={row.id} cwd={cwd} row={row} rows={view.rows} onGo={(task) => go({ task, page: "task" }, "back")} onOpenChat={onOpenChat} questions={view.questions.filter(({ task }) => task === row.id)} isShown={isShown} onBack={back} onKeep={(attempt) => onKeep(attempt, row.title)} onFocus={onFocus} onEdit={() => go({ task: row.id, page: "edit" }, "write")} onStart={() => go({ task: row.id, page: "start" }, "start")} />)}
     </div>
   );
 }

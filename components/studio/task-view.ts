@@ -85,6 +85,9 @@ export function groupsOf(rows: readonly TaskRow[]): { open: TaskRow[][]; over: T
   };
 }
 
+/** The task that a run belongs to, by its attempt. */
+export const taskOfRun = (view: TasksView | null, attempt: string): TaskRow | undefined => view?.rows.find(({ attempts }) => attempts.includes(attempt));
+
 /** Everything that waits for the person now, so that what is new can be told from what they have seen. */
 export const waitingKey = (view: TasksView | null): string => (view ? [...view.rows.filter(({ waits }) => waits).map(({ id, moment, attempt }) => `${id} ${moment} ${attempt?.id ?? ""}`), ...view.questions.map(({ id }) => id)].join("|") : "");
 /** All of a task but for what grows by itself, so that its page asks for more only when something has happened. */

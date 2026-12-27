@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { formatRelativeTime } from "@/lib/i18n/format";
@@ -10,6 +10,7 @@ import { Confirm, CopyLine, Disclosure, MomentIcon, OrderButton, PlayIcon, Use, 
 import { StudioQuestion } from "./StudioTaskQuestion";
 import { Files, Checks } from "./StudioTaskResult";
 import { Names } from "./StudioTaskStart";
+import { FirstTasks, FromPassage, RunChats, lacksChat, type OpenChat } from "./StudioTaskLinks";
 import { TaskWords } from "./StudioTaskWords";
 import { asClientError, taskApi, type ClientError, type TaskDetail, type TaskMerge, type TaskQuestion, type TaskRow } from "./studio-client";
 import { keepWritten, writtenFor } from "./task-form";
@@ -18,6 +19,7 @@ import { amountsText, changeKey, commandFor, endText, hasWork, momentText, obsta
 // One task: how it stands and what there is to do about it first, then what was
 // made, and what was agreed to at the end (M4-ADR-0067).
 
+const CHAT_LOOK_MS = 3_000;
 /** What the view does not have. It is asked for again when something about the task has changed. */
 function useDetail(cwd: string, row: TaskRow) {
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -35,11 +37,17 @@ function useDetail(cwd: string, row: TaskRow) {
     load();
     return () => { turn.current += 1; };
   }, [load, key]);
+  const isWaitingForChat = detail !== null && detail.id === row.id && lacksChat(row, detail);
+  useEffect(() => {
+    if (!isWaitingForChat) return;
+    const timer = setTimeout(load, CHAT_LOOK_MS);
+    return () => clearTimeout(timer);
+  }, [isWaitingForChat, detail, load]);
   return { detail, error, load };
 }
 
-export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, onEdit, onStart, onKeep, onFocus }: {
-  cwd: string; row: TaskRow; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; /** Something of what was accepted goes into the library. */ onKeep: (attempt: string) => void; onFocus: (name: string) => void;
+export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBack, onEdit, onStart, onKeep, onFocus, onGo, onOpenChat }: {
+  cwd: string; row: TaskRow; /** All of the project's. */ rows: readonly TaskRow[]; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; /** Something of what was accepted goes into the library. */ onKeep: (attempt: string) => void; onFocus: (name: string) => void; /** To another task. */ onGo: (task: string) => void; onOpenChat: OpenChat;
 }) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -65,6 +73,13 @@ export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, on
   const openMenu = (event: MouseEvent<HTMLButtonElement>) => setMenu({ anchor: { kind: "rect", rect: event.currentTarget.getBoundingClientRect(), align: "end" }, opener: event.currentTarget });
   const review = detail?.review ?? null;
   const isOver = moment === "accepted" || moment === "givenUp";
+  const first = detail && detail.content.dependencies.length > 0 ? <FirstTasks dependencies={detail.content.dependencies} rows={rows} onGo={onGo} /> : null;
+  const words = detail && (
+    <TaskWords
+      content={detail.content} hasHeading first={moment === "waitsFor" ? null : first}
+      from={detail.origin && <FromPassage origin={detail.origin} isGone={detail.gone?.includes(detail.origin.session) === true} onOpen={onOpenChat} />}
+    />
+  );
 
   return (
     <div className="studio-fill" hidden={!isShown}>
@@ -73,7 +88,10 @@ export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, on
           {items.length > 0 && <button type="button" className="studio-icon-button studio-back-end" data-studio-focus="task-menu" title={t("sidebar.moreActions")} aria-label={t("sidebar.moreActions")} aria-haspopup="menu" aria-expanded={menu !== null} onClick={openMenu}><MoreIcon size={16} /></button>}
         </BackRow>
         {error && <Notice tone="error" action={<ConfigButton size="small" onClick={load}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></Notice>}
-        <Now row={row} detail={detail} orders={orders} isAsked={open === "stop"} onStop={(isOn) => { setAsked(isOn ? "stop" : null); if (!isOn) onFocus("stop"); }} />
+        <Now row={row} detail={detail} orders={orders} isAsked={open === "stop"} onStop={(isOn) => { setAsked(isOn ? "stop" : null); if (!isOn) onFocus("stop"); }}>
+          {moment === "waitsFor" && first}
+          {detail && <RunChats detail={detail} row={row} onOpen={onOpenChat} />}
+        </Now>
         {open === "giveUp" && (
           <Confirm orders={orders} name="giveUp" keep={t("sidebar.cancel")} go={t("studio.task.giveUp")} onKeep={() => { setAsked(null); onFocus("task-menu"); }} onGo={() => void orders.give("giveUp", { action: "giveUp", task: row.id, revision: row.revision }).then((done) => { if (done) { setAsked(null); onFocus("back"); } })} />
         )}
@@ -87,8 +105,8 @@ export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, on
           </div>
         )}
         {detail && (hasWork(moment)
-          ? <Disclosure label={t("studio.task.agreed")}><TaskWords content={detail.content} hasHeading /></Disclosure>
-          : <TaskWords content={detail.content} hasHeading />)}
+          ? <Disclosure label={t("studio.task.agreed")}>{words}</Disclosure>
+          : words)}
       </Scroller>
       {open === "sendBack" && review ? <SendBack cwd={cwd} row={row} review={review} orders={orders} onClose={() => { setAsked(null); onFocus("send-back"); }} onSent={() => { setAsked(null); onFocus("back"); }} />
         : moment === "accepted" && review?.digest ? (
@@ -100,7 +118,7 @@ export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, on
 }
 
 /** How it stands: the first thing on the page. */
-function Now({ row, detail, orders, isAsked, onStop }: { row: TaskRow; detail: TaskDetail | null; orders: Orders; isAsked: boolean; onStop: (isOn: boolean) => void }) {
+function Now({ row, detail, orders, isAsked, onStop, children }: { row: TaskRow; detail: TaskDetail | null; orders: Orders; isAsked: boolean; onStop: (isOn: boolean) => void; children: ReactNode }) {
   const { t, locale } = useI18n();
   const { moment, attempt, workflow } = row;
   const isRunning = ["working", "checking", "asking"].includes(moment);
@@ -112,7 +130,7 @@ function Now({ row, detail, orders, isAsked, onStop }: { row: TaskRow; detail: T
     <section className={`studio-now is-${toneOf(row)}`}>
       <div className="studio-now-line">
         <MomentIcon moment={moment} isWrong={toneOf(row) === "wrong"} size={18} />
-        <p role="status"><bdi>{momentText(row, t)}</bdi></p>
+        <p role="status"><bdi>{moment === "waitsFor" && detail ? t("studio.task.is.waits") : momentText(row, t)}</bdi></p>
         {began && <time dateTime={began} title={new Date(began).toLocaleString(locale)}>{formatRelativeTime(began, locale)}</time>}
         {last && <span className="studio-dim">{t("studio.task.times", { count: attempt!.number })} · {last}</span>}
         {row.isChecked && attempt && <span className="studio-now-end"><OrderButton orders={orders} name="stopCheck" size="small" focus="stop" onPress={() => void orders.give("stopCheck", { action: "stopCheck", attempt: attempt.id })}>{t("studio.task.stop")}</OrderButton></span>}
@@ -130,6 +148,7 @@ function Now({ row, detail, orders, isAsked, onStop }: { row: TaskRow; detail: T
       {row.why === "sentBack" && detail?.lastNote && <blockquote dir="auto" aria-label={t("studio.task.youSaid")}>{detail.lastNote}</blockquote>}
       {moment === "merge" && workflow?.merge.map((line) => <CopyLine key={line} text={line} />)}
       {command && <div className="studio-aside"><p>{t("studio.task.commandLine")}</p><CopyLine text={command} /></div>}
+      {children}
     </section>
   );
 }
