@@ -203,6 +203,8 @@ export async function driveWorkflow({ studioRoot, store, workflowId, start, sign
         continue;
       }
       busySince = null;
+      // Also when it was told while it looked: that must not pass for another one's.
+      if (signal?.aborted) return "ended";
       // The database was another one in between, whatever it says now.
       if (!seen?.record || (stopping.signal.aborted && mayGoOn(seen.record))) return "late";
       if (isLeft(seen)) {
