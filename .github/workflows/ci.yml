@@ -31,8 +31,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      # One fault at a time costs a whole run each: the others go on.
       - run: npx tsc --noEmit
+        if: ${{ !cancelled() }}
       - run: npm test
+        if: ${{ !cancelled() }}
 
   # `npm test` skips the tests that need the Rust solver; here none may be skipped.
   solver:
