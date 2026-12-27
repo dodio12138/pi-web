@@ -229,7 +229,8 @@ try {
     await panel.locator('[data-studio-focus="projects"]').click();
     await project(name).click();
     await isNamed(name);
-    if (name === "lamp") assert.equal(new URL(page.url()).searchParams.get("session"), chat, "the chat that was open there");
+    // The chat that was open there.
+    if (name === "lamp") await page.waitForURL((url) => url.searchParams.get("session") === chat);
   }
 
   // There the library has it all, and so has the project a moment later: the files, and the chat.
