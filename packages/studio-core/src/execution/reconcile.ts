@@ -37,15 +37,17 @@ export interface Reconciliation {
 }
 
 interface UnknownTree { place: TreePlace; fence: number }
+type KnownAttempts = (projectId: StudioId<"project">) => Promise<readonly string[]>;
+const inDatabase = (studioRoot: string): KnownAttempts => async (projectId) => await keptExecution.read(studioRoot, (handle) => attemptRecords(handle, projectId).map(({ place }) => place.attemptId)) ?? [];
 
 /** The work trees that Git knows and the database does not. */
-async function unknownTrees(studioRoot: string): Promise<{ unknown: UnknownTree[]; unread: Reconciliation["unread"] }> {
+export async function unknownTrees(studioRoot: string, knownOf = inDatabase(studioRoot)): Promise<{ unknown: UnknownTree[]; unread: Reconciliation["unread"] }> {
   const [unknown, unread]: [UnknownTree[], Reconciliation["unread"]] = [[], []];
   for (const { projectId, root } of await readProjects(studioRoot)) {
     try {
       const { directory, prefix }: Repository = await repositoryOf(root);
       const trees = await treesOfProject(studioRoot, projectId, directory);
-      const known = new Set(await keptExecution.read(studioRoot, (handle) => attemptRecords(handle, projectId).map(({ place }) => place.attemptId)) ?? []);
+      const known = new Set(await knownOf(projectId));
       for (const { attemptId, path, branch, fence } of trees) if (!known.has(attemptId)) unknown.push({ place: { attemptId, projectId, repository: directory, path, prefix, branch: branch ?? `studio/${attemptId}` }, fence });
     } catch (reason) {
       const error = toStudioError(reason);

@@ -43,11 +43,11 @@ export function bytesOf(root, isLeftOut = () => false) {
 export const isOfAttempts = (name) => /(^|\/)\.git\/(worktrees|refs\/heads\/studio|logs\/refs\/heads\/studio)($|\/)/.test(name);
 
 /** `names`: the projects. Only the first has a repository. */
-export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": "one\n" }, isCommitted = true } = {}) {
-  const setting = await taskSetting(t, names);
+export async function attemptSetting(t, names = ["a"], { files = { "src/a.txt": "one\n" }, isCommitted = true, ...places } = {}) {
+  const setting = await taskSetting(t, names, places);
   const { studioRoot, place, projects, database } = setting;
   const store = openDiskStore(studioRoot);
-  const root = join(place, "a");
+  const root = places.rootOf?.("a") ?? join(place, "a");
   mkdirSync(join(place, "home"));
   const git = (...args) => gitIn(root, join(place, "home"))(...args);
   put(root, files);

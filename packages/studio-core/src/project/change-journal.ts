@@ -358,8 +358,9 @@ async function readOperations(root: string): Promise<Found[]> {
   return operations;
 }
 
-/** Whether a change began and is not tidied up yet: it was interrupted, or somebody is making it now. Only reads. */
-export const hasPendingChange = async (root: string): Promise<boolean> => (await readOperations(root)).some(({ state }) => state !== "leftover");
+/** The changes that began and are not tidied up yet: they were interrupted, or somebody is making them now. Only reads. */
+export const pendingChanges = async (root: string): Promise<string[]> => (await readOperations(root)).flatMap((found) => (found.state === "leftover" ? [] : [found.journal.operationId]));
+export const hasPendingChange = async (root: string): Promise<boolean> => (await pendingChanges(root)).length > 0;
 
 export type RecoveryStatus = "nothing" | "undone" | "finished";
 

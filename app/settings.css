@@ -3080,7 +3080,8 @@ select.mcp-add-input {
   margin-top: 12px;
 }
 /* When it was backed up last and where, or how far one is, and the two buttons. */
-.settings-studio-backup {
+.settings-studio-backup,
+.settings-studio-doctor {
   margin-top: 16px;
   font-size: 12px;
   line-height: 1.5;
@@ -3193,6 +3194,7 @@ select.mcp-add-input {
 @media (max-width: 640px) {
   .settings-studio-row .config-button,
   .settings-studio-backup .config-button,
+  .settings-studio-doctor .config-button,
   .settings-studio-backups button {
     min-height: 44px;
   }
@@ -3210,4 +3212,85 @@ select.mcp-add-input {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
   user-select: all;
+}
+/* What the look at the whole Studio has found, and what to do about each. */
+.settings-studio-last [data-broken] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.settings-studio-last [data-broken] > svg {
+  flex-shrink: 0;
+  color: var(--danger);
+}
+.settings-studio-findings {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-studio-findings > li {
+  display: flex;
+  gap: 8px;
+  color: var(--text);
+}
+.settings-studio-findings > li > div {
+  flex: 1;
+  min-width: 0;
+}
+.settings-studio-finding-mark {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warning);
+}
+.settings-studio-findings > [data-broken] > .settings-studio-finding-mark {
+  color: var(--danger);
+}
+.settings-studio-findings .studio-copy {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  margin-top: 6px;
+  padding-inline-start: 10px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+.settings-studio-findings .studio-copy code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.settings-studio-findings .studio-copy button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.settings-studio-findings .studio-copy button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.settings-studio-findings .studio-copy button.is-done {
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  .settings-studio-findings .studio-copy button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

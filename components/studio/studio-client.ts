@@ -5,6 +5,7 @@ import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolv
 import type { NamedProject, OfferedTemplate } from "@/lib/studio-service";
 import type { ProjectCount, SeenTask, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
 import type { BackupJobView } from "@/lib/studio-backup-job";
+import type { DoctorJobView } from "@/lib/studio-doctor-job";
 import type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, KeepQuery } from "@/lib/studio-keep";
 import type { SetFinding, SetLook, SetOrder, SetQuery, SetView, SetWords } from "@/lib/studio-workflow";
 import type { ContextAnswer, ContextEntry, NoteAnswer, NoteFarewell, NoteRequest, Trial, ViewOf } from "@/lib/studio-context-child";
@@ -217,6 +218,13 @@ export type BackupAsk =
   | { action: "restore"; folder: string; name?: string; into: string; isPartly: boolean } | { action: "stop" | "dismiss"; job: string };
 /** The whole Studio (M6-ADR-0077). Also while Studio is off, but for `backup`. */
 export const askBackup = (body: BackupAsk) => post<BackupView>("backup", body);
+
+export type { DoctorJobView };
+/** `isDoubtful`: something damaged was met. */
+export interface DoctorView { job: DoctorJobView | null; isDoubtful: boolean }
+export type DoctorAsk = { action: "status" | "look" } | { action: "stop" | "dismiss"; job: string };
+/** Whether the whole Studio is sound (M6-ADR-0080). */
+export const askDoctor = (body: DoctorAsk) => post<DoctorView>("doctor", body);
 
 const workflow = <T>(cwd: string, query: SetQuery, signal: AbortSignal) => post<T>("workflow", { cwd, ...query }, signal);
 /** Tasks as a workflow of the library, and what one holds. Making drafts of one is an order of the tasks. */

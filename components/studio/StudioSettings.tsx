@@ -6,6 +6,7 @@ import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import { DirectoryPicker } from "../DirectoryPicker";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
 import { StudioBackup } from "./StudioBackup";
+import { StudioDoctor } from "./StudioDoctor";
 import { asClientError, type ClientError, type StudioSettingsChange } from "./studio-client";
 import { changeStudioSettings, readStudioSettings, useStudioSettings } from "./studio-tab";
 import { errorText, folderName } from "./studio-view";
@@ -110,6 +111,7 @@ export function StudioSettings({ onOpen }: { onOpen: () => void }) {
       {error && <p role="alert" className="settings-general-error">{words(error)}</p>}
       {settings?.enabled && !settings.solver.isFound && <SolverMissing from={settings.solver.from} />}
       {isNew && settings?.enabled && settings.studio && <div className="settings-studio-open"><ConfigButton variant="primary" autoFocus onClick={onOpen}>{t("settings.studioOpen")}</ConfigButton></div>}
+      {settings?.enabled && root !== null && !fresh && <StudioDoctor studioRoot={root} isBroken={["INTEGRITY_FAILED", "INVALID_SCHEMA"].includes(settings.studioError?.code ?? "")} />}
       {(isKnown || isRead) && <StudioBackup studioRoot={root} enabled={settings?.enabled === true} hasStudio={Boolean(settings?.enabled && settings.studio)} onUse={change} />}
       {picking && (
         <DirectoryPicker

@@ -100,6 +100,22 @@ export async function withProjectLock<T>(root: string, work: (writer: ProjectWri
   }
 }
 
+/** Whether somebody holds the lock of a project, or of a Studio, right now. Makes nothing and takes nothing. */
+export async function isLocked(root: string): Promise<boolean> {
+  const { type, absolutePath } = await resolveInsideRoot(root, `${STUDIO_DIRECTORY}/${LOCK_FILE}`);
+  if (type !== "file") return false;
+  const connection = nodeSqliteDriver.open(absolutePath, { readOnly: true, busyTimeoutMs: 0 });
+  try {
+    connection.get("SELECT count(*) AS count FROM sqlite_schema");
+    return false;
+  } catch (error) {
+    if (isBusy(error)) return true;
+    throw error;
+  } finally {
+    connection.close();
+  }
+}
+
 /**
  * Runs `work` as the only one that changes something of a Studio outside of its
  * databases, such as work trees (M4-ADR-0049). The same kind of lock, on a file

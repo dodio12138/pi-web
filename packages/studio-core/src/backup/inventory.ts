@@ -15,6 +15,7 @@ import { exclusionRule } from "#protocol/file-names.ts";
 import { isId, type ResourceKey } from "#protocol/ids.ts";
 import { EVENTS_PATH } from "#registry/lifecycle.ts";
 import { RELEASES_PATH, REVOKED_NAME } from "#registry/catalog.ts";
+import type { ContentRef } from "#registry/content-store.ts";
 import { entryName } from "#registry/numbered-log.ts";
 import { codeOf } from "#storage/files.ts";
 
@@ -137,6 +138,13 @@ export async function* afterDatabases(root: string, notes: Notes): AsyncGenerato
       else notes.leftOut.push({ path, why: "unknown" });
     }
   }
+}
+
+const KINDS = { blobs: "blob", trees: "tree", manifests: "manifest" } as const;
+/** An object by its path, as the store asks for it. Null for anything else. */
+export function objectRef(path: string, sizeBytes: number): ContentRef | null {
+  const place = placeOf(path);
+  return place?.kind === "object" ? { kind: KINDS[path.split("/")[2] as keyof typeof KINDS], digest: place.digest, sizeBytes } as ContentRef : null;
 }
 
 /** What a path in a backup is. */

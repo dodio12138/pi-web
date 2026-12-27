@@ -61,6 +61,8 @@ await backupDatabase({ path, definition, target });        // target 必须不�
 | `definition.ts`、`sql-script.ts` | 数据库定义、迁移历史、迁移与句柄的 SQL 限制 |
 | `migrate.ts` | 新建、升级、重建索引，换成另一份内容 |
 | `backup.ts`、`files.ts` | 备份、恢复、不覆盖地写文件、边写边核对摘要、逐级建目录并刷盘 |
+| `look.ts` | 看一个数据库而不在旁边留下任何文件；照原样拷一份 |
+| `room.ts` | 磁盘还有没有地方：SQLite 和 Git 有时只说出错 |
 | `kept-database.ts`、`kept-copies.ts` | 不能重建的数据库：读写前与“删过什么”的日志对齐；备份、恢复、升级。会话和任务共用 |
 | `search-text.ts` | 中文切分、安全的查询、含符号的词的核对，不用索引时在原文里找位置 |
 | `errors.ts` | SQLite 结果码到 `StudioError` |
@@ -530,6 +532,25 @@ await restoreStudio({ backup: folder, to: newFolder, beside, isPartly: losses.le
 | `backup.ts`、`restore.ts` | 备份；查看、恢复，接过那以后删除和撤销的 |
 | `places.ts`、`record.ts` | 选的文件夹行不行、空间；备份到了哪里的记录 |
 
+`restoreContent({ backup, studioRoot, apply })` 只把资源库缺的、坏的内容放回现在的 Studio；`withDatabaseOf({ backup, name }, work)` 从整个的备份里取出一个数据库。磁盘满了或只读时也能备份，`isNoted` 说 Studio 自己有没有记下。
+
+## 好不好（`src/doctor/`）
+
+```ts
+import { commandLine, examineStudio } from "studio-core/doctor";
+
+const { findings, counts, backup } = await examineStudio({ studioRoot, verify, solver, signal, onProgress }); // 只读，什么都不写；别人可以照常写
+for (const { rule, severity, name, commands } of findings) commands.map((words) => commandLine(words));      // 每条发现和能粘贴的命令
+```
+
+`studioRoot` 可以坏成任何样子。`severity`：`broken` 坏了，`look` 要人处理，`note` 没有害处。要在自己的进程里运行：它会关掉项目锁文件的句柄（见上面的写锁）。理由见 [M6-ADR-0080](../../docs/architecture/m6/adr/0080-is-the-studio-sound.md)。
+
+| 文件 | 内容 |
+|---|---|
+| `findings.ts` | 有哪几种发现、多严重；命令怎样写成一行 |
+| `library.ts`、`databases.ts`、`projects.ts` | 记录和发布；数据库、索引和尝试；项目的文件夹 |
+| `doctor.ts` | 按次序看完，每处看两次；磁盘和程序 |
+
 ## 命令行
 
 从一个 Skill 目录到发布，ID 都由命令打印，不用自己编：
@@ -637,6 +658,8 @@ npm run --silent studio -- session plan <会话> --branch <分支> --budget <Tok
 npm run --silent studio -- session search <文字> --project <项目 ID> --studio <根目录>
 npm run --silent studio -- backup --to <文件夹> --studio <根目录>          # 整个 Studio
 npm run --silent studio -- restore <备份> [--studio <现在用的>] [--to <新文件夹>] [--partly] [--apply]
+npm run --silent studio -- restore <备份> --content --studio <根目录> [--apply]   # 只放回缺的、坏的发布内容
+npm run --silent studio -- doctor --studio <根目录> [--verify]             # 整个 Studio 好不好、怎么办；只读。退出码 0 好的，1 有要做的，3 有看不了的
 npm run --silent studio -- session backup --to <新文件> --studio <根目录>
 npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库
 npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [--apply]

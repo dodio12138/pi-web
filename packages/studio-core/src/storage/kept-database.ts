@@ -10,6 +10,7 @@ import { StudioError } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { type ReadHandle, type StudioDatabase, type WriteHandle, openDatabase } from "#storage/connection.ts";
 import type { DatabaseDefinition } from "#storage/definition.ts";
+import { isStorageFull } from "#storage/errors.ts";
 import { ensureDirectory, fileError, publishFile, removeDatabaseFiles, removeTemporaries, temporaryPath } from "#storage/files.ts";
 import { migrateDatabase } from "#storage/migrate.ts";
 
@@ -48,7 +49,7 @@ export interface Keeping<Log, Found extends Differences> {
 const isMissing = (error: unknown) => error instanceof StudioError && error.code === "SOURCE_UNAVAILABLE" && (error as StudioError<"SOURCE_UNAVAILABLE">).details.reason === "missingContent";
 
 /** For what failed after the change itself was made. */
-export const unfinished = (message: string) => (cause?: unknown) => new StudioError("UNKNOWN", {}, { message: `${message} Do the same again.`, retryable: true, cause });
+export const unfinished = (message: string) => (cause?: unknown) => new StudioError("UNKNOWN", {}, { message: `${isStorageFull(cause) ? "The disk is full. " : ""}${message} Do the same again.`, retryable: true, cause });
 const notErased = unfinished("It is deleted, and nothing of it can be read or restored here. But its bytes may still be in the database's files, because of a failure or because another process is using them.");
 
 export type KeptDatabase<Log, Found extends Differences> = ReturnType<typeof keptDatabase<Log, Found>>;

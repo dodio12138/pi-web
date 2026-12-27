@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import type { PublicError } from "@/packages/studio-core/src/protocol/errors";
 import type { BackupProgress, BackupRequest } from "./studio-backup";
+import type { DoctorRequest } from "./studio-doctor";
 import type { KeepRequest } from "./studio-keep";
 import type { CountRequest, TaskRequest } from "./studio-tasks-child";
 import type { SetRequest } from "./studio-workflow";
@@ -55,7 +56,8 @@ function start(file: string): Running {
     }
     rest(running);
   });
-  child.stderr!.setEncoding("utf8").on("data", (text: string) => { console.error("[studio]", text.slice(0, MAX_ERROR_TEXT).trimEnd()); });
+  // Without any pipes, as when too many files are open, it did not start, and says so below.
+  child.stderr?.setEncoding("utf8").on("data", (text: string) => { console.error("[studio]", text.slice(0, MAX_ERROR_TEXT).trimEnd()); });
   child.once("error", (cause) => end(new Error("Studio's process did not start", { cause })));
   child.once("exit", () => end(noAnswer()));
   // It is no reason for this process to stay.
@@ -77,7 +79,7 @@ function rest(running: Running): void {
 }
 
 /** Sends one request, and gives the answer as the JSON it is. `waitMs`: how long somebody waits for it, or null. */
-function send(running: Running, request: TaskRequest | KeepRequest | SetRequest | CountRequest | BackupRequest, waitMs: number | null, signal?: AbortSignal): Promise<string> {
+function send(running: Running, request: TaskRequest | KeepRequest | SetRequest | CountRequest | StudioJob, waitMs: number | null, signal?: AbortSignal): Promise<string> {
   const id = kept.count += 1;
   return new Promise<string>((resolve, reject) => {
     const timer = waitMs === null ? null : setTimeout(() => {
@@ -110,12 +112,14 @@ export function askStudioTasks(request: TaskRequest | KeepRequest | SetRequest |
   return send(kept.running, request, "request" in request || "keep" in request || "set" in request ? null : TASK_LIMITS.readMs, signal);
 }
 
+/** One long piece of work, with a process for itself. */
+export type StudioJob = BackupRequest | DoctorRequest;
 /**
  * The same program once more, for one long piece of work of its own
  * (M6-ADR-0077): it holds up no question, and goes on when Studio is switched
  * off or becomes another. `signal` stops it. It ends with this process.
  */
-export function runStudioJob(request: BackupRequest, onProgress: (progress: BackupProgress) => void, signal: AbortSignal, file = program()): Promise<string> {
+export function runStudioJob(request: StudioJob, onProgress: (progress: BackupProgress) => void, signal: AbortSignal, file = program()): Promise<string> {
   const running = start(file);
   running.onProgress = onProgress;
   return send(running, request, null, signal).finally(() => { if (running.child.connected) running.child.disconnect(); });

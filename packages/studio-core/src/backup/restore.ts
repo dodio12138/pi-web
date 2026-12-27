@@ -2,28 +2,34 @@
 // outside and may be damaged, so it is looked at first; and it goes into a new
 // folder only, which gets its name in one step when all of it is there.
 
-import { link, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { parseYamlDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { assertSupportedPlatform } from "#protocol/fs-path.ts";
-import type { ResourceKey } from "#protocol/ids.ts";
+import { type ResourceKey, formatResourceKey } from "#protocol/ids.ts";
 import { assertOutsideAttempt } from "#protocol/person.ts";
 import type { Progress } from "#backup/backup.ts";
 import { type Loss, lossesOf, releasesIn } from "#backup/check.ts";
 import { BackupContent } from "#backup/content.ts";
-import { DATABASES, type DatabaseName, STUDIO_FILE, databasePath, placeOf } from "#backup/inventory.ts";
+import { DATABASES, type DatabaseName, STUDIO_FILE, databasePath, objectRef, placeOf } from "#backup/inventory.ts";
 import { type BackupList, readBackupList } from "#backup/list.ts";
 import { assertRoom, folderAt, goOn, newFolder, placeIn, publicError, syncFolder } from "#backup/places.ts";
 import { noteBackup } from "#backup/record.ts";
-import { carryClosings } from "#context/closings.ts";
+import { carryClosings, hasClosings } from "#context/closings.ts";
 import { keptContext } from "#context/database.ts";
 import { layToRest } from "#execution/copies.ts";
 import { keptExecution } from "#execution/database.ts";
-import { carryDeletions } from "#execution/deletions.ts";
+import { carryDeletions, hasDeletions } from "#execution/deletions.ts";
 import { noteStarted, startedAttempts } from "#execution/workflow-records.ts";
+import { RELEASES_PATH } from "#registry/catalog.ts";
+import type { ContentRef, ContentStore } from "#registry/content-store.ts";
+import { openDiskStore } from "#registry/disk-store.ts";
 import { readGrants, revokeGrant } from "#registry/grants.ts";
-import { carryRevocations } from "#registry/lifecycle.ts";
+import { EVENTS_PATH, carryRevocations, readResource } from "#registry/lifecycle.ts";
+import { readProjects } from "#registry/projects.ts";
+import { isContentLost } from "#registry/snapshot.ts";
 import { approveSource, readSources, withdrawSource } from "#registry/sources.ts";
 import { createFile, readStudio, yamlOf } from "#registry/studio.ts";
 import { codeOf, statOrNull, temporaryPath, writeVerified } from "#storage/files.ts";
@@ -213,6 +219,26 @@ async function putDatabase(folder: string, staging: string, name: DatabaseName, 
   }
 }
 
+const LISTS_OF_DELETED: Record<DatabaseName, string> = { context: ".studio/local/sessions", execution: ".studio/local/tasks" };
+/** The files of every group of records that nobody can read, though each file may be as it was when the backup was made. */
+async function closedIn(folder: string, paths: readonly string[]): Promise<Set<string>> {
+  const closed = new Set<string>();
+  const check = async (areas: readonly string[], read: () => Promise<unknown>) => {
+    const isClosed = await read().then(() => false, (error: unknown) => {
+      if (error instanceof StudioError && error.code === "INTEGRITY_FAILED") return true;
+      throw error;
+    });
+    if (isClosed) for (const path of paths) if (areas.some((area) => path.startsWith(`${area}/`))) closed.add(path);
+  };
+  const logs = { projects: readProjects, sources: readSources, ...(paths.some((path) => path.startsWith(`${LISTS_OF_DELETED.context}/`)) ? { sessions: hasClosings } : {}), ...(paths.some((path) => path.startsWith(`${LISTS_OF_DELETED.execution}/`)) ? { tasks: hasDeletions } : {}) };
+  for (const [name, read] of Object.entries(logs)) await check([`.studio/local/${name}`], () => read(folder));
+  // They go with the projects anyway.
+  if (![...closed].some((path) => path.startsWith(".studio/local/projects/"))) await check([".studio/local/grants"], () => readGrants(folder));
+  const keys = new Map(paths.flatMap((path) => { const place = placeOf(path); return place?.kind === "catalog" ? [[formatResourceKey(place.key) as string, place.key] as const] : []; }));
+  for (const [name, key] of keys) await check([`${RELEASES_PATH}/${name}`, `${EVENTS_PATH}/${name}`], () => readResource(folder, key));
+  return closed;
+}
+
 /** A record that was damaged already when the backup was made comes back like that, and is no reason to give nothing back. */
 const asItWas = (work: Promise<unknown>) => work.catch((error: unknown) => { if (!(error instanceof StudioError) || error.code !== "INTEGRITY_FAILED") throw error; });
 
@@ -273,14 +299,21 @@ export async function restoreStudio({ backup, to, isParent = false, beside, isPa
       const isWhole = (name: DatabaseName) => [databasePath(name), manifestPath(databasePath(name))].every((path) => content.file(path) && !bad.has(path));
       for (const name of DATABASES) if (isWhole(name) && !await putDatabase(folder, staging, name, head.studioId)) bad.add(databasePath(name));
 
-      const found = await releasesIn(content, paths, (path) => bad.has(path), signal);
-      const { losses, without } = lossesOf(paths, bad, found);
+      // What was damaged before the backup was made comes back as it was. Whoever wants only what is whole does not want that either.
+      const closed = isPartly ? await closedIn(folder, paths) : new Set<string>();
+      const isBad = (path: string) => bad.has(path) || closed.has(path);
+      const found = await releasesIn(content, paths, isBad, signal);
+      const { losses, without } = lossesOf(paths, new Set([...bad, ...closed]), found);
+      // Its list alone says that there was one. It begins anew, and that is said.
+      const begun = DATABASES.filter((name) => isPartly && !isWhole(name) && paths.some((path) => path.startsWith(`${LISTS_OF_DELETED[name]}/`) && !isBad(path)));
+      for (const name of begun) if (!content.file(databasePath(name))) losses.push({ what: name === "context" ? "chats" : "tasks", name: null });
       if (losses.length > 0 && !isPartly) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "A part of this backup is damaged. Nothing was restored." });
       // A file that is not whole was not kept, and on some disks another one answers to its name.
       for (const path of without) if (!bad.has(path) && placeOf(path)!.kind !== "database") await rm(join(folder, path), { force: true });
 
       // A database without the log of what was deleted would not open. What is deleted in it is gone from it already.
       for (const name of DATABASES) if (isWhole(name)) await asItWas(KEPT[name].beginLog(folder));
+      for (const name of begun) await KEPT[name].change(folder, () => null);
       const knowsSince = await isSame(beside, head.studioId);
       goOn(signal);
       const untold = knowsSince ? await carryOver(await folderAt(beside!), folder, [...new Map(found.releases.filter(({ path }) => !without.has(path)).map(({ key }) => [key.resourceId, key])).values()]) : [];
@@ -301,6 +334,69 @@ export async function restoreStudio({ backup, to, isParent = false, beside, isPa
       throw error;
     }
   });
+}
+
+/** One database of a backup as a file of its own, with its manifest beside it, while `work` runs: for putting back only that one. */
+export async function withDatabaseOf<T>({ backup, name, signal }: { backup: string; name: DatabaseName; signal?: AbortSignal }, work: (path: string) => Promise<T>): Promise<T> {
+  const place = await mkdtemp(join(tmpdir(), "studio-database-")).catch((error: unknown) => { throw publicError(error); });
+  try {
+    const path = join(place, basename(databasePath(name)));
+    await opened(backup, signal, async ({ content }) => {
+      for (const [from, to] of [[databasePath(name), path], [manifestPath(databasePath(name)), manifestPath(path)]]) {
+        const file = content.file(from);
+        if (!file) throw new StudioError("SOURCE_UNAVAILABLE", { reason: "missingContent" }, { message: "This backup does not hold these records: there were none then, or they were damaged already." });
+        await writeVerified(to, file, content.readFile(from), 0o600, { isFlushed: false });
+      }
+    });
+    return await work(path);
+  } finally {
+    await rm(place, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export interface ContentRestoring {
+  isWritten: boolean;
+  /** Objects that are missing here, or are not what they should be, and that the backup has. */
+  found: number;
+  /** Those that the backup has not either, because it is damaged itself. */
+  lost: number;
+}
+/**
+ * Puts back what the store of a Studio has lost since the backup, and nothing
+ * else. Each object is what its digest says, here as there, so there is nothing
+ * to decide. Nothing is ever deleted from a store, so whatever is missing was lost.
+ */
+export async function restoreContent({ backup, studioRoot, apply = false, signal, onProgress = () => {} }: { backup: string; studioRoot: string; apply?: boolean; signal?: AbortSignal; onProgress?: Progress }): Promise<ContentRestoring> {
+  return opened(backup, signal, async ({ list: { head, files }, content }) => {
+    const root = await folderAt(studioRoot);
+    if ((await readStudio(root)).studioId !== head.studioId) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This is the backup of another Studio." });
+    const store = openDiskStore(root);
+    const objects = files.flatMap(({ path, sizeBytes }) => { const ref = objectRef(path, sizeBytes); return ref ? [{ path, ref }] : []; });
+    const total = objects.reduce((sum, { ref }) => sum + ref.sizeBytes, 0);
+    let [found, lost, done] = [0, 0, 0];
+    for (const { path, ref } of objects) {
+      goOn(signal);
+      if (!await isStored(store, ref)) {
+        // Read before anything is written: what the backup itself has lost brings nothing back.
+        if (!await content.isSound(path)) lost += 1;
+        else {
+          found += 1;
+          if (apply) await store.put(ref, content.readFile(path));
+        }
+      }
+      onProgress(done += ref.sizeBytes, total);
+    }
+    return { isWritten: apply && found > 0, found, lost };
+  });
+}
+async function isStored(store: ContentStore, ref: ContentRef): Promise<boolean> {
+  try {
+    for await (const chunk of store.read(ref)) void chunk;
+    return true;
+  } catch (error) {
+    if (error instanceof StudioError && isContentLost(error)) return false;
+    throw error;
+  }
 }
 
 /** Gives the finished folder its name, in one step. One that is there and empty makes way. */

@@ -26,7 +26,7 @@ import { readProjects } from "#registry/projects.ts";
 import { readSources } from "#registry/sources.ts";
 import { readStudio } from "#registry/studio.ts";
 import { codeOf, statOrNull } from "#storage/files.ts";
-import { type ReadHandle, backupDatabase, manifestPath } from "#storage/index.ts";
+import { type ReadHandle, type StudioDatabase, backupDatabase, copyAsItStands, manifestPath, openDatabase } from "#storage/index.ts";
 
 /** How often a file that somebody is writing is read again. */
 const TRIES = 5;
@@ -46,6 +46,8 @@ export interface BackupStudioOptions {
 export interface StudioBackup extends BackupRecord, Pick<BackupList, "problems" | "leftOut"> {
   /** The new folder's name in the one that was picked. */
   name: string;
+  /** Whether the Studio could write down where it is. If not, it does not know that there is one. */
+  isNoted: boolean;
   files: number;
   counts: BackupList["end"]["counts"];
 }
@@ -163,19 +165,52 @@ async function copyOfDatabase(root: string, { name, kept, log, count }: KeptOne,
     notes.problems.push({ path: log, why: "damaged" });
     return false;
   });
+  const file = join(place, `${name}.sqlite`);
   try {
     // Brings it in line first: a deletion that was stopped is not carried on in the backup.
     if (isLogSound) found = await (kept as typeof keptExecution).read(root, count).catch((error: unknown) => {
       if (error instanceof StudioError && error.code === "UNSUPPORTED_VERSION" && (error as StudioError<"UNSUPPORTED_VERSION">).details.direction === "older") return null;
       throw error;
     });
-    const file = join(place, `${name}.sqlite`);
     await backupDatabase({ path, definition: kept.definition, target: file, studioId });
     return { file, count: found };
-  } catch (error) {
+  } catch (reason) {
+    let error = reason;
+    // SQLite needs room beside a database, also for reading. A disk that is full or can only be read is a reason for a backup, so then it is done elsewhere.
+    if (error instanceof StudioError && error.code === "SOURCE_UNAVAILABLE" && ["storageFull", "unreachable"].includes((error as StudioError<"SOURCE_UNAVAILABLE">).details.reason)) {
+      try {
+        const copy = join(place, `${name}-as-it-stands.sqlite`);
+        await copyAsItStands(path, copy);
+        if (isLogSound) found = countInLine(copy, kept as typeof keptExecution, await (kept as typeof keptExecution).readLog(root), count);
+        await backupDatabase({ path: copy, definition: kept.definition, target: file, studioId });
+        return { file, count: found };
+      } catch (another) {
+        error = another;
+      }
+    }
     if (!isDamage(error)) throw error;
     notes.problems.push({ path: databasePath(name), why: "damaged" });
     return { file: null, count: null };
+  }
+}
+
+/** Takes out of a copy what the list says is gone, and counts what is left. Null for one of an older version. */
+function countInLine(path: string, { definition, settle, differences }: typeof keptExecution, log: Awaited<ReturnType<(typeof keptExecution)["readLog"]>>, count: KeptOne["count"]): number | null {
+  let db: StudioDatabase;
+  try {
+    db = openDatabase({ path, definition });
+  } catch (error) {
+    if (error instanceof StudioError && error.code === "UNSUPPORTED_VERSION" && (error as StudioError<"UNSUPPORTED_VERSION">).details.direction === "older") return null;
+    throw error;
+  }
+  try {
+    if (db.read((handle) => differences(handle, log)) !== null) {
+      settle(db, log);
+      db.compact();
+    }
+    return db.read(count);
+  } finally {
+    db.close();
   }
 }
 
@@ -293,8 +328,8 @@ export async function backupStudio({ studioRoot, to, signal, onProgress = () => 
     await syncFolder(above);
     const record = { folder, startedAt: head.startedAt, sizeBytes };
     // It is a backup all the same if the Studio's own disk is full.
-    await noteBackup(root, record).catch(() => {});
-    return { ...record, name, files: files.length, counts: list.end.counts, problems, leftOut: notes.leftOut };
+    const isNoted = await noteBackup(root, record).then(() => true, () => false);
+    return { ...record, isNoted, name, files: files.length, counts: list.end.counts, problems, leftOut: notes.leftOut };
   } catch (error) {
     await writer?.abandon().catch(() => {});
     await content?.close();

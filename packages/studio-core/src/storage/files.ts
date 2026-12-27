@@ -6,6 +6,8 @@ import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { SIDECARS } from "#storage/connection.ts";
 
+export { isFull } from "#storage/room.ts";
+
 /** A name in the same directory, so that publishing it stays within one file system. */
 export function temporaryPath(target: string): string {
   return join(dirname(target), `.${basename(target)}.tmp-${randomUUID()}`);
@@ -67,7 +69,7 @@ export async function ensureDirectory(root: string, relativePath: string, flushe
       flushed.add(absolute);
     } catch (error) {
       const isForbidden = ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "");
-      throw isForbidden ? new StudioError("SOURCE_UNAVAILABLE", { reason: "unreachable" }, { message: "The Studio directory cannot be written to.", cause: error }) : fileError(error);
+      throw isForbidden ? new StudioError("SOURCE_UNAVAILABLE", { reason: "unreachable" }, { message: (error as NodeJS.ErrnoException).code === "EROFS" ? "The disk of the Studio can only be read, not written." : "The Studio directory cannot be written to.", cause: error }) : fileError(error);
     }
     parent = absolute;
   }
@@ -172,5 +174,6 @@ export function fileError(error: unknown): StudioError {
   if (error instanceof StudioError) return error;
   const code = (error as NodeJS.ErrnoException | null)?.code;
   const reason = code === "ENOENT" ? "missingContent" : code === "ENOSPC" || code === "EDQUOT" ? "storageFull" : "unreachable";
-  return new StudioError("SOURCE_UNAVAILABLE", { reason }, { cause: error });
+  const message = reason === "storageFull" ? "The disk is full. Make room, then do the same again." : code === "EROFS" ? "This disk can only be read, not written." : undefined;
+  return new StudioError("SOURCE_UNAVAILABLE", { reason }, { message, cause: error });
 }

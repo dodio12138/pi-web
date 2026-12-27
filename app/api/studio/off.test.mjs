@@ -24,7 +24,7 @@ test("off: nothing is loaded or made, and no route but those of the settings ans
     const before = everything();
     const view = await get("settings");
     assert.deepEqual([view.enabled, view.studio], [false, null]);
-    for (const [name, request] of [...requestsFor(project), ["projects", { method: "POST", body: { action: "counts" } }]]) {
+    for (const [name, request] of [...requestsFor(project), ["projects", { method: "POST", body: { action: "counts" } }], ["doctor", { method: "POST", body: { action: "look" } }]]) {
       assert.deepEqual(await send(name, request), { status: 404, body: { error: { code: "NOT_FOUND_OR_DENIED", message: "Studio is off.", details: {} } } }, name);
       if (request.method === "POST") assert.equal((await send(name, { ...request, body: "not JSON" })).status, 404, "whatever the body is");
     }

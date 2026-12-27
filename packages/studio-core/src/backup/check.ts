@@ -2,13 +2,13 @@
 // they consist of, and what is lost when some of the files are (M6-ADR-0077).
 
 import { decodeJson } from "#protocol/decode.ts";
-import { formatResourceKey, type ResourceKey } from "#protocol/ids.ts";
+import { formatResourceKey, type ResourceKey, type StudioId } from "#protocol/ids.ts";
 import type { ResourceManifest } from "#protocol/manifest.ts";
 import type { TreeDigest } from "#protocol/schema/common.ts";
-import type { BackupContent } from "#backup/content.ts";
+import type { ListedFile } from "#backup/list.ts";
 import { type DatabaseName, databasePath, placeOf } from "#backup/inventory.ts";
 import { type ReleaseEntry, releaseLog } from "#registry/catalog.ts";
-import { readTree } from "#registry/content-store.ts";
+import { type ContentReader, readTree } from "#registry/content-store.ts";
 import { objectPath } from "#registry/disk-store.ts";
 import { readManifest } from "#registry/snapshot.ts";
 
@@ -20,6 +20,7 @@ export interface KeptRelease {
   /** Of its record. */
   path: string;
   key: ResourceKey;
+  releaseId: StudioId<"release">;
   /** By the name and version that a person knows. */
   name: string;
   /** Paths of the objects that it needs and that are not there as they should be. */
@@ -34,8 +35,14 @@ export interface FoundReleases {
   names: Map<string, string>;
 }
 
-/** Every release in the backup. `isBad` says of which files something is wrong already. */
-export async function releasesIn(content: BackupContent, paths: readonly string[], isBad: (path: string) => boolean, signal?: AbortSignal): Promise<FoundReleases> {
+/** Where the files are: a backup's content, or a Studio as it stands. */
+export interface ReleaseSource extends ContentReader {
+  file(path: string): ListedFile | null;
+  bytes(path: string, maxBytes: number): Promise<Uint8Array>;
+}
+
+/** Every release in there. `isBad` says of which files something is wrong already. */
+export async function releasesIn(content: ReleaseSource, paths: readonly string[], isBad: (path: string) => boolean, signal?: AbortSignal): Promise<FoundReleases> {
   const [releases, unreadable, names]: [KeptRelease[], string[], Map<string, string>] = [[], [], new Map()];
   const isThere = (path: string, digest: string, sizeBytes?: number) => {
     const file = content.file(path);
@@ -73,7 +80,7 @@ export async function releasesIn(content: BackupContent, paths: readonly string[
     const manifestPath = inStore({ kind: "manifest", digest: entry.record.revisionDigest });
     const manifest = isThere(manifestPath, entry.record.revisionDigest) ? await readManifest(content, entry).catch(() => null) : null;
     if (manifest && !trees.has(manifest.treeDigest)) trees.set(manifest.treeDigest, await lacksOfTree(manifest.treeDigest));
-    releases.push({ path, key: place.key, name: `${entry.slug} ${entry.record.version}`, lacks: manifest ? trees.get(manifest.treeDigest)! : [manifestPath] });
+    releases.push({ path, key: place.key, releaseId: entry.record.releaseId, name: `${entry.slug} ${entry.record.version}`, lacks: manifest ? trees.get(manifest.treeDigest)! : [manifestPath] });
   }
   // Without its record a resource still says in its manifest what it is called.
   if (isNameless) for (const path of paths) {

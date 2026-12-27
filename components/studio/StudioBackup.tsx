@@ -73,7 +73,7 @@ export function BackupOutcome({ job, onAsk, onPick, onUse }: { job: BackupJobVie
       <ul>{names.map((name) => <li key={name}><bdi>{name}</bdi></li>)}{more > 0 && <li>{t("settings.backupMore", { count: more })}</li>}</ul>
     </div>
   ));
-  if (answer.kind === "backup") return <div className="settings-studio-outcome">{lists}<div>{close("i18n.close")}</div></div>;
+  if (answer.kind === "backup") return <div className="settings-studio-outcome">{!answer.isNoted && <Sentence>{t("settings.backupNotNoted")}</Sentence>}{lists}<div>{close("i18n.close")}</div></div>;
   if (answer.kind === "restored") {
     return (
       <div className="settings-studio-outcome">
@@ -85,8 +85,9 @@ export function BackupOutcome({ job, onAsk, onPick, onUse }: { job: BackupJobVie
       </div>
     );
   }
-  const { counts, losses, name, studioName, startedAt, sizeBytes, knowsSince } = answer;
-  const isDamaged = losses.count > 0;
+  const { counts, losses, problems, name, studioName, startedAt, sizeBytes, knowsSince } = answer;
+  // Also what was damaged before the backup was made: with the rest it would come back damaged.
+  const isDamaged = losses.count > 0 || problems.count > 0;
   const amounts = ([["resources", counts.resources], ["chats", counts.chats], ["tasks", counts.tasks]] as const).filter(([, count]) => count !== null);
   return (
     <div className="settings-studio-outcome">

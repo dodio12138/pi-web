@@ -1,7 +1,7 @@
 // A Studio with projects and synthetic tasks. Their text is marked, so that a
 // test can look for it anywhere.
 import { DatabaseSync } from "node:sqlite";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { backupTasks, cancelTask, createTask, deleteTask, listTasks, orderTasks, readTask, releaseTask, restoreTasks, reviseTask } from "../../src/execution/index.ts";
 import { contextSetting } from "./contexts.mjs";
 
@@ -15,10 +15,9 @@ export const task = (more = {}) => plain({
   schemaVersion: 1, title: `${MARK} title`, objective: `${MARK} objective`, allowedChanges: ["src/"], criteria: [criterion()], limits: { attempts: 2, minutes: 30, tokens: 100_000 }, ...more,
 });
 
-export async function taskSetting(t, names = ["a", "b"]) {
-  const { studioRoot, projects } = await contextSetting(t, names);
+export async function taskSetting(t, names = ["a", "b"], places) {
+  const { studioRoot, projects, place } = await contextSetting(t, names, places);
   const database = join(studioRoot, ".studio/db/execution.sqlite");
-  const place = dirname(studioRoot);
   const at = (taskId, revision, project = null) => ({ studioRoot, projectId: project && projects[project], taskId, revision, by: "human", apply: true });
   let count = 0;
   const fresh = () => join(place, `file-${count += 1}.sqlite`);

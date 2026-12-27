@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
 import type { NoteKind, NoteState } from "@/packages/studio-core/src/context/index";
@@ -12,7 +12,9 @@ import { listAllSessions, readSessionHeader, resolveSessionPath } from "./sessio
 import { isExistingPathWithinRoots } from "./path-security";
 import { backupJob, dismissBackupJob, startBackupJob, stopBackupJob } from "./studio-backup-job";
 import { runContext } from "./studio-context";
+import { dismissDoctorJob, doctorJob, startDoctorJob, stopDoctorJob } from "./studio-doctor-job";
 import { askStudioTasks, endStudioTasks } from "./studio-tasks";
+import { forgetDamage, isDamageKnown } from "./studio-trouble";
 import type { KeepOrder, KeepQuery } from "./studio-keep";
 import type { SetOrder, SetQuery } from "./studio-workflow";
 import type { TaskDetail, TaskOrder, TaskQuery } from "./studio-tasks-child";
@@ -145,6 +147,7 @@ const REQUESTS = {
     strict({ action: Type.Literal("look"), ...FROM_BACKUP }), strict({ action: Type.Literal("restore"), ...FROM_BACKUP, into: Text, isPartly: Type.Boolean() }),
     strict({ action: Type.Union([Type.Literal("stop"), Type.Literal("dismiss")]), job: Id }),
   ])),
+  doctor: Compile(Type.Union([strict({ action: Type.Union([Type.Literal("status"), Type.Literal("look")]) }), strict({ action: Type.Union([Type.Literal("stop"), Type.Literal("dismiss")]), job: Id })])),
   library: Compile(Type.Union([
     strict({ ...FROM, action: Type.Literal("folder"), folder: Type.String({ maxLength: 4096 }) }),
     strict({ ...FROM, action: Type.Literal("look"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Type.Optional(Type.Union([Key, Type.Null()])) }),
@@ -262,6 +265,12 @@ export async function changeStudioSettings(body: unknown) {
   // Read again: another request may have changed the rest meanwhile.
   writeStudioSettings({ enabled: false, studioRoot, ...readStudioSettings(), ...changes });
   if (request.enabled === false || changes.studioRoot) endStudioTasks();
+  if (changes.studioRoot) {
+    // What was found in the one before says nothing about this one.
+    forgetDamage();
+    const looked = doctorJob()?.id;
+    if (looked) { stopDoctorJob(looked); dismissDoctorJob(looked); }
+  }
   return studioSettingsView();
 }
 
@@ -594,6 +603,15 @@ export async function studioBackup(body: unknown): Promise<StudioAnswer> {
     case "dismiss": dismissBackupJob(request.job); break;
   }
   return { body: { job: backupJob(), last: settings?.enabled ? await lastBackupOf(settings.studioRoot) : null } };
+}
+
+/** Looks at all of it, when the person asks for it. */
+export function studioDoctor(settings: StudioSettings, body: unknown): StudioAnswer {
+  const request = parse(REQUESTS.doctor, body);
+  if (request.action === "look") startDoctorJob({ job: "doctor", studioRoot: settings.studioRoot, solverPath: studioSolver(settings).path, verify: true, home: join(process.cwd(), "packages", "studio-core") });
+  if (request.action === "stop") stopDoctorJob(request.job);
+  if (request.action === "dismiss") dismissDoctorJob(request.job);
+  return { body: { job: doctorJob(), isDoubtful: isDamageKnown(settings.studioRoot) } };
 }
 
 /** Null also when it cannot be read: that is no reason not to make another. */

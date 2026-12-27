@@ -65,6 +65,25 @@ export async function readProjects(studioRoot: string): Promise<Project[]> {
   return projectsOf(await projectLog.readAll(studioRoot, PROJECTS));
 }
 
+/**
+ * Which Studio a folder is that has lost its studio.yaml: each of its projects
+ * names it. Null when no project was ever registered there. Another ID would
+ * shut all of them out, so when none of them can be asked, that is an error.
+ */
+export async function identityByProjects(studioRoot: string): Promise<StudioId<"studio"> | null> {
+  const projects = await readProjects(studioRoot);
+  const found = new Set<StudioId<"studio">>();
+  for (const { root, projectId } of projects) {
+    const manifest = await readDocumentFile("ProjectManifest", root, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes, "").catch(() => null);
+    if (manifest?.projectId === projectId) found.add(manifest.studioId);
+  }
+  const [studioId, ...others] = found;
+  if (projects.length > 0 && (!studioId || others.length > 0)) {
+    throw new StudioError("RECOVERY_REQUIRED", {}, { message: "This folder was a Studio, and has lost its studio.yaml. Its projects would say which one it was, but none of them can be found, or they name several. Bring one of them back to its place, or restore a backup. Nothing was written." });
+  }
+  return studioId ?? null;
+}
+
 /** The one with this ID. That it is not registered here is no secret: it says nothing about any library. */
 export function projectIn(projects: readonly Project[], projectId: unknown): Project {
   if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");

@@ -8,6 +8,7 @@ import { StudioError } from "#protocol/errors.ts";
 import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
 import { createId } from "#protocol/ids.ts";
 import type { StudioManifest } from "#protocol/studio.ts";
+import { identityByProjects } from "#registry/projects.ts";
 import { alreadyThere, ensureDirectory, fileError, publishFile, temporaryPath } from "#storage/files.ts";
 
 const STUDIO_FILE = "studio.yaml";
@@ -57,14 +58,15 @@ export interface InitOptions {
   name: string;
 }
 
-/** Makes a Studio. studio.yaml comes last, so whatever stops this earlier, it can be done again. */
+/** Makes a Studio. studio.yaml comes last, so whatever stops this earlier, it can be done again. One that has lost only that file gets it back. */
 export async function initStudio({ path, name }: InitOptions): Promise<StudioManifest> {
-  const studio = parseDocument("StudioManifest", { schemaVersion: 1, studioId: createId("studio"), name });
-  const text = yamlOf("StudioManifest", studio);
+  const fresh = parseDocument("StudioManifest", { schemaVersion: 1, studioId: createId("studio"), name });
+  yamlOf("StudioManifest", fresh);
   await mkdir(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw fileError(error); });
   await assertFree(path, STUDIO_FILE);
+  const studio = { ...fresh, studioId: await identityByProjects(path) ?? fresh.studioId };
   for (const directory of LIBRARY_DIRECTORIES) await ensureDirectory(path, `library/${directory}`);
-  await createFile(path, STUDIO_FILE, text);
+  await createFile(path, STUDIO_FILE, yamlOf("StudioManifest", studio));
   return studio;
 }
 

@@ -173,6 +173,9 @@ export async function readManifest(store: ContentReader, { record, kind, slug }:
   return manifest;
 }
 
+/** The content is not there, or is another one: no failure of the disk. */
+export const isContentLost = ({ code, details }: StudioError): boolean => code === "INTEGRITY_FAILED" || (code === "SOURCE_UNAVAILABLE" && (details as { reason: string }).reason === "missingBlob");
+
 /** What a release may be used for now. Without its source's approval nothing new is built on it, but what was built stays. */
 export const standing = (lifecycle: Lifecycle, source: Source): Lifecycle =>
   (source.status === "withdrawn" && (lifecycle === "published" || lifecycle === "deprecated") ? "yanked" : lifecycle);
@@ -208,7 +211,12 @@ export async function readCatalog({ studioRoot, store, signal, memory }: Catalog
     }
     const source = sources.find((known) => known.sourceId === sourceId)!;
     await noting(problems, { ...key, version }, async () => {
-      const manifest = await readManifest(store, entry);
+      const manifest = await readManifest(store, entry).catch((error: unknown) => {
+        // Nothing may be built on it any more, so what it said is missing to nobody. That is the way out when nobody has it.
+        if (lifecycle === "revoked" && error instanceof StudioError && isContentLost(error)) return null;
+        throw error;
+      });
+      if (!manifest) return;
       releases.push({ at: `${key.libraryId}/${key.resourceId}/${String(sequence).padStart(8, "0")}`, release: { sourceId, revisionDigest, lifecycle: standing(lifecycle, source), manifest } });
     });
   };

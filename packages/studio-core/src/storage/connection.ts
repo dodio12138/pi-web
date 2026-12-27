@@ -8,7 +8,7 @@ import { StudioError, invalid } from "#protocol/errors.ts";
 import { assertSupportedPlatform } from "#protocol/fs-path.ts";
 import { type DatabaseDefinition, assertStillOpens, inspectHistory, latestVersion, newerThanBuild, readUserVersion } from "#storage/definition.ts";
 import { nodeSqliteDriver, type SqlConnection, type SqlDriver, type SqlRow, type SqlValue } from "#storage/driver.ts";
-import { damaged, isBusy, sqliteCode } from "#storage/errors.ts";
+import { damaged, isBusy, isStorageFull, sqliteCode } from "#storage/errors.ts";
 import { assertHandleStatement } from "#storage/sql-script.ts";
 
 export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
@@ -206,7 +206,7 @@ export function commit(connection: SqlConnection): void {
     // BUSY and CONSTRAINT are decided before anything is written. After an I/O
     // error the commit may or may not be found on the next opening.
     if (code === 5 || code === 19) throw error;
-    throw new StudioError("UNKNOWN", {}, { cause: error });
+    throw new StudioError("UNKNOWN", {}, { ...(isStorageFull(error) ? { message: "The disk is full, and whether this was still written is not known. Make room, then look at it." } : {}), cause: error });
   }
 }
 

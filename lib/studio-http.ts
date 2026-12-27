@@ -1,5 +1,6 @@
 import type { PublicError } from "@/packages/studio-core/src/protocol/errors";
 import { hasJsonContentType, isApiRequestAllowed } from "./request-security";
+import { isDamageError, noteDamage } from "./studio-trouble";
 
 // How a Studio route answers (docs/agents/studio.md): always JSON, and an error
 // as Studio's public one. The import above is a type only: this file must not
@@ -80,22 +81,34 @@ export function assertFromPage(request: Request): void {
   if (!request.headers.get("origin") || (request.headers.get("sec-fetch-site") ?? "same-origin") !== "same-origin") throw new StudioRequestError(403, "PERMISSION_DENIED", "Only Pi Web's own page may ask for this.", { reason: "policy" });
 }
 
+/** What was damaged in what somebody has just asked for: that is all that the settings know of it, until the person has it looked into. */
+function learnFrom(settings: unknown, body: StudioAnswer["body"]): void {
+  const studioRoot = (settings as { studioRoot?: unknown } | null | undefined)?.studioRoot;
+  if (typeof studioRoot !== "string" || typeof body === "string") return;
+  const { error, problems } = body as { error?: PublicError; problems?: unknown };
+  const met = [error, ...(Array.isArray(problems) ? problems.map((problem: { error?: PublicError }) => problem.error) : [])];
+  if (met.some((one) => one && isDamageError(one))) noteDamage(studioRoot);
+}
+
 /**
  * One request: the checks of every route that changes files, then `work`, and
  * its result or error as JSON. `before` comes ahead of the body: it says whether
  * Studio is on, and what `work` gets first.
  */
 export async function answerStudio<T>(request: Request, before: () => T, work: (settings: T, body: unknown) => Promise<StudioAnswer>): Promise<Response> {
+  let given: T | undefined;
   try {
     if (!isApiRequestAllowed(request)) throw new StudioRequestError(403, "PERMISSION_DENIED", "Untrusted API request", { reason: "policy" });
-    const settings = before();
-    if (request.method === "GET" || request.method === "HEAD") return json(await work(settings, undefined));
+    const settings = given = before();
+    const answered = async (body: unknown) => { const answer = await work(settings, body); learnFrom(settings, answer.body); return json(answer); };
+    if (request.method === "GET" || request.method === "HEAD") return await answered(undefined);
     if (!hasJsonContentType(request)) throw new StudioRequestError(415, "INVALID_SCHEMA", "Content-Type must be application/json", { issues: [{ pointer: "", rule: "request.contentType" }] });
     const body: unknown = await request.json().catch((cause: unknown) => {
       throw new StudioRequestError(400, "INVALID_SCHEMA", "The request is not JSON.", { issues: [{ pointer: "", rule: "request.notJson" }] }, { cause });
     });
-    return json(await work(settings, body));
+    return await answered(body);
   } catch (error) {
+    if (isStudioError(error)) learnFrom(given, { error: error.toPublic() });
     return json(failure(error));
   }
 }

@@ -15,7 +15,7 @@ import type { ReleaseRecord, ResourceKind, ResourceManifest, TreeEntry } from "#
 import { assertRelativePath, foldPath } from "#protocol/path.ts";
 import { assertOutsideAttempt } from "#protocol/person.ts";
 import { digestOf } from "#protocol/sha256.ts";
-import { readDocument, readTree, type ContentStore } from "#registry/content-store.ts";
+import { readDocument, readTree, storeTree, treeChecker, type ContentStore } from "#registry/content-store.ts";
 import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, readDraftFiles, type Finding } from "#registry/draft-files.ts";
 import { type GivenDraft, type Layout, MAIN_ENTRY, madeEntries, parseDraftManifest, pathIn, validateDraft } from "#registry/draft.ts";
 import { readableLibraries } from "#registry/grants.ts";
@@ -23,7 +23,7 @@ import { readResource, type ReleaseState } from "#registry/lifecycle.ts";
 import { type FrontMatter, describeFiles, skillWords } from "#registry/new-draft.ts";
 import { LOCK_FILE, PROJECT_FILE } from "#registry/projects.ts";
 import { publishDraft } from "#registry/publish.ts";
-import { readCatalog, readManifest } from "#registry/snapshot.ts";
+import { isContentLost, readCatalog, readManifest } from "#registry/snapshot.ts";
 import { ownSource, ownSources, readSources, type Source } from "#registry/sources.ts";
 import type { OwnWords } from "#registry/text-scan.ts";
 
@@ -278,9 +278,12 @@ function manifestOf({ rest: { carried, others, main } }: Plan, { projectId, path
   };
 }
 
+/** Content of the last release that is damaged or gone. Publishing the same again puts it back, so that is no reason not to look. */
+const isLost = (error: unknown) => error instanceof StudioError && isContentLost(error);
+
 async function skillBefore(store: ContentStore, entry: TreeEntry | undefined): Promise<FrontMatter> {
   if (entry?.type !== "file" || entry.sizeBytes > DEFAULT_DECODE_LIMITS.maxBytes) return {};
-  return skillWords(await readDocument(store, { kind: "blob", digest: entry.blobDigest, maxBytes: entry.sizeBytes })).said;
+  return readDocument(store, { kind: "blob", digest: entry.blobDigest, maxBytes: entry.sizeBytes }).then((bytes) => skillWords(bytes).said, (error: unknown) => { if (isLost(error)) return {}; throw error; });
 }
 
 /** Reads the files and says all that a person should see before publishing them. Writes nothing. */
@@ -293,7 +296,7 @@ export async function lookAtFiles(options: LookOptions): Promise<FilesLook> {
 
   const files = new Set(read.flatMap(({ type, path }) => (type === "file" ? [path] : [])));
   const said = await describeFiles(directory, [...files].filter((path) => !path.includes("/")), base === "" ? from.folder : base.slice(base.lastIndexOf("/") + 1));
-  const tree = last ? (await readTree(store, last.manifest.treeDigest)).entries : [];
+  const tree = last ? await readTree(store, last.manifest.treeDigest).then(({ entries }) => entries, (error: unknown) => { if (isLost(error)) return []; throw error; }) : [];
   // As the last one was made; or else a folder that was picked is the template, and files stay in theirs.
   const within = last?.manifest.kind === "template" ? base !== "" && tree.every(({ path }) => !path.startsWith("files/") || path.startsWith(`files/${base}/`)) ? base : "" : from.paths.length === 1 && from.paths[0] === base ? "" : base;
   const layout = layoutOf(last?.manifest.kind ?? "asset", within);
@@ -392,12 +395,22 @@ export async function publishFiles(options: PublishFilesOptions): Promise<KeptRe
   const digest = treeDigest(tree);
   if (!entries.some(({ type }) => type === "file")) throw invalid([{ pointer: "/entries", rule: "paths.none" }], "Files");
   for (const name of ["name", "description"] as const) if (words[name].trim() === "") throw invalid([{ pointer: `/words/${name}`, rule: "text.blank" }], "Words");
+  /** Its files may have been lost in the store since. Those here are the same, unless somebody has changed them. */
+  const putBack = async (known: KeptRelease): Promise<KeptRelease> => {
+    if ((await treeChecker(store)(digest)).length === 0) return known;
+    try {
+      await storeTree(store, await directoryOf(from.root, await baseOf(from)), tree, digest, layout);
+    } catch (error) {
+      if (!(error instanceof StudioError) || !["PLAN_STALE", "NOT_FOUND_OR_DENIED", "INVALID_SCHEMA"].includes(error.code)) throw error;
+    }
+    return known;
+  };
   const libraryId = target.libraryId ?? ownSources(await readSources(studioRoot))[0]?.libraryId;
   if (libraryId) {
     const key = { libraryId, resourceId: target.resourceId };
     if (!(await readableLibraries(studioRoot, from.projectId)).has(libraryId)) throw new StudioError("NOT_FOUND_OR_DENIED", {});
     const known = await publishedAs({ studioRoot, store, key, version: words.version, isNew }, (manifest) => manifest.treeDigest === digest && isSame(wordsOf(manifest), words));
-    if (known) return known;
+    if (known) return putBack(known);
   }
 
   const plan = await planOf({ studioRoot, store, from, resource: isNew ? null : { libraryId: libraryId!, resourceId: target.resourceId } });
@@ -411,7 +424,7 @@ export async function publishFiles(options: PublishFilesOptions): Promise<KeptRe
     paths: entries.map(({ path }) => path), layout, treeDigest: digest,
     manifest: manifestOf(plan, from, commit, { libraryId: library, resourceId: target.resourceId }, words, (path) => paths.has(path) || [...paths].some((file) => file.startsWith(`${path}/`))),
   });
-  if (plan.last && contentOf(plan.last.manifest) === contentOf({ ...given(plan.last.record.libraryId).manifest, treeDigest: digest })) return { status: "unchanged", record: plan.last.record };
+  if (plan.last && contentOf(plan.last.manifest) === contentOf({ ...given(plan.last.record.libraryId).manifest, treeDigest: digest })) return putBack({ status: "unchanged", record: plan.last.record });
 
   return publishGiven({ studioRoot, store, projectId: from.projectId, libraryId, directory: plan.directory, given });
 }

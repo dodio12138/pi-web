@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { copyText } from "@/lib/clipboard";
 import type { Moment } from "@/lib/studio-task-moments";
 import { ConfigButton } from "../SettingsUi";
-import { CheckIcon, ChevronIcon, CopyIcon, SpinnerIcon } from "../SidebarIcons";
+import { ChevronIcon, SpinnerIcon } from "../SidebarIcons";
 import { Icon, WarningIcon, useTextDirection } from "./StudioParts";
 import { asClientError, type ClientError, type TaskCommand, type TaskDone, type TaskQuestion } from "./studio-client";
+export { CopyLine } from "./CopyLine";
 import { sendOrder, type NewOrder } from "./studio-orders";
 import { timeText } from "./task-view";
 
@@ -94,25 +94,6 @@ export function Confirm({ orders, name, text, keep, go, onKeep, onGo }: { orders
       <ConfigButton variant="danger" aria-disabled={orders.busy !== null} aria-busy={orders.busy === name || undefined} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} onClick={(event) => { if (event.detail < 2 && orders.busy === null) onGo(); }}>
         {orders.busy === name && <SpinnerIcon className="sidebar-spin" />}{go}
       </ConfigButton>
-    </div>
-  );
-}
-
-/** A line for the person's own shell, whole, with a button that takes it along. */
-export function CopyLine({ text }: { text: string }) {
-  const { t } = useI18n();
-  const [isCopied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!isCopied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [isCopied]);
-  const label = t(isCopied ? "i18n.copied" : "i18n.copy");
-  return (
-    <div className="studio-copy">
-      <code dir="ltr">{text}</code>
-      <button type="button" className={isCopied ? "studio-icon-button is-done" : "studio-icon-button"} title={label} aria-label={`${label}: ${text}`} onClick={() => { copyText(text).then(() => setCopied(true), () => {}); }}>{isCopied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}</button>
-      <span role="status" className="sr-only">{isCopied ? label : ""}</span>
     </div>
   );
 }

@@ -3,4 +3,4 @@ export { type BackupStudioOptions, type Progress, type StudioBackup, backupStudi
 export type { Loss } from "#backup/check.ts";
 export type { LeftOut, Problem } from "#backup/inventory.ts";
 export { type BackupRecord, lastBackup } from "#backup/record.ts";
-export { type BackupLook, type FoundBackup, type LookAtBackupOptions, type RestoreStudioOptions, type RestoredStudio, findBackups, lookAtBackup, restoreStudio } from "#backup/restore.ts";
+export { type BackupLook, type ContentRestoring, type FoundBackup, type LookAtBackupOptions, type RestoreStudioOptions, type RestoredStudio, findBackups, lookAtBackup, restoreContent, restoreStudio, withDatabaseOf } from "#backup/restore.ts";

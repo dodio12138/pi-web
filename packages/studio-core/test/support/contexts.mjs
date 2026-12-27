@@ -21,21 +21,23 @@ export const LINES = [
   head(), user("u1", null, `${BODY} 问一`), reply("a1", "u1", `${BODY} 答一 🦀`), user("u2", "a1", `${BODY} 甲`), reply("a2", "u2", `${BODY} 甲答`), user("u3", "a1", `${BODY} 乙`), reply("a3", "u3", `${BODY} 乙答`),
 ];
 
-export async function contextSetting(t, names = ["a", "b"]) {
+/** `studioRoot` and `rootOf`: other places for the Studio and the projects, such as a disk of their own. */
+export async function contextSetting(t, names = ["a", "b"], { studioRoot: given, rootOf } = {}) {
   withoutFlushes(t);
   const place = temporaryDirectory(t);
-  const studioRoot = join(place, "studio");
+  const studioRoot = given ?? join(place, "studio");
+  const folderOf = rootOf ?? ((name) => join(place, name));
   const files = join(place, PLACE);
   mkdirSync(files);
   await initStudio({ path: studioRoot, name: "Test" });
   const projects = {};
   for (const name of names) {
-    mkdirSync(join(place, name));
-    projects[name] = (await createProject({ studioRoot, root: join(place, name), name })).project.projectId;
+    mkdirSync(folderOf(name));
+    projects[name] = (await createProject({ studioRoot, root: folderOf(name), name })).project.projectId;
   }
   const at = { studioRoot, host: piSessions };
   return {
-    studioRoot, files, projects, at,
+    studioRoot, files, projects, at, place,
     database: join(studioRoot, ".studio/db/context.sqlite"),
     /** Writes a session file and returns its path. */
     file(lines = LINES, name = "s.jsonl", options) {

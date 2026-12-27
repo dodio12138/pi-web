@@ -27,7 +27,7 @@ export function listsOf(answer: BackupMade | BackupLooked | BackupRestored, t: T
   return [...listOf("settings.backupLosses", answer.losses, (loss) => lossText(loss, t)), ...problems];
 }
 /** Whether how it ended says anything that the line above does not. */
-export const isWorthSaying = ({ state, answer }: BackupJobView, t: Translate): boolean => state === "failed" || (state === "done" && !(answer?.kind === "backup" && listsOf(answer, t).length === 0));
+export const isWorthSaying = ({ state, answer }: BackupJobView, t: Translate): boolean => state === "failed" || (state === "done" && !(answer?.kind === "backup" && answer.isNoted && listsOf(answer, t).length === 0));
 
 const ERRORS: Record<string, MessageKey> = {
   "backup.insideStudio": "settings.backupError.insideStudio", "backup.insideBackup": "settings.backupError.insideStudio", "filesystem.hardLinks": "settings.backupError.disk",

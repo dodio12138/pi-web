@@ -23,12 +23,15 @@ const buttons = (one) => [...html(one).matchAll(/<button\b[^>]*>(.*?)<\/button>/
 const look = (more) => job({ kind: "look", studioName: "Mine", startedAt, sizeBytes: 3 * 2 ** 30, counts: { resources: 8, releases: 9, projects: 2, chats: null, tasks: 3 }, knowsSince: false, losses: none, problems: none, ...more });
 
 test("ST-601: a backup in order says nothing more, and one that lacks something names it", () => {
-  const made = (more) => job({ kind: "backup", startedAt, sizeBytes: 1, problems: none, leftOut: none, ...more }, { kind: "backup" });
+  const made = (more) => job({ kind: "backup", startedAt, sizeBytes: 1, isNoted: true, problems: none, leftOut: none, ...more }, { kind: "backup" });
   assert.equal(isWorthSaying(made(), say), false);
   const poor = made({ problems: { shown: [{ name: "hero 1.0.0", why: "damaged" }], count: 3 }, leftOut: { shown: [{ name: "notes.txt", why: "unknown" }], count: 1 } });
   assert.equal(isWorthSaying(poor, say), true);
   assert.match(text(poor), /Already damaged in Studio before the backup: hero 1\.0\.0 and 2 more Not backed up: notes\.txt Close$/);
   assert.equal(isWorthSaying(job(undefined, { state: "running" }), say), false);
+  const unknown = made({ isNoted: false });
+  assert.equal(isWorthSaying(unknown, say), true, "or it would say that there is no backup");
+  assert.match(text(unknown), /^Backed up, but Studio's own disk is full/);
 });
 
 test("ST-601: before it is put back a person sees which one it is, what is lost of it and what comes back, and only the button that fits", () => {
@@ -40,6 +43,8 @@ test("ST-601: before it is put back a person sees which one it is, what is lost 
   assert.match(text(damaged), /This cannot be restored: All tasks The files of hero 1\.0\.0 library\/a\.md /);
   assert.deepEqual(buttons(damaged), ["Restore the rest to…", "Cancel"]);
   assert.match(html(damaged), /role="alert"/);
+  const before = look({ problems: { shown: [{ name: "hero 1.0.0", why: "damaged" }], count: 1 } });
+  assert.deepEqual(buttons(before), ["Restore the rest to…", "Cancel"], "with the rest, what was damaged before would come back damaged");
   const several = job({ kind: "found", backups: [{ name: "a", studioName: "Mine", startedAt, sizeBytes: 1 }, { name: "b", studioName: "Mine", startedAt, sizeBytes: 1 }] });
   assert.equal(buttons(several).length, 3);
 });

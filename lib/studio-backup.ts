@@ -23,6 +23,8 @@ export interface Several<T> { shown: T[]; count: number }
 export type NamedProblem = Pick<Problem, "why"> & { name: string };
 export interface BackupMade extends Pick<StudioBackup, "startedAt" | "sizeBytes"> {
   kind: "backup";
+  /** Whether the Studio knows of it: not when its own disk is full. */
+  isNoted: boolean;
   /** Of the Studio itself, which was damaged already. */
   problems: Several<NamedProblem>;
   /** Without the old copies that Studio itself has made: those are nothing to look after. */
@@ -51,7 +53,7 @@ const lossOf = ({ what, name }: Loss): Loss => ({ what, name: name === null ? nu
 
 /** The page asks once in a while, so more often is of no use. */
 const PAUSE_MS = 200;
-function atTimes(say: (progress: BackupProgress) => void): (done: number, total: number) => void {
+export function atTimes(say: (progress: BackupProgress) => void): (done: number, total: number) => void {
   let last = 0;
   return (done, total) => {
     if (Date.now() - last < PAUSE_MS) return;
@@ -65,8 +67,8 @@ export const isBackupRequest = (request: object): request is BackupRequest => "j
 export async function backupWork(request: BackupRequest, signal: AbortSignal, say: (progress: BackupProgress) => void): Promise<BackupAnswer> {
   const onProgress = atTimes(say);
   if (request.job === "backup") {
-    const { startedAt, sizeBytes, problems, leftOut } = await backupStudio({ studioRoot: request.studioRoot, to: request.to, signal, onProgress });
-    return { kind: "backup", startedAt, sizeBytes, problems: several(problems, problemOf), leftOut: several(leftOut.filter(({ why }) => why !== "oldCopies"), ({ path, why }) => ({ name: seenName(path), why })) };
+    const { startedAt, sizeBytes, isNoted, problems, leftOut } = await backupStudio({ studioRoot: request.studioRoot, to: request.to, signal, onProgress });
+    return { kind: "backup", startedAt, sizeBytes, isNoted, problems: several(problems, problemOf), leftOut: several(leftOut.filter(({ why }) => why !== "oldCopies"), ({ path, why }) => ({ name: seenName(path), why })) };
   }
   const { folder, studioRoot: beside } = request;
   let { name } = request;

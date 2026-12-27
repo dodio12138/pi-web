@@ -123,25 +123,31 @@ export async function storeAll(store: ContentStore, all: readonly ContentSource[
 
 const NOT_MOVED: Layout = { into: "", made: new Map() };
 
-/** Puts a draft's blobs, tree and manifest into the store. */
-export async function storeDraft(store: ContentStore, directory: string, draft: ValidatedDraft): Promise<void> {
-  const documents = ([["tree", draft.tree], ["manifest", draft.manifest]] as const).map(([kind, document]) => {
-    const bytes = canonicalBytes(document);
-    // Both documents are in the canonical order of their digest, so their bytes hash to it.
-    return { ref: { kind, digest: blobDigest(bytes) as string, sizeBytes: bytes.length } as ContentRef, bytes };
-  });
-  if (documents[0].ref.digest !== draft.manifest.treeDigest || documents[1].ref.digest !== draft.revisionDigest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+/** A document in the canonical order of its digest, so that its bytes hash to it. */
+function documentSource(store: ContentStore, kind: "tree" | "manifest", document: object, digest: string): ContentSource {
+  const bytes = canonicalBytes(document);
+  if ((blobDigest(bytes) as string) !== digest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
+  const ref = { kind, digest, sizeBytes: bytes.length } as ContentRef;
+  return { ref, put: () => store.put(ref, once(bytes)) };
+}
 
-  const { into, made } = draft.layout ?? NOT_MOVED;
+/** Everything that a tree consists of, from the directory that has its files. */
+function treeSources(store: ContentStore, directory: string, tree: TreeManifest, digest: string, { into, made }: Layout = NOT_MOVED): ContentSource[] {
   const blobs = new Map<string, ContentSource>();
-  for (const entry of draft.tree.entries) {
+  for (const entry of tree.entries) {
     if (entry.type !== "file") continue;
     const ref: ContentRef = { kind: "blob", digest: entry.blobDigest, sizeBytes: entry.sizeBytes };
     const own = made.get(entry.path);
     blobs.set(entry.blobDigest, { ref, put: () => (own ? store.put(ref, once(own)) : putFile(store, ref, directory, into === "" ? entry.path : entry.path.slice(into.length + 1))) });
   }
-  await storeAll(store, [...blobs.values(), ...documents.map(({ ref, bytes }) => ({ ref, put: () => store.put(ref, once(bytes)) }))]);
+  return [...blobs.values(), documentSource(store, "tree", tree, digest)];
 }
+
+/** Puts a draft's blobs, tree and manifest into the store. */
+export const storeDraft = async (store: ContentStore, directory: string, { tree, manifest, revisionDigest, layout }: ValidatedDraft): Promise<void> =>
+  storeAll(store, [...treeSources(store, directory, tree, manifest.treeDigest, layout), documentSource(store, "manifest", manifest, revisionDigest)]);
+/** Puts back what the store lacks of a tree. A file that is another one by now is an error. */
+export const storeTree = async (store: ContentStore, directory: string, tree: TreeManifest, digest: TreeDigest, layout: Layout): Promise<void> => storeAll(store, treeSources(store, directory, tree, digest, layout));
 
 /** A whole document, of which only the digest is known. */
 export async function readDocument(store: ContentReader, ref: ContentLookup): Promise<Uint8Array> {

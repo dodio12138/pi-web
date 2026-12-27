@@ -25,6 +25,8 @@ import { type BackupRequest, backupWork, isBackupRequest } from "./studio-backup
 // @ts-expect-error TS5097: Node needs the extension.
 import { logOf } from "./studio-child-log.ts";
 // @ts-expect-error TS5097: Node needs the extension.
+import { type DoctorRequest, doctorWork, isDoctorRequest } from "./studio-doctor.ts";
+// @ts-expect-error TS5097: Node needs the extension.
 import { type KeepRequest, isKeepRequest, keepWork } from "./studio-keep.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { seen, seenName } from "./studio-seen.ts";
@@ -468,9 +470,10 @@ async function upgrade({ studioRoot }: At, apply: boolean): Promise<TaskUpgrade>
   return { status, from, to: latest, backup: backup && `${BACKUPS}/${basename(backup)}` };
 }
 
-type AnyRequest = TaskRequest | KeepRequest | SetRequest | CountRequest | BackupRequest;
+type AnyRequest = TaskRequest | KeepRequest | SetRequest | CountRequest | BackupRequest | DoctorRequest;
 async function work(request: AnyRequest, signal: AbortSignal): Promise<object> {
   if ("counts" in request) return counts(request);
+  if (isDoctorRequest(request)) return doctorWork(request, AbortSignal.any([signal, ending.signal]), (progress) => say({ progress }));
   // It ends with the server, and then leaves nothing half done.
   if (isBackupRequest(request)) return backupWork(request, AbortSignal.any([signal, ending.signal]), (progress) => say({ progress }));
   if (isSetRequest(request)) return setWork(request);

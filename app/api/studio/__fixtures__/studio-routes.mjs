@@ -22,7 +22,7 @@ export const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() },
 const load = (path) => jiti.import(`../${path}/route.ts`);
 export const ROUTES = {
   settings: await load("settings"), project: await load("project"), resources: await load("resources"), release: await load("resources/[library]/[resource]/[version]"),
-  bind: await load("bind"), unbind: await load("unbind"), select: await load("select"), bundle: await load("bundle"), preview: await load("preview"), apply: await load("apply"), session: await load("session"), tasks: await load("tasks"), library: await load("library"), projects: await load("projects"), workflow: await load("workflow"), backup: await load("backup"),
+  bind: await load("bind"), unbind: await load("unbind"), select: await load("select"), bundle: await load("bundle"), preview: await load("preview"), apply: await load("apply"), session: await load("session"), tasks: await load("tasks"), library: await load("library"), projects: await load("projects"), workflow: await load("workflow"), backup: await load("backup"), doctor: await load("doctor"),
 };
 
 /** The folders that Pi Web may work in, instead of those of its sessions. */
@@ -30,7 +30,7 @@ export function allowFolders(...roots) {
   globalThis.__piAllowedRootsCache = { roots: new Set(roots), expiresAt: Date.now() + 600_000 };
 }
 
-/** Sends a request and returns its status and JSON. Nothing but the settings, the backups, and opening one project, may say where anything is on this machine. */
+/** Sends a request and returns its status and JSON. Nothing but the settings, the backups, the look at the whole Studio, and opening one project, may say where anything is on this machine. */
 export async function send(name, { method = "GET", query = {}, body, params, headers = {} } = {}) {
   const url = `http://localhost/api/studio/${name}?${new URLSearchParams(query)}`;
   const request = new Request(url, {
@@ -39,7 +39,7 @@ export async function send(name, { method = "GET", query = {}, body, params, hea
   });
   const response = await ROUTES[name][method](request, { params: Promise.resolve(params ?? {}) });
   const text = await response.text();
-  if (!["settings", "backup"].includes(name) && !(name === "projects" && body.action === "open")) for (const place of [base, realpathSync(tmpdir()), tmpdir(), homedir(), process.cwd()]) assert.ok(!text.includes(place), `${name} names a place: ${text}`);
+  if (!["settings", "backup", "doctor"].includes(name) && !(name === "projects" && body.action === "open")) for (const place of [base, realpathSync(tmpdir()), tmpdir(), homedir(), process.cwd()]) assert.ok(!text.includes(place), `${name} names a place: ${text}`);
   assert.equal(response.headers.get("cache-control"), "no-store");
   return { status: response.status, body: JSON.parse(text) };
 }

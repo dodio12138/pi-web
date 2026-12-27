@@ -13,7 +13,7 @@ import type { StudioId } from "#protocol/ids.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
 import { LOCK_FILE, readManifestFile } from "#project/files.ts";
 import { PROJECT_FILE } from "#registry/projects.ts";
-import { codeOf, statOrNull } from "#storage/files.ts";
+import { codeOf, isFull, statOrNull } from "#storage/files.ts";
 import { type ProgramResult, run } from "#execution/programs.ts";
 
 const LOOKING_MS = 120_000;
@@ -40,8 +40,9 @@ export const tryGit = (cwd: string, args: readonly string[], input?: string, tim
 export async function git(cwd: string, args: readonly string[], input?: string, timeoutMs?: number, more?: Record<string, string>): Promise<string> {
   const { code, stdout, stderr } = await tryGit(cwd, args, input, timeoutMs, more);
   if (code === 0) return stdout;
-  const reason = /No space left on device/.test(stderr) ? "storageFull" : "unreachable";
-  throw new StudioError("SOURCE_UNAVAILABLE", { reason }, { message: `Git could not do its part${code === null ? " in time" : ""} (git ${args.find((arg, at) => !arg.startsWith("-") && !/^-[Cc]$/.test(args[at - 1] ?? ""))}).`, cause: new Error(`${code}: ${stderr}`) });
+  // Of some files it does not say why it could not write them.
+  const reason = /No space left on device/.test(stderr) || isFull(cwd) ? "storageFull" : "unreachable";
+  throw new StudioError("SOURCE_UNAVAILABLE", { reason }, { message: `${reason === "storageFull" ? "The disk is full. " : ""}Git could not do its part${code === null ? " in time" : ""} (git ${args.find((arg, at) => !arg.startsWith("-") && !/^-[Cc]$/.test(args[at - 1] ?? ""))}).`, cause: new Error(`${code}: ${stderr}`) });
 }
 /** For what may take as long as writing all files of a project. Its command line names the folder, so that it can be found if it goes on alone. */
 export const gitThatWrites = (folder: string, args: readonly string[]) => git(folder, ["-C", folder, ...args], undefined, MAKING_MS);

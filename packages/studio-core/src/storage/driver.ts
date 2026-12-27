@@ -5,9 +5,11 @@
 // loaded: with every Studio feature off, nothing here runs and Node 22 prints
 // no ExperimentalWarning.
 
+import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { storageError } from "#storage/errors.ts";
+import { isFull } from "#storage/room.ts";
 import { assertOneStatement } from "#storage/sql-script.ts";
 
 export type SqlValue = string | number | bigint | Uint8Array | null;
@@ -50,11 +52,11 @@ function assertStorable(params: readonly SqlValue[]): void {
   });
 }
 
-function guarded<T>(work: () => T): T {
+function guarded<T>(path: string, work: () => T): T {
   try {
     return work();
   } catch (error) {
-    throw storageError(error);
+    throw storageError(error, () => isFull(dirname(path)));
   }
 }
 
@@ -65,28 +67,30 @@ function assertRunnable(sql: string, params: readonly SqlValue[]): void {
 
 class NodeSqliteConnection implements SqlConnection {
   readonly database: DatabaseSync;
+  readonly path: string;
 
-  constructor(database: DatabaseSync) {
+  constructor(database: DatabaseSync, path: string) {
     this.database = database;
+    this.path = path;
   }
 
   exec(sql: string): void {
-    guarded(() => this.database.exec(sql));
+    guarded(this.path, () => this.database.exec(sql));
   }
 
   run(sql: string, ...params: SqlValue[]): number {
     assertRunnable(sql, params);
-    return guarded(() => Number(this.database.prepare(sql).run(...params).changes));
+    return guarded(this.path, () => Number(this.database.prepare(sql).run(...params).changes));
   }
 
   get<T>(sql: string, ...params: SqlValue[]): T | undefined {
     assertRunnable(sql, params);
-    return guarded(() => this.database.prepare(sql).get(...params) as T | undefined);
+    return guarded(this.path, () => this.database.prepare(sql).get(...params) as T | undefined);
   }
 
   all<T>(sql: string, ...params: SqlValue[]): T[] {
     assertRunnable(sql, params);
-    return guarded(() => this.database.prepare(sql).all(...params) as T[]);
+    return guarded(this.path, () => this.database.prepare(sql).all(...params) as T[]);
   }
 
   get inTransaction(): boolean {
@@ -108,13 +112,13 @@ function binding(): typeof import("node:sqlite") {
 export const nodeSqliteDriver: SqlDriver = {
   open(path, { readOnly, busyTimeoutMs }) {
     const { DatabaseSync } = binding();
-    return guarded(() => new NodeSqliteConnection(new DatabaseSync(path, {
+    return guarded(path, () => new NodeSqliteConnection(new DatabaseSync(path, {
       readOnly,
       timeout: busyTimeoutMs,
       enableForeignKeyConstraints: true,
       enableDoubleQuotedStringLiterals: false,
       allowExtension: false,
-    })));
+    }), path));
   },
   async backup(source, targetPath) {
     if (!(source instanceof NodeSqliteConnection)) throw new TypeError("The connection belongs to another driver");
@@ -123,7 +127,7 @@ export const nodeSqliteDriver: SqlDriver = {
       // another process commits in between, which a busy writer can do forever.
       await binding().backup(source.database, targetPath, { rate: 0x7fffffff });
     } catch (error) {
-      throw storageError(error);
+      throw storageError(error, () => isFull(dirname(targetPath)));
     }
   },
 };

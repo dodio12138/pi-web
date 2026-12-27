@@ -243,6 +243,37 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       }
       await page.unrouteAll({ behavior: "wait" });
     };
+    /** What the settings say once something damaged was met: made up here, too. */
+    const damages = async () => {
+      const npm = "npm --prefix /工作/pi-web/packages/studio-core run --silent studio --";
+      const found = (rule, severity, more) => ({ rule, severity, name: null, commands: [], ...more });
+      const several = [
+        found("records.damaged", "broken", { what: "grants", commands: ["mkdir /工作/灯塔-saved", `${npm} backup --to /工作/灯塔-saved`, `${npm} restore /工作/灯塔-saved --partly --apply`] }),
+        found("release.content", "broken", { name: "forest-tiles 1.2.0", commands: [`${npm} restore '/Volumes/U盘/备份/灯塔工作室 2026-11-02 21-40-05' --content --studio /工作/灯塔工作室 --apply`] }),
+        found("attempt.unsure", "look", { name: "给三艘船各画一面旗，白天和晚上都要看得清 (2)", commands: [`${npm} task give-up attempt_11111111-1111-4111-8111-111111111111 --processes-gone --studio /工作/灯塔工作室`] }),
+        found("disk.full", "look", { name: "/工作/灯塔工作室" }),
+      ];
+      const job = (more) => ({ id: "shot", state: "done", part: 1, ...more });
+      let view;
+      await page.route("**/api/studio/doctor", (route) => route.fulfill({ json: view }));
+      const own = page.locator(".settings-studio-doctor");
+      const states = [
+        ["something-is-damaged", { job: null, isDoubtful: true }, "有东西损坏了"],
+        ["looking-at-everything", { job: job({ state: "running", part: 0.62 }), isDoubtful: true }, "正在检查全部内容"],
+        ["what-is-damaged", { job: job({ answer: { findings: several, count: several.length } }), isDoubtful: true }, "forest-tiles"],
+        ["nothing-is-damaged", { job: job({ answer: { findings: [], count: 0 } }), isDoubtful: false }, "没有发现损坏"],
+      ];
+      for (const [what, next, words] of states) {
+        view = next;
+        await page.goto(`${base}/?session=choice-${name}`);
+        await page.waitForLoadState("networkidle").catch(() => {});
+        await openSettings();
+        await own.getByText(words).first().waitFor();
+        await own.scrollIntoViewIfNeeded();
+        await shot(what, { isMoving: true });
+      }
+      await page.unrouteAll({ behavior: "wait" });
+    };
     /** The first steps, in a folder that is nothing yet, with the Studio that things can be chosen from. */
     const firstSteps = async () => {
       const dialog = page.getByRole("dialog", { name: "设置", exact: true });
@@ -374,6 +405,10 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
 
       await backups().catch(async (error) => {
         console.warn(`Pictures, ${name}, backups: ${error.message}`);
+        await page.unrouteAll({ behavior: "wait" });
+      });
+      await damages().catch(async (error) => {
+        console.warn(`Pictures, ${name}, damages: ${error.message}`);
         await page.unrouteAll({ behavior: "wait" });
       });
 
