@@ -561,7 +561,7 @@ npm run --silent studio -- resolve <项目 ID> --preview --mode frozen --studio 
 npm run --silent studio -- init --name <名称> --path <目录>
 npm run --silent studio -- project create --root <已有目录> --name <名称> --studio <根目录>     # 打印项目的 ID
 npm run --silent studio -- project register --root <目录> --studio <根目录>                    # 已有 project.yaml，例如刚克隆的
-npm run --silent studio -- project list --studio <根目录>                                      # 项目和授权
+npm run --silent studio -- project list --studio <根目录>                                      # 项目、名字、在不在，和授权
 npm run --silent studio -- project grant <读者的项目 ID> --reads <对方的项目 ID> [--expires 2030-01-31T00:00:00Z] --studio <根目录>
 npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
 npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--range <范围>] [--pin | --no-pin] [--feature <名称>]… [--mount <路径>] [--apply]

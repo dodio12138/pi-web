@@ -13,9 +13,9 @@ import { setTimeout as delay } from "node:timers/promises";
 // @ts-expect-error TS5097: Node needs the extension.
 import { StudioError, toStudioError, type StudioId } from "../packages/studio-core/src/index.ts";
 import {
-  acceptResult, answerApproval, cancelTask, cancelWorkflow, checkResult, continueWorkflow, createTask, doOnce, judgeCriterion, marksOf, pauseWorkflow, previewMerge, readChanges, readOverview, readReview, readTask, readWorkflow, reviseTask,
+  acceptResult, answerApproval, cancelTask, cancelWorkflow, checkResult, continueWorkflow, createTask, doOnce, judgeCriterion, marksOf, pauseWorkflow, previewMerge, readChanges, readOverview, readOverviews, readReview, readTask, readWorkflow, reviseTask,
   sendBack, shownText, startWorkflow, textOf, upgradeTasks, wordsOf,
-  type Amounts, type Answer, type ChangeMark, type Claim, type CriterionStanding, type Driving, type Lack, type Mark, type MergePreview, type NoWorkflow, type NotAcceptable, type RunOutcome, type ShownChange, type StepWhy, type TaskContent, type TaskStanding, type Wait,
+  type Amounts, type Answer, type ChangeMark, type Claim, type CriterionStanding, type Driving, type Lack, type Mark, type MergePreview, type NoWorkflow, type NotAcceptable, type Overview, type RunOutcome, type ShownChange, type StepWhy, type TaskContent, type TaskStanding, type Wait,
 // @ts-expect-error TS5097: Node needs the extension.
 } from "../packages/studio-core/src/execution/index.ts";
 // @ts-expect-error TS5097: Node needs the extension.
@@ -27,7 +27,7 @@ import { type KeepRequest, isKeepRequest, keepWork } from "./studio-keep.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { seen, seenName } from "./studio-seen.ts";
 // @ts-expect-error TS5097: Node needs the extension.
-import { type Moment, isMoving, isWaiting, momentOf } from "./studio-task-moments.ts";
+import { type Moment, isMoving, isWaiting, momentOf, waitingMark } from "./studio-task-moments.ts";
 
 // What the page asks for
 
@@ -62,6 +62,9 @@ export type TaskOrder = { request: string } & (
   | { action: "giveUp"; task: string; revision: number }
 );
 export type TaskRequest = (TaskQuery | TaskOrder) & { studioRoot: string; projectId: StudioId<"project">; /** The project's folder. */ root: string };
+
+/** How many things wait in each project of the Studio. Only the person's own page may ask. */
+export interface CountRequest { counts: true; studioRoot: string }
 
 // What it gets. No path of this machine is in any of it, but for what the person or the agent wrote.
 
@@ -103,7 +106,18 @@ export interface TaskQuestion {
   /** Whether it can be allowed for the rest of the run. */
   mayRepeat: boolean;
 }
-export interface TasksView { rows: TaskRow[]; questions: TaskQuestion[]; /** How many tasks wait for the person. */ waits: number; isMoving: boolean }
+export interface TasksView { /** Whose tasks these are. */ project: string; rows: TaskRow[]; questions: TaskQuestion[]; /** How many tasks wait for the person. */ waits: number; isMoving: boolean }
+
+export interface ProjectCount {
+  id: string;
+  /** Each thing that waits for the person, by `waitingMark()`. Null when what is known of the tasks is damaged. */
+  waiting: string[] | null;
+  /** The one that waits, when it is just one. */
+  only: TaskRow | null;
+  /** Of what waits, where Pi has stopped to ask. */
+  asking: number;
+  atWork: number;
+}
 
 export interface TaskFile extends Pick<ShownChange, "kind" | "added" | "removed" | "patch" | "missing"> {
   path: string;
@@ -198,10 +212,10 @@ async function during<T>(at: Map<string, AbortController>, id: string, work: (si
   }
 }
 
-async function list({ studioRoot, projectId }: At): Promise<TasksView> {
-  const { tasks, approvals } = await readOverview({ studioRoot, projectId });
+/** Where each task of a project stands. Whatever is counted anywhere is counted from these. */
+function rowsOf({ tasks, approvals }: Overview): TaskRow[] {
   const now = Date.now();
-  const rows = tasks.map((standing): TaskRow => {
+  return tasks.map((standing): TaskRow => {
     const { task, attempts, attempt, workflow, review, next } = standing;
     const isChecked = attempt !== null && checking.has(attempt.attemptId);
     const { moment, why } = momentOf(standing, { isAsking: approvals.some(({ taskId }) => taskId === task.taskId), isBeingStopped: workflow !== null && stopping.has(workflow.workflowId), isBeingChecked: isChecked });
@@ -217,12 +231,29 @@ async function list({ studioRoot, projectId }: At): Promise<TasksView> {
       result: review && review.hasResult ? { changes: review.changes, standings: review.standings, obstacles: review.obstacles } : null,
     };
   });
+}
+
+async function list({ studioRoot, projectId }: At): Promise<TasksView> {
+  const overview = await readOverview({ studioRoot, projectId });
+  const { approvals } = overview;
+  const rows = rowsOf(overview);
   return {
-    rows, waits: rows.filter(({ waits }) => waits).length, isMoving: rows.some(({ moment }) => isMoving(moment)),
+    project: projectId, rows, waits: rows.filter(({ waits }) => waits).length, isMoving: rows.some(({ moment }) => isMoving(moment)),
     questions: approvals.map(({ operationId, taskId, digest, number, askedAt, operation, marks }) => ({
       id: operationId, task: taskId, digest, number, askedAt, text: shownText(textOf(operation)), directory: shownText(operation.directory), seconds: operation.timeoutSeconds, marks, mayRepeat: marks.length === 0,
     })),
   };
+}
+
+async function counts({ studioRoot }: CountRequest): Promise<ProjectCount[]> {
+  return [...await readOverviews(studioRoot)].map(([id, overview]) => {
+    const rows = overview ? rowsOf(overview) : [];
+    const waiting = rows.filter(({ waits }) => waits);
+    return {
+      id, waiting: overview && waiting.map(waitingMark), only: waiting.length === 1 ? waiting[0] : null,
+      asking: waiting.filter(({ moment }) => moment === "asking").length, atWork: rows.filter(({ moment }) => isMoving(moment)).length,
+    };
+  });
 }
 
 const commandsOf = ({ criteria }: Pick<TaskContent, "criteria">): TaskCommand[] => criteria.flatMap((criterion) => {
@@ -389,7 +420,8 @@ async function upgrade({ studioRoot }: At, apply: boolean): Promise<TaskUpgrade>
   return { status, from, to: latest, backup: backup && `${BACKUPS}/${basename(backup)}` };
 }
 
-async function work(request: TaskRequest | KeepRequest, signal: AbortSignal): Promise<object> {
+async function work(request: TaskRequest | KeepRequest | CountRequest, signal: AbortSignal): Promise<object> {
+  if ("counts" in request) return counts(request);
   if (isKeepRequest(request)) return keepWork(request, signal);
   if ("request" in request) return order(request);
   switch (request.action) {
@@ -407,7 +439,7 @@ let pending = 0;
 const leave = () => { if (!process.connected && pending === 0 && working === 0) process.exit(0); };
 /** What somebody still waits for, by its number. */
 const asked = new Map<number, AbortController>();
-process.on("message", (message: { id: number; request: TaskRequest | KeepRequest } | { cancel: number }) => {
+process.on("message", (message: { id: number; request: TaskRequest | KeepRequest | CountRequest } | { cancel: number }) => {
   if ("cancel" in message) return asked.get(message.cancel)?.abort();
   const { id, request } = message;
   const own = new AbortController();

@@ -25,6 +25,9 @@ const MOVING: readonly Moment[] = ["working", "checking", "stopping"];
 export const isWaiting = (moment: Moment) => WAITING.includes(moment);
 export const isMoving = (moment: Moment) => MOVING.includes(moment);
 
+/** One thing that waits for the person, so that what is new can be told from what they have seen. */
+export const waitingMark = ({ id, moment, attempt }: { id: string; moment: Moment; attempt: { id: string } | null }): string => `${id} ${moment} ${attempt?.id ?? ""}`;
+
 export interface Standing { moment: Moment; why: StepWhy | null }
 const AGAIN: readonly (StepWhy | null)[] = ["sentBack", "ended", "notMade", "interrupted", "olderDatabase"];
 const isOver = (state: string) => ["done", "stopped", "cancelled"].includes(state);

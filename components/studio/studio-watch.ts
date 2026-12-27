@@ -57,31 +57,31 @@ export const useTasks = (cwd: string | null): Watched => useSyncExternalStore(su
 /** Whether this folder is a project whose tasks can be read: only then one can be written. */
 export const useHasTasks = (cwd: string | null): boolean => useSyncExternalStore(subscribe, () => Boolean(cwd && states.get(cwd)?.view), () => false);
 
+/** Looks now, whenever the person comes back to the page, and again after `pause()`, which is asked anew after every change that `subscribe` tells of. Nothing while the page cannot be seen. */
+export function keepLooking(work: () => void, subscribeTo: typeof subscribe, pause: () => number | null, before: Promise<void> = Promise.resolve()): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let isOver = false;
+  const look = () => { if (!isOver && document.visibilityState === "visible") work(); };
+  const unsubscribe = subscribeTo(() => {
+    clearTimeout(timer);
+    const next = pause();
+    if (next !== null) timer = setTimeout(look, next);
+  });
+  void before.then(look);
+  document.addEventListener("visibilitychange", look);
+  window.addEventListener("focus", look);
+  return () => {
+    isOver = true;
+    clearTimeout(timer);
+    unsubscribe();
+    document.removeEventListener("visibilitychange", look);
+    window.removeEventListener("focus", look);
+  };
+}
+
 /** Keeps looking, and says how many tasks of this folder wait for the person. */
 export function useWaitingTasks(cwd: string | null, { isOn, isShown }: { isOn: boolean; isShown: boolean }): number {
-  useEffect(() => {
-    if (!isOn || !cwd) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let isOver = false;
-    const look = () => { if (!isOver && document.visibilityState === "visible") void refreshTasks(cwd); };
-    // After every answer, also one to what the person did, which can have set a thing going.
-    const schedule = () => {
-      clearTimeout(timer);
-      const pause = pauseAfter(states.get(cwd)?.view ?? null, isShown);
-      if (pause !== null) timer = setTimeout(look, pause);
-    };
-    listeners.add(schedule);
-    // What is on its way may be about the folder before.
-    void (asking ?? Promise.resolve()).then(look);
-    document.addEventListener("visibilitychange", look);
-    window.addEventListener("focus", look);
-    return () => {
-      isOver = true;
-      clearTimeout(timer);
-      listeners.delete(schedule);
-      document.removeEventListener("visibilitychange", look);
-      window.removeEventListener("focus", look);
-    };
-  }, [cwd, isOn, isShown]);
+  // After every answer, also one to what the person did, which can have set a thing going. What is on its way may be about the folder before.
+  useEffect(() => (isOn && cwd ? keepLooking(() => void refreshTasks(cwd), subscribe, () => pauseAfter(states.get(cwd)?.view ?? null, isShown), asking ?? undefined) : undefined), [cwd, isOn, isShown]);
   return useSyncExternalStore(subscribe, () => (isOn && cwd ? states.get(cwd)?.view?.waits ?? 0 : 0), () => 0);
 }

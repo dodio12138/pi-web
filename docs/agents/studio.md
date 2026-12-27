@@ -1,6 +1,6 @@
 # Studio (fork only)
 
-Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-skills.ts`, `lib/studio-session.ts`, `lib/studio-context.ts`, `lib/studio-context-child.ts`, `lib/studio-tasks.ts`, `lib/studio-tasks-child.ts`, `lib/studio-task-moments.ts`, `lib/studio-keep.ts`, `lib/studio-seen.ts`, `lib/studio-child-log.ts`, `lib/studio-lock-file.ts` and its other callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`, `lib/subagent-input.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes), `0036-studio-tab.md` (the tab, `components/studio/`), `0037-skills-for-pi.md` (sessions), `0043-context-view.md` (the view of the open chat) and `0045-notes-in-the-view.md` (writing notes in it), and for tasks in `docs/architecture/m4/adr/0067-tasks-on-the-screen.md` to `0069-done-once.md`, and for what goes into the library in `docs/architecture/m5/adr/0070-from-a-project-into-the-library.md` to `0072-keeping-on-the-screen.md`, and for how chats and tasks know each other in `0074-chats-and-tasks.md`.
+Files: `app/api/studio/**`, `lib/studio-settings.ts`, `lib/studio-http.ts`, `lib/studio-service.ts`, `lib/studio-skills.ts`, `lib/studio-session.ts`, `lib/studio-context.ts`, `lib/studio-context-child.ts`, `lib/studio-tasks.ts`, `lib/studio-tasks-child.ts`, `lib/studio-task-moments.ts`, `lib/studio-keep.ts`, `lib/studio-seen.ts`, `lib/studio-child-log.ts`, `lib/studio-lock-file.ts` and its other callers (`app/api/files/[...path]/route.ts`, `lib/html-preview.ts`, `lib/text-edit-write.ts`, `lib/git-changes.ts`, `lib/subagent-input.ts`). The engine is `packages/studio-core` (its README, and the ADRs below `docs/architecture/`); the reasons for this part are in `docs/architecture/ui/adr/0035-studio-in-pi-web.md` (routes), `0036-studio-tab.md` (the tab, `components/studio/`), `0037-skills-for-pi.md` (sessions), `0043-context-view.md` (the view of the open chat) and `0045-notes-in-the-view.md` (writing notes in it), and for tasks in `docs/architecture/m4/adr/0067-tasks-on-the-screen.md` to `0069-done-once.md`, and for what goes into the library in `docs/architecture/m5/adr/0070-from-a-project-into-the-library.md` to `0072-keeping-on-the-screen.md`, for how chats and tasks know each other in `0074-chats-and-tasks.md`, and for the list of all projects in `0075-all-projects.md`.
 
 Nothing of this goes upstream: keep changes to files that upstream owns as small as they are.
 
@@ -11,7 +11,7 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 ## Routes
 - A route is one line: `answerStudio(request, studioIsOn, work)`. It checks the request, then the switch, then the body, and turns whatever is thrown into `{ error: { code, message, details } }`. The table from code to status is in `lib/studio-http.ts` and nowhere else. A preview that does not resolve is 422 whatever its code.
 - `cwd` goes through `projectFolder()`, which is the explorer's own check for a folder it writes to. Every call into the package gets that folder as `at`, so a worktree works and the place where the project is registered, which nobody may have allowed here, is never touched instead.
-- The Studio's path comes from the settings only. No answer but the settings' own holds a path of this machine: do not pass on `project.root` or `previousRoot`. The tests look for one in every answer.
+- The Studio's path comes from the settings only. No answer but the settings' own, and that of `open` in `projects`, holds a path of this machine: do not pass on `project.root` or `previousRoot`. The tests look for one in every answer.
 - `apply` must be said in `bind`, `unbind` and `select`; a request without it is refused, not taken for a yes.
 - Never pass `request.signal` to an apply: it ends, or is taken back, whether or not the page is still there. A page that lost the answer sends the same request again and gets `unchanged`.
 
@@ -78,6 +78,15 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - `studio-ask.ts` is how the rest of the page asks the tab for something. The view of the tasks takes it, once; a passage always becomes a draft of its own.
 - Where a task is from (`TaskOrigin`) stands in the JSON of its first revision, beside what the task says and never in `TaskContent`. It is no contract and no part of the handoff.
 - A refusal that comes as an answer of the engine (`status: "refused"`) has to become an error in the child, or the page takes it for done and drops the draft.
+
+## All projects
+- `POST projects` ([ADR 0075](../architecture/m5/adr/0075-all-projects.md)) is the only route that tells of more than one project. It takes no `cwd`, and `listProjects()` and `readOverviews()` behind it take no project to ask for and refuse `STUDIO_ATTEMPT`. Never let a route or tool of one project use them.
+- The numbers come from `rowsOf()` in `lib/studio-tasks-child.ts`, as those of `list` do. Do not count anything another way.
+- `counts` is asked again and again: it may touch no project's folder, which can lie on a disk that does not answer. `list` reads each `project.yaml` and is asked for once, when the list opens.
+- A registered folder is not an allowed one. Its path goes to the page only by `open`, after a press, and the page opens it through `/api/cwd/validate` like any other (`openStudioProject()` in `AppShell`).
+- `openStudioProject()` takes the chat that was open there last only if it ran in that very folder: one of another work tree would lead to a tab without tasks.
+- The number on the button is of the open project, the dot of the others. `studio-projects.ts` says when there is one: a question until it is answered, anything else until it was seen. It is in the first load of the page; keep it small.
+- `StudioFolder` begins anew in another folder, so where one arrives is asked for with `askStudio()`, a frame later, because a new chat takes the caret first.
 
 ## Into the library
 - `registry/keep.ts` does it in two steps: `lookAtFiles()` reads and writes nothing, `publishFiles()` publishes exactly the entries that come back, or answers PLAN_STALE. What is published and is neither a file nor a word on the page goes into `basis`; a new field of that kind goes into `restOf()`, or it can change unseen.

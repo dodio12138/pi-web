@@ -2,7 +2,8 @@ import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, Lo
 import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from "@/packages/studio-core/src/index";
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
-import type { TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
+import type { NamedProject } from "@/lib/studio-service";
+import type { ProjectCount, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
 import type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, KeepQuery } from "@/lib/studio-keep";
 import type { ContextAnswer, ContextEntry, NoteAnswer, NoteFarewell, NoteRequest, Trial, ViewOf } from "@/lib/studio-context-child";
 import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
@@ -10,6 +11,7 @@ import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 // Every request of the Studio tab and its settings (docs/agents/studio.md).
 // Types only from studio-core: its code belongs to the server.
 
+export type { NamedProject, ProjectCount };
 export type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, ViewOf };
 export type { Passage, TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
 export type TaskContent = TaskDetail["content"];
@@ -174,6 +176,13 @@ export const taskApi = {
   plan: (cwd: string, plan: { task: string; revision: number; model: string }, signal: AbortSignal) => tasks<TaskPlan>(cwd, { action: "plan", ...plan }, signal),
   upgrade: (cwd: string) => tasks<TaskUpgrade>(cwd, { action: "upgrade", apply: true }),
   order: (cwd: string, order: TaskOrder) => post<TaskDone>("tasks", { cwd, ...order }),
+};
+
+/** All projects of the Studio. The folder of one is only told when the person goes there. */
+export const projectsApi = {
+  counts: () => post<ProjectCount[]>("projects", { action: "counts" }),
+  list: () => post<NamedProject[]>("projects", { action: "list" }),
+  open: (project: string) => post<{ cwd: string }>("projects", { action: "open", project }),
 };
 
 const library = <T>(cwd: string, body: KeepQuery | KeepOrder, signal?: AbortSignal) => post<T>("library", { cwd, ...body }, signal);

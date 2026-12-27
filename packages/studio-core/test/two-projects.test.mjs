@@ -110,7 +110,7 @@ test("M1: two projects, a shared library and a private one, on the command line 
     assert.deepEqual([await slugs("b"), await slugs("a")], [all, all]);
     assert.equal(await inStudio("registry", "show", notes.name, ...as("b")), await inStudio("registry", "show", notes.name));
     const line = `${grant.grantId}  ${projects.b} reads ${projects.a}  `;
-    assert.equal(await inStudio("project", "list"), `${projects.a}  ${at("a")}\n${projects.b}  ${at("b")}\n${line}in force\n`);
+    assert.equal(await inStudio("project", "list"), `${projects.a}  ${at("a")}  Game a\n${projects.b}  ${at("b")}  Game b\n${line}in force\n`);
     assert.equal(await inStudio("project", "grant", projects.b, "--reads", projects.a), `${line}in force\nNothing changed.\n`);
     const { grant: { grantId: other } } = await inStudio("project", "grant", projects.b, "--reads", projects.a, "--expires", "2999-01-01T00:00:00Z", "--json");
     assert.equal(await inStudio("project", "revoke", other), `${other}  ${projects.b} reads ${projects.a} until 2999-01-01T00:00:00Z  withdrawn\n${projects.b} can still read ${projects.a}, because of:\n  ${line}in force\n`);

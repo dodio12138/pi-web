@@ -2,7 +2,7 @@
 // studio-tasks.mjs has had two tasks done, with the same model on 127.0.0.1. A
 // part of studio.mjs.
 import assert from "node:assert/strict";
-import { openStudioOnPhone, selectPassage } from "./studio-fixtures.mjs";
+import { fitsPhone, openStudioOnPhone, selectPassage } from "./studio-fixtures.mjs";
 
 export const PASSAGES = ["Paint the harbour wall red.", "Then hang three lamps on it."];
 const [WALL, LAMPS] = PASSAGES;
@@ -124,24 +124,18 @@ export async function linksPath({ page, base, tabTo, browser }) {
   const errors = [];
   phone.on("pageerror", (error) => errors.push(error.message));
   const small = panelOf(phone);
-  const fits = async (root) => {
-    const wide = await root.evaluate((element) => [...element.querySelectorAll("*")].filter((one) => one.getClientRects().length > 0 && one.getBoundingClientRect().right > window.innerWidth + 1).map((one) => String(one.className)));
-    assert.deepEqual(wide, [], "nothing reaches out of the screen");
-    const low = await root.locator("button:visible, a:visible").evaluateAll((all) => all.filter((one) => one.getBoundingClientRect().height < 41).map((one) => one.textContent || one.ariaLabel));
-    assert.deepEqual(low, [], "everything to press is for a finger");
-  };
   await phone.goto(`${base}/?session=talk`);
   await openStudioOnPhone(phone);
   await small.panel.locator(".studio-segments button").nth(3).tap();
   await small.task(LAMPS).tap();
   await small.said("可以开始");
-  await fits(small.panel);
+  await fitsPhone(small.panel);
   await small.panel.locator(".studio-first").getByRole("button", { name: WALL }).tap();
   await small.panel.locator(".studio-chats").getByRole("link", { name: "Pi 的对话" }).tap();
   const phoneBar = phone.locator("[data-studio-run-task]");
   await phoneBar.waitFor();
   await phone.locator("#file-panel.right-panel-closed").waitFor({ state: "attached" });
-  await fits(phone.locator(".studio-run-bar"));
+  await fitsPhone(phone.locator(".studio-run-bar"));
   await phoneBar.tap();
   await small.said("已接受");
   await phone.goto(`${base}/?session=talk`);
@@ -152,7 +146,7 @@ export async function linksPath({ page, base, tabTo, browser }) {
   await phone.getByRole("toolbar").getByRole("button", { name: "新任务" }).tap();
   await small.panel.locator('[data-field="objective"]').waitFor();
   assert.equal(await small.panel.locator('[data-field="objective"]').inputValue(), LAMPS);
-  await fits(small.panel);
+  await fitsPhone(small.panel);
   assert.deepEqual(errors, []);
   await context.close();
 

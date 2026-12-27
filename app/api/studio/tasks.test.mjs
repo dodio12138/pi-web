@@ -16,9 +16,9 @@ test("ACTUAL ST-407, A01, U02: from a sentence to an accepted result, and every 
     { calls: [["write", { path: "src/hello.txt", content: "Hey.\n" }]] }, { calls: [["bash", { command: "curl http://127.0.0.1:9/\u202Ex" }]] }, { text: "done" },
     { calls: [["write", { path: "src/hello.txt", content: "Good morning.\n" }]] }, { text: "done" },
   ];
-  const { ask, order, row, seen, requests, root, git, other, studioRoot } = await setting(t, (_body, number) => steps[number - 1]);
+  const { ask, order, row, seen, requests, root, git, other, studioRoot, projects } = await setting(t, (_body, number) => steps[number - 1]);
   const id = createId("task");
-  assert.deepEqual(await ask("list"), { rows: [], questions: [], waits: 0, isMoving: false });
+  assert.deepEqual(await ask("list"), { project: projects.a, rows: [], questions: [], waits: 0, isMoving: false });
   assert.ok(!existsSync(join(studioRoot, ".studio/db/execution.sqlite")), "looking makes nothing");
 
   // Written down, sent once more, and changed on the ground of what was seen.

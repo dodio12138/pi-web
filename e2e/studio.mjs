@@ -14,6 +14,7 @@ import { chromium } from "playwright";
 import { createStudio, longChat, passageChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
 import { PASSAGES, linksPath } from "./studio-links.mjs";
+import { projectsPath } from "./studio-projects.mjs";
 import { selectFolders, selectPath } from "./studio-select.mjs";
 import { shotFolders, studioShots } from "./studio-shots.mjs";
 import { emptyFolder, tasksModel, tasksPath } from "./studio-tasks.mjs";
@@ -365,6 +366,7 @@ try {
 
   await tasksPath({ page, base, folder: work, requests, tabTo, browser });
   await linksPath({ page, base, tabTo, browser });
+  await projectsPath({ page, base, place, studioRoot, work, tabTo, browser });
   await libraryPath({ page, base, place, studioRoot, folders, tabTo, browser });
   await selectPath({ page, base, place, studioRoot, folders: choosing, tabTo, browser });
   await page.goto(`${base}/?session=long`);

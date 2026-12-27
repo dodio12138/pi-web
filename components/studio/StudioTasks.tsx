@@ -96,9 +96,15 @@ export function StudioTasks({ cwd, place, isShown, onPlace, onKeep, onFocus, onA
   const ask = useStudioAsk(cwd);
   const hasView = view !== null;
   useEffect(() => {
-    if (!ask || !hasView || !takeAsk(ask)) return;
+    if (!ask || "head" in ask || !hasView || !takeAsk(ask)) return;
     if ("passage" in ask) write(ask.passage);
-    else if (place.task !== ask.task) go({ task: ask.task, page: "task" }, "back");
+    else if (ask.task === null) {
+      const [first] = groupsOf(view.rows).open;
+      go(TASK_LIST, first ? `task:${first[0].id}` : "new-task");
+    }
+    // What is being written about it stays in front.
+    else if (place.task === ask.task) onFocus("back");
+    else go({ task: ask.task, page: "task" }, "back");
   });
   const placeNow = useRef(place);
   useEffect(() => { placeNow.current = place; });

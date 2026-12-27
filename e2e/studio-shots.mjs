@@ -2,8 +2,10 @@
 // with STUDIO_SHOTS=1. They are made with what is there, all of it synthetic,
 // and whatever goes wrong here is said and fails nothing.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { beginTask } from "./studio-projects.mjs";
+import { createProject } from "../packages/studio-core/src/registry/index.ts";
 import { createChoice, passageChat, selectPassage, writeSession } from "./studio-fixtures.mjs";
 
 const isWanted = Boolean(process.env.CI || process.env.STUDIO_SHOTS);
@@ -23,16 +25,23 @@ const FILES = {
 };
 const put = (root, files) => { for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); } };
 
+/** Projects with something going on, for the list of all of them. */
+const BUSY = { 灯油: "给灯油换一个新的牌子", 潮水: "潮水每六个小时涨一次" };
+const gitIn = (folder, ...args) => execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@localhost", "-c", "commit.gpgsign=false", ...args], { cwd: folder });
+
 /** One project for each look, which Pi Web knows from the start. */
 export function shotFolders(place, agentDir) {
   if (!isWanted) return null;
+  for (const name of Object.keys(BUSY)) {
+    mkdirSync(join(place, "shots", name), { recursive: true });
+    writeSession(agentDir, `busy-${name}`, join(place, "shots", name));
+  }
   return Object.fromEntries(Object.keys(VARIANTS).map((name) => {
     const folder = join(place, "shots", name, "灯塔");
     put(folder, FILES);
-    const git = (...args) => execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@localhost", "-c", "commit.gpgsign=false", ...args], { cwd: folder });
-    git("init", "--quiet");
-    git("add", ".");
-    git("commit", "--quiet", "-m", "灯塔");
+    gitIn(folder, "init", "--quiet");
+    gitIn(folder, "add", ".");
+    gitIn(folder, "commit", "--quiet", "-m", "灯塔");
     writeSession(agentDir, `shot-${name}`, folder);
     const choosing = join(place, "shots", name, "港口");
     mkdirSync(choosing);
@@ -45,6 +54,27 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
   if (!folders) return;
   mkdirSync(to, { recursive: true });
   const send = (path, method, body) => fetch(`${base}/api/studio/${path}`, { method, headers: { "Content-Type": "application/json", origin: base }, body: JSON.stringify(body) });
+  // One asks, one is at work, one was never opened, and one is not there any more.
+  const begun = [];
+  try {
+    // The test has switched it off at its end.
+    await send("settings", "PUT", { enabled: true, studioRoot });
+    for (const [name, title] of Object.entries(BUSY)) {
+      const folder = join(place, "shots", name);
+      await createProject({ studioRoot, root: folder, name });
+      gitIn(folder, "init", "--quiet");
+      gitIn(folder, "add", ".");
+      gitIn(folder, "commit", "--quiet", "-m", name);
+      begun.push(await beginTask(base, folder, title));
+    }
+    for (const name of ["阁楼上的旧船模", "旧船坞"]) {
+      mkdirSync(join(place, "shots", name));
+      await createProject({ studioRoot, root: join(place, "shots", name), name });
+    }
+    renameSync(join(place, "shots/旧船坞"), join(place, "shots/搬走了"));
+  } catch (error) {
+    console.warn(`Pictures, projects: ${error.message}`);
+  }
   for (const [name, { width, height, storage }] of Object.entries(VARIANTS)) {
     const folder = folders[name];
     const context = await browser.newContext({ viewport: { width, height }, locale: "zh-CN", reducedMotion: "reduce", hasTouch: width < 500, isMobile: width < 500 });
@@ -55,8 +85,8 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
     const tick = (label) => panel.locator("label.studio-tick", { has: page.getByRole("checkbox", { name: label, exact: true }) }).filter({ visible: true }).first();
     const view = (index) => panel.locator(".studio-segments button").nth(index).click();
     let count = 0;
-    const shot = async (what) => {
-      await page.waitForFunction(() => ![...document.querySelectorAll('.studio-panel [aria-busy="true"], .studio-panel .sidebar-spin')].some((one) => one.getClientRects().length > 0));
+    const shot = async (what, { isMoving = false } = {}) => {
+      if (!isMoving) await page.waitForFunction(() => ![...document.querySelectorAll('.studio-panel [aria-busy="true"], .studio-panel .sidebar-spin')].some((one) => one.getClientRects().length > 0));
       count += 1;
       await page.screenshot({ path: join(to, `${name}-${String(count).padStart(2, "0")}-${what}.png`) });
     };
@@ -204,6 +234,24 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await panel.locator(".studio-chats a").first().click();
       await page.locator("[data-studio-run-task]").waitFor();
       await shot("chat-of-a-run");
+
+      // The other projects: the mark, the list, and where one arrives; and the way there from a folder of another Studio.
+      await open("work");
+      await page.locator(".studio-news").waitFor();
+      await shot("something-waits-elsewhere");
+      const head = panel.locator('[data-studio-focus="projects"]');
+      const project = (label) => panel.locator('[data-studio-focus^="project:"]').filter({ hasText: label }).first();
+      await head.click();
+      await project("灯油").waitFor();
+      // Something is at work there, and that turns for as long as it is.
+      await shot("all-projects", { isMoving: true });
+      await project("灯油").click();
+      await panel.locator(".studio-command", { hasText: "npm publish" }).waitFor();
+      await shot("arrived-at-the-question");
+      await open(`shot-${name}`);
+      await head.click();
+      await project("灯油").waitFor();
+      await shot("from-another-studio", { isMoving: true });
     } catch (error) {
       console.warn(`Pictures, ${name}: ${error.message}`);
       await page.screenshot({ path: join(to, `${name}-stopped-here.png`) }).catch(() => {});
@@ -211,4 +259,6 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await context.close().catch(() => {});
     }
   }
+  // They would go on after the server has gone.
+  for (const { stop } of begun) await stop().catch(() => {});
 }

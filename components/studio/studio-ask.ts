@@ -2,10 +2,11 @@ import { useSyncExternalStore } from "react";
 import type { Passage } from "./studio-client";
 
 // What the rest of the page asks of the tab (M5-ADR-0074): to show a task, or to
-// begin one with a passage of a chat. The tab may not be there yet, so it waits
+// begin one with a passage of a chat; and what the list of the projects asks of
+// the tab in the folder that it goes to (M5-ADR-0075). The tab may not be there yet, so it waits
 // here until its view of the tasks takes it, once.
 
-export type StudioAsk = { cwd: string } & ({ task: string } | { passage: Passage & { text: string } });
+export type StudioAsk = { cwd: string } & ({ /** Null for the list of them. */ task: string | null } | { /** Only to have arrived. */ head: true } | { passage: Passage & { text: string } });
 
 let asked: StudioAsk | null = null;
 const listeners = new Set<() => void>();

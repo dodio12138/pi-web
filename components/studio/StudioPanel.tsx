@@ -12,12 +12,14 @@ import { StudioLibrary } from "./StudioLibrary";
 import { Busy, ErrorText, Scroller, StateMessage, WarningIcon } from "./StudioParts";
 import { StudioPreviewView } from "./StudioPreview";
 import { StudioProjectList } from "./StudioProjectList";
+import { type OpenProject, ProjectSwitch, StudioProjects } from "./StudioProjects";
 import { StudioResource } from "./StudioResource";
 import { StudioSelection } from "./StudioSelection";
 import type { OpenChat as OpenAnyChat } from "./StudioTaskLinks";
 import { NEW_TASK, StudioTasks, TASK_LIST, type TaskPlace } from "./StudioTasks";
-import { useStudioAsk } from "./studio-ask";
+import { takeAsk, useStudioAsk } from "./studio-ask";
 import { asClientError, studioApi, type ClientError, type KeepDone, type PlanIntent, type StudioPreview, type StudioRelease } from "./studio-client";
+import { hasOthers, useCounted } from "./studio-projects";
 import { forgetRun, resumeApply, startApply, useApplyRun } from "./studio-runs";
 import { folderName, gateOf, keyOf, someNames, waitingCount, type Gate } from "./studio-view";
 import { refreshTasks, useTasks } from "./studio-watch";
@@ -65,6 +67,9 @@ interface Props {
   /** The open chat is that of a run: `cwd` is its project's, and it is no chat of that. */
   isRun?: boolean;
   onOpenChat: OpenAnyChat;
+  onOpenProject: OpenProject;
+  /** Something new waits in another project. */
+  hasNews: boolean;
   chat: OpenChat;
 }
 
@@ -74,7 +79,7 @@ export function StudioPanel(props: Props) {
   return <StudioFolder key={props.cwd ?? ""} {...props} view={view} onView={setView} />;
 }
 
-function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, isRun = false, onOpenChat, chat, view, onView }: Props & { view: View; onView: (view: View) => void }) {
+function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, isRun = false, onOpenChat, onOpenProject, hasNews, chat, view, onView }: Props & { view: View; onView: (view: View) => void }) {
   const { t } = useI18n();
   const [saved] = useState(() => savedPlace(cwd ?? ""));
   const run = useApplyRun(cwd ?? "");
@@ -87,6 +92,12 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
   const [wasLibraryShown, setLibraryShown] = useState(view === "library");
   const [learnt, setLearnt] = useState<ReadonlyMap<string, string>>(new Map());
   const [announcement, setAnnouncement] = useState("");
+
+  // The list of all projects lies over the views, and each of them stays as it was.
+  const [isListing, setListing] = useState(false);
+  const front = isListing ? null : view;
+  const here = project && "projectId" in project && (project.state === "ready" || project.state === "elsewhere") ? project : null;
+  const canSwitch = hasOthers(useCounted(), here?.projectId ?? null);
 
   const gate = gateOf(cwd, project, error);
   const ready = gate === "ready" && isReady(project) ? project : null;
@@ -131,6 +142,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
 
   const show = (next: View) => {
     if (next === "library") setLibraryShown(true);
+    setListing(false);
     onView(next);
   };
 
@@ -153,7 +165,12 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
 
   // Something for the tasks, from the chat beside them. They take it.
   const ask = useStudioAsk(cwd ?? "");
-  useEffect(() => { if (ask) onView("tasks"); }, [ask, onView]);
+  useEffect(() => {
+    if (!ask) return;
+    setListing(false);
+    if (!("head" in ask)) onView("tasks");
+    else if (takeAsk(ask)) focusOn("projects");
+  }, [ask, onView, focusOn]);
 
   // What goes into the library. When it is there, its own page has the next step.
   const [libraryTurn, setLibraryTurn] = useState(0);
@@ -173,7 +190,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
   const selection = useSelection(cwd ?? "", bindings, active && view === "library" && !keeping);
   const hasChosen = selection.chosen.size > 0;
   const [isOnChosen, setOnChosen] = useState(saved?.view === "library" && saved.place === "chosen");
-  const isChosenShown = view === "library" && isOnChosen && hasChosen && !keeping && !opened.library;
+  const isChosenShown = front === "library" && isOnChosen && hasChosen && !keeping && !opened.library;
   // The project may have the last of them by now, from here or from elsewhere.
   useEffect(() => { if (!hasChosen) setOnChosen(false); }, [hasChosen]);
   const goChosen = (next: boolean) => {
@@ -228,12 +245,18 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     setKnown(before);
     setIntent(next);
   };
-  const isPreviewShown = view === "project" && intent !== null && ready !== null;
+  const isPreviewShown = front === "project" && intent !== null && ready !== null;
 
+  const list = (next: boolean) => {
+    setListing(next);
+    // Forward the list takes it, when it is there.
+    if (!next) focusOn("projects");
+  };
   const stepBack = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
-    if (isPreviewShown) openPreview(null);
-    else if (view === "library" && keeping) goKeep(keepPlace!.page === "form" && !keeping.sent ? { id: keeping.id, page: "pick" } : null);
+    if (isListing) list(false);
+    else if (isPreviewShown) openPreview(null);
+    else if (front === "library" && keeping) goKeep(keepPlace!.page === "form" && !keeping.sent ? { id: keeping.id, page: "pick" } : null);
     else if (opened[view]) open(null);
     else if (isChosenShown) goChosen(false);
     else return;
@@ -245,36 +268,38 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
   return (
     <div ref={rootRef} className="studio-panel" onKeyDown={stepBack}>
       <header className="studio-header">
+        {(canSwitch || isListing) && <div className="studio-width is-switch"><ProjectSwitch name={here?.name ?? (gate === "loading" && cwd ? folderName(cwd) : null)} hasNews={hasNews} isOpen={isListing} onToggle={() => list(!isListing)} /></div>}
         <div className="studio-width">
           <div role="group" aria-label={t("studio.view")} className="studio-segments">
             {(["project", "library", "context", "tasks"] as const).map((name) => {
               // In the project's own view the main button says it, and in that of the tasks the list does.
-              const badge = name === "project" && view !== "project" && waiting > 0 ? waiting : name === "tasks" && view !== "tasks" && waits > 0 ? waits : null;
+              const badge = name === "project" && front !== "project" && waiting > 0 ? waiting : name === "tasks" && front !== "tasks" && waits > 0 ? waits : null;
               return (
-                <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)} aria-label={badge === null ? undefined : name === "tasks" ? `${t("studio.tasks")}: ${badge}` : t("studio.projectWaiting", { count: badge })}>
+                <button key={name} type="button" aria-pressed={front === name} onClick={() => show(name)} aria-label={badge === null ? undefined : name === "tasks" ? `${t("studio.tasks")}: ${badge}` : t("studio.projectWaiting", { count: badge })}>
                   {t(VIEWS[name])}
                   {badge !== null && <span className="studio-badge" aria-hidden="true">{badge}</span>}
                 </button>
               );
             })}
           </div>
-          {view === "project" && canPreview && !isPreviewShown && (
+          {front === "project" && canPreview && !isPreviewShown && (
             <MainButton waiting={waiting} isApplying={isApplying} isKnown={preview !== null || previewError !== null} isLoading={isLoading} isFailed={previewError !== null} onPreview={() => openPreview({ mode: "install" })} />
           )}
-          {view === "library" && ready && !keeping && !opened.library && !isChosenShown && isLibraryEmpty === false && (
+          {front === "library" && ready && !keeping && !opened.library && !isChosenShown && isLibraryEmpty === false && (
             <ConfigButton className="studio-main" data-studio-focus="put-new" title={t("studio.put.new")} aria-label={t("studio.put.new")} onClick={() => beginKeep({}, "pick")}><PlusIcon /><span className="studio-main-label">{t("studio.put.new")}</span></ConfigButton>
           )}
-          {view === "tasks" && ready && place.task === null && tasks !== null && tasks.rows.length > 0 && (
+          {front === "tasks" && ready && place.task === null && tasks !== null && tasks.rows.length > 0 && (
             <ConfigButton className="studio-main" data-studio-focus="new-task" title={t("studio.task.new")} aria-label={t("studio.task.new")} onClick={() => setPlace(NEW_TASK)}><PlusIcon /><span className="studio-main-label">{t("studio.task.new")}</span></ConfigButton>
           )}
         </div>
       </header>
 
+      {isListing && <StudioProjects here={here?.projectId ?? null} isHome={here?.state === "ready"} cwd={cwd} isShown={active} onOpenProject={onOpenProject} onClose={() => setListing(false)} onFocus={focusOn} />}
       {!ready || !cwd ? (
-        <Scroller isShown={active}><GateState gate={gate} cwd={cwd} name={project && "name" in project ? project.name : null} error={error} onChanged={reload} onOpenSettings={onOpenSettings} /></Scroller>
+        <Scroller isShown={active && !isListing}><GateState gate={gate} cwd={cwd} name={project && "name" in project ? project.name : null} error={error} onChanged={reload} onOpenSettings={onOpenSettings} /></Scroller>
       ) : (
         <>
-          <Scroller isShown={active && view === "project" && !isPreviewShown && !opened.project}>
+          <Scroller isShown={active && front === "project" && !isPreviewShown && !opened.project}>
             <StudioProjectList
               cwd={cwd} project={ready} error={error} preview={preview} previewError={previewError} names={names} run={run} isLoading={isLoading} isSolverMissing={isSolverMissing}
               onChanged={reload} onLearn={learn} onOpen={open} onUpdate={(key) => openPreview({ mode: "update", targets: [key] })}
@@ -282,7 +307,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
             />
           </Scroller>
           {opened.project && !isPreviewShown && (
-            <Scroller isShown={active && view === "project"}>
+            <Scroller isShown={active && front === "project"}>
               <StudioResource key={opened.project.key} cwd={cwd} resource={opened.project} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.project?.key)} onNewVersion={beginVersion} onBack={() => open(null)} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement} />
             </Scroller>
           )}
@@ -296,7 +321,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           )}
           {wasLibraryShown && (
             <StudioLibrary
-              cwd={cwd} isShown={active && view === "library" && !keeping} turn={libraryTurn} bindings={bindings} names={names} opened={opened.library}
+              cwd={cwd} isShown={active && front === "library" && !keeping} turn={libraryTurn} bindings={bindings} names={names} opened={opened.library}
               selection={selection} isCovered={isOnChosen && hasChosen} onNext={() => goChosen(true)}
               drafts={[...keeps.drafts.values()].filter(isWorthKeeping).map((draft) => ({ id: draft.id, name: draftName(draft), isSent: draft.sent !== null }))} onDraft={(id) => goKeep({ id, page: "form" })} onNew={() => beginKeep({}, "pick")} onNewVersion={beginVersion} onEmpty={setLibraryEmpty}
               onOpen={open} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement}
@@ -309,18 +334,18 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
             />
           )}
           {keeping && keepPlace && (keepPlace.page === "pick" ? (
-            <StudioKeepPick key={`pick ${keeping.id}`} cwd={cwd} draft={keeping} isShown={active && view === "library"} onChange={keeps.change} onBack={() => goKeep(null)} onNext={() => goKeep({ id: keeping.id, page: "form" })} />
+            <StudioKeepPick key={`pick ${keeping.id}`} cwd={cwd} draft={keeping} isShown={active && front === "library"} onChange={keeps.change} onBack={() => goKeep(null)} onNext={() => goKeep({ id: keeping.id, page: "form" })} />
           ) : (
             <StudioKeepForm
-              key={`form ${keeping.id}`} cwd={cwd} project={ready.name} draft={keeping} names={names} isShown={active && view === "library"} error={keeps.errors.get(keeping.id) ?? null}
+              key={`form ${keeping.id}`} cwd={cwd} project={ready.name} draft={keeping} names={names} isShown={active && front === "library"} error={keeps.errors.get(keeping.id) ?? null}
               onChange={keeps.change} onBack={() => goKeep(keeping.sent ? null : { id: keeping.id, page: "pick" })} onDiscard={() => { focusOn("put-new"); keeps.discard(keeping.id); }} onPublish={keeps.publish}
             />
           ))}
           {/* What is tried out belongs to one chat, and ends with it. */}
-          <StudioTasks cwd={cwd} place={place} isShown={active && view === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} />
+          <StudioTasks cwd={cwd} place={place} isShown={active && front === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} />
           {sessionId === null
-            ? <Scroller isShown={active && view === "context"}><StateMessage>{t(isRun ? "studio.context.run" : "studio.context.empty")}</StateMessage></Scroller>
-            : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && view === "context"} onAnnounce={setAnnouncement} />}
+            ? <Scroller isShown={active && front === "context"}><StateMessage>{t(isRun ? "studio.context.run" : "studio.context.empty")}</StateMessage></Scroller>
+            : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && front === "context"} onAnnounce={setAnnouncement} />}
         </>
       )}
       <div role="status" className="sr-only">{announcement}</div>

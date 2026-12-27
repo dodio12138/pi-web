@@ -1,6 +1,6 @@
 import type { Locale, MessageKey, Translate } from "@/lib/i18n/types";
 import { formatCompactCount } from "@/lib/session-stats-format";
-import { obstacleOf, type Moment } from "@/lib/studio-task-moments";
+import { obstacleOf, waitingMark, type Moment } from "@/lib/studio-task-moments";
 import type { TaskCheck, TaskRow, TasksView } from "./studio-client";
 
 // What the Studio tab says about tasks (M4-ADR-0067): no requests and no state
@@ -89,7 +89,7 @@ export function groupsOf(rows: readonly TaskRow[]): { open: TaskRow[][]; over: T
 export const taskOfRun = (view: TasksView | null, attempt: string): TaskRow | undefined => view?.rows.find(({ attempts }) => attempts.includes(attempt));
 
 /** Everything that waits for the person now, so that what is new can be told from what they have seen. */
-export const waitingKey = (view: TasksView | null): string => (view ? [...view.rows.filter(({ waits }) => waits).map(({ id, moment, attempt }) => `${id} ${moment} ${attempt?.id ?? ""}`), ...view.questions.map(({ id }) => id)].join("|") : "");
+export const waitingKey = (view: TasksView | null): string => (view ? [...view.rows.filter(({ waits }) => waits).map(waitingMark), ...view.questions.map(({ id }) => id)].join("|") : "");
 /** All of a task but for what grows by itself, so that its page asks for more only when something has happened. */
 export function changeKey(row: TaskRow | undefined): string {
   if (!row) return "";

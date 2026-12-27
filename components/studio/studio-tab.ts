@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { studioApi, type StudioSettingsChange, type StudioSettingsView } from "./studio-client";
 
+export { useNewElsewhere } from "./studio-projects";
 export { useHasTasks, useWaitingTasks } from "./studio-watch";
 export { askStudio } from "./studio-ask";
 

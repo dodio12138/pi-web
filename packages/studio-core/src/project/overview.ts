@@ -1,6 +1,7 @@
 // What a directory is to a Studio, and what stands in its project, for a
 // program that shows it (UI-ADR-0035). Only reads, and asks no solver.
 
+import { stat } from "node:fs/promises";
 import semver from "semver";
 import { DEFAULT_DECODE_LIMITS } from "#protocol/decode.ts";
 import { parseYamlDocument } from "#protocol/document.ts";
@@ -8,11 +9,12 @@ import { StudioError } from "#protocol/errors.ts";
 import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
 import { formatResourceKey, type StudioId } from "#protocol/ids.ts";
 import type { ResourceKind } from "#protocol/manifest.ts";
-import type { Binding } from "#protocol/project.ts";
+import { assertOutsideAttempt } from "#protocol/person.ts";
+import type { Binding, ProjectManifest } from "#protocol/project.ts";
 import { hasPendingChange } from "#project/change-journal.ts";
 import { aboutFile, readProjectFiles } from "#project/files.ts";
 import { policyOf } from "#project/policy.ts";
-import { PROJECT_FILE, readProjects, realRoot } from "#registry/projects.ts";
+import { type Project, PROJECT_FILE, readProjects, realRoot } from "#registry/projects.ts";
 import { readCatalogSnapshot, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
 import { readStudio } from "#registry/studio.ts";
 import { RangeCache, newChoices } from "#resolver/domain.ts";
@@ -30,17 +32,48 @@ export type LocatedProject =
   | { state: "none" }
   | { state: "otherStudio" | "unregistered" | "elsewhere" | "ready"; projectId: StudioId<"project">; name: string };
 
+/** Null when there is no project.yaml. */
+const manifestIn = (directory: string): Promise<ProjectManifest | null> => aboutFile(PROJECT_FILE, async () => {
+  if ((await resolveInsideRoot(directory, PROJECT_FILE)).type === "missing") return null;
+  return parseYamlDocument("ProjectManifest", await readFileInsideRoot(directory, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes));
+}, "There is one, but it cannot be read.");
+
 export async function locateProject({ studioRoot, directory }: LocateOptions): Promise<LocatedProject> {
   const { studioId } = await readStudio(studioRoot);
-  const manifest = await aboutFile(PROJECT_FILE, async () => {
-    if ((await resolveInsideRoot(directory, PROJECT_FILE)).type === "missing") return null;
-    return parseYamlDocument("ProjectManifest", await readFileInsideRoot(directory, PROJECT_FILE, DEFAULT_DECODE_LIMITS.maxBytes));
-  }, "There is one, but it cannot be read.");
+  const manifest = await manifestIn(directory);
   if (!manifest) return { state: "none" };
   const { projectId, name } = manifest;
   if (manifest.studioId !== studioId) return { state: "otherStudio", projectId, name };
   const known = (await readProjects(studioRoot)).find((project) => project.projectId === projectId);
   return { state: !known ? "unregistered" : known.root === await realRoot(directory) ? "ready" : "elsewhere", projectId, name };
+}
+
+export interface ListedProject extends Pick<Project, "projectId" | "root"> {
+  /** Null when its project.yaml does not say. */
+  name: string | null;
+  /** `gone`: it is not where it is registered. `unreadable`: something is there, and its project.yaml is damaged. */
+  state: "there" | "gone" | "unreadable";
+}
+/**
+ * All projects of this Studio, for the person who owns it (M5-ADR-0075): no
+ * project may ask, nor anything that an attempt has started. Of each folder
+ * only its project.yaml is read, and what is wrong with one is said of that one.
+ */
+export async function listProjects(studioRoot: string): Promise<ListedProject[]> {
+  assertOutsideAttempt();
+  const { studioId } = await readStudio(studioRoot);
+  return Promise.all((await readProjects(studioRoot)).map(async ({ projectId, root }): Promise<ListedProject> => {
+    try {
+      const manifest = await manifestIn(root);
+      if (manifest?.projectId !== projectId || manifest.studioId !== studioId) return { projectId, root, name: null, state: "gone" };
+      return { projectId, root, name: manifest.name, state: "there" };
+    } catch (error) {
+      if (!(error instanceof StudioError)) throw error;
+      // Without its folder there is nothing that could be damaged.
+      const isThere = await stat(root).then((found) => found.isDirectory(), () => false);
+      return { projectId, root, name: null, state: isThere ? "unreadable" : "gone" };
+    }
+  }));
 }
 
 export interface BindingOverview extends Binding {

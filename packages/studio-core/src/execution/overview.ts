@@ -3,10 +3,11 @@
 // of the project. What a task says, and what a result changes, is asked for by
 // itself when it is looked at.
 
-import { invalid } from "#protocol/errors.ts";
+import { StudioError, invalid } from "#protocol/errors.ts";
 import { type StudioId, isId } from "#protocol/ids.ts";
+import { assertOutsideAttempt } from "#protocol/person.ts";
 import type { TaskLimits } from "#protocol/task.ts";
-import { assertReader } from "#registry/projects.ts";
+import { assertReader, readProjects } from "#registry/projects.ts";
 import { type Amounts, type RunOutcome, roomOf, shareOf } from "#execution/attempt-rules.ts";
 import { type AttemptRecord, type AttemptStatus, attemptRecords } from "#execution/attempt-records.ts";
 import { type ReadHandle, keptExecution } from "#execution/database.ts";
@@ -106,25 +107,52 @@ function workflowsIn(handle: ReadHandle, looker: Looker, projectId: StudioId<"pr
   return found;
 }
 
+function overviewIn(handle: ReadHandle, looker: Looker, projectId: StudioId<"project">): Overview {
+  const tasks = looker.tasksOf(projectId);
+  const workflows = workflowsIn(handle, looker, projectId);
+  const attempts = attemptsByTask(handle, projectId);
+  return {
+    tasks: inOrder([...tasks.values()]).map((task) => {
+      const own = attempts.get(task.taskId) ?? [];
+      const attempt = isAtRest(task) ? null : attemptIn(handle, own.at(-1));
+      return { task: listed(task, tasks), attempts: own.map(({ place }) => place.attemptId), limits: task.content.limits ?? null, next: task.content.limits ? shareOf(roomOf(task.content.limits, task.spent)) : null, attempt, workflow: workflows.get(task.taskId) ?? null, review: task.state === "review" && attempt ? reviewIn(handle, attempt.attemptId, task) : null };
+    }),
+    approvals: waitingCommands(handle, projectId).filter((one) => isOpen(handle, one)).map((one) => ({
+      ...one, number: handle.get<{ count: number }>("SELECT count(*) AS count FROM operations WHERE run_id = ? AND rowid <= (SELECT rowid FROM operations WHERE operation_id = ?)", one.runId, one.operationId)!.count,
+    })),
+  };
+}
+
 /** All tasks of a project with what is at work, what waits for the person and what became of it. */
 export async function readOverview({ studioRoot, projectId }: { studioRoot: string; projectId: StudioId<"project"> }): Promise<Overview> {
   if (!isId("project", projectId)) throw invalid([{ pointer: "/projectId", rule: "id.invalid" }], "ProjectId");
   await assertReader(studioRoot, projectId);
   const started = await startedAttempts(studioRoot);
-  return await keptExecution.read(studioRoot, (handle): Overview => {
+  return await keptExecution.read(studioRoot, (handle) => overviewIn(handle, lookerIn(handle, started), projectId)) ?? { tasks: [], approvals: [] };
+}
+
+/**
+ * The same of every project of this Studio, at one moment and in one read, for
+ * the person who owns it (M5-ADR-0075): no project may ask, nor anything that
+ * an attempt has started. One whose tasks are all at rest is not read, and has
+ * none here. Null for one of which something is damaged.
+ */
+export async function readOverviews(studioRoot: string): Promise<Map<StudioId<"project">, Overview | null>> {
+  assertOutsideAttempt();
+  const projects = await readProjects(studioRoot);
+  const started = await startedAttempts(studioRoot);
+  const nothing = (): Overview => ({ tasks: [], approvals: [] });
+  const found = await keptExecution.read(studioRoot, (handle) => {
     const looker = lookerIn(handle, started);
-    const tasks = looker.tasksOf(projectId);
-    const workflows = workflowsIn(handle, looker, projectId);
-    const attempts = attemptsByTask(handle, projectId);
-    return {
-      tasks: inOrder([...tasks.values()]).map((task) => {
-        const own = attempts.get(task.taskId) ?? [];
-        const attempt = isAtRest(task) ? null : attemptIn(handle, own.at(-1));
-        return { task: listed(task, tasks), attempts: own.map(({ place }) => place.attemptId), limits: task.content.limits ?? null, next: task.content.limits ? shareOf(roomOf(task.content.limits, task.spent)) : null, attempt, workflow: workflows.get(task.taskId) ?? null, review: task.state === "review" && attempt ? reviewIn(handle, attempt.attemptId, task) : null };
-      }),
-      approvals: waitingCommands(handle, projectId).filter((one) => isOpen(handle, one)).map((one) => ({
-        ...one, number: handle.get<{ count: number }>("SELECT count(*) AS count FROM operations WHERE run_id = ? AND rowid <= (SELECT rowid FROM operations WHERE operation_id = ?)", one.runId, one.operationId)!.count,
-      })),
-    };
-  }) ?? { tasks: [], approvals: [] };
+    const open = new Set(handle.all<{ project_id: string }>("SELECT DISTINCT project_id FROM tasks WHERE state NOT IN ('accepted', 'cancelled')").map((row) => row.project_id));
+    return projects.map(({ projectId }): [StudioId<"project">, Overview | null] => {
+      try {
+        return [projectId, open.has(projectId) ? overviewIn(handle, looker, projectId) : nothing()];
+      } catch (error) {
+        if (error instanceof StudioError && error.code === "INTEGRITY_FAILED") return [projectId, null];
+        throw error;
+      }
+    });
+  });
+  return new Map(found ?? projects.map(({ projectId }) => [projectId, nothing()]));
 }

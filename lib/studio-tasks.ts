@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import type { PublicError } from "@/packages/studio-core/src/protocol/errors";
 import type { KeepRequest } from "./studio-keep";
-import type { TaskRequest } from "./studio-tasks-child";
+import type { CountRequest, TaskRequest } from "./studio-tasks-child";
 import { StudioRequestError, studioErrorStatus } from "./studio-http";
 
 // Talks to lib/studio-tasks-child.ts (fork only, M4-ADR-0068), which does all
@@ -78,7 +78,7 @@ function rest(running: Running): void {
  * whole folders takes as long as it takes, and stops when `signal` says that
  * nobody waits any more.
  */
-export function askStudioTasks(request: TaskRequest | KeepRequest, file = program(), signal?: AbortSignal): Promise<string> {
+export function askStudioTasks(request: TaskRequest | KeepRequest | CountRequest, file = program(), signal?: AbortSignal): Promise<string> {
   if (!kept.running?.child.connected || kept.running.file !== file) kept.running = start(file);
   const { running } = kept;
   const id = kept.count += 1;

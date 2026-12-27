@@ -3843,6 +3843,18 @@ span.token.table {
   line-height: 14px;
   text-align: center;
 }
+/* Something new waits in another project (M5-ADR-0075): a dot at the foot of the icon, where no number stands. */
+.studio-elsewhere {
+  position: absolute;
+  bottom: 7px;
+  inset-inline-start: 21px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+[data-studio-button][data-mobile-toolbar-action] .studio-elsewhere, [data-mobile-toolbar-more] .studio-elsewhere { inset-inline-start: calc(50% + 5px); }
+html[data-skin="pixel"] .studio-elsewhere { border-radius: 0; }
 [data-studio-button][data-mobile-toolbar-action] .studio-waiting, [data-mobile-toolbar-more] .studio-waiting { inset-inline-start: 50%; }
 html[data-skin="pixel"] .studio-waiting { border-radius: 0; font-size: 12px; font-weight: 400; }
 /* Studio's button is there only while Studio is on (fork only). */

@@ -16,6 +16,10 @@ const PLANS = [
   [/harbour wall/, [write("wall.txt", "red\n"), DONE]],
   [/friendlier/, [write("hello.txt", "Good morning!\n"), DONE]],
   [/greeting/, [run("curl http://127.0.0.1:9/words"), write("hello.txt", "Hey.\n"), DONE]],
+  [/lantern/, [run("echo lit"), write("lantern.txt", "lit\n"), DONE]],
+  // For the pictures: one that asks, and one that goes on and on.
+  [/灯油/, [run("npm publish 灯油"), DONE]],
+  [/潮水/, [{ hang: true }]],
   [/钟/, [run("echo 叮"), write("bell.txt", "叮\n"), DONE]],
 ];
 

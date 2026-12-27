@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
 import type { NoteKind, NoteState } from "@/packages/studio-core/src/context/index";
@@ -8,7 +8,8 @@ import type { CatalogMemory } from "@/packages/studio-core/src/registry/index";
 import type { AppliedSkills, BindingChange, PreviewApplyOptions, ProjectPreview, SelectionOptions, SelectionTrial } from "@/packages/studio-core/src/project/index";
 import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
-import { readSessionHeader, resolveSessionPath } from "./session-reader";
+import { listAllSessions, readSessionHeader, resolveSessionPath } from "./session-reader";
+import { isExistingPathWithinRoots } from "./path-security";
 import { runContext } from "./studio-context";
 import { askStudioTasks, endStudioTasks } from "./studio-tasks";
 import type { KeepOrder, KeepQuery } from "./studio-keep";
@@ -104,6 +105,7 @@ const REQUESTS = {
     strict({ cwd: Text, action: Type.Literal("create"), name: Text }),
     strict({ cwd: Text, action: Type.Union([Type.Literal("register"), Type.Literal("recover")]) }),
   ])),
+  projects: Compile(Type.Union([strict({ action: Type.Union([Type.Literal("counts"), Type.Literal("list")]) }), strict({ action: Type.Literal("open"), project: Id })])),
   // `apply` has to be said: a request that forgot it must not write.
   bind: Compile(strict({
     cwd: Text, resource: Key, apply: Type.Boolean(),
@@ -255,6 +257,32 @@ export async function changeStudioProject(settings: StudioSettings, body: unknow
   const { status, project: { projectId }, previousRoot } = await (request.action === "create" ? core.createProject({ studioRoot, root, name: request.name }) : core.registerProject({ studioRoot, root }));
   // Where it was before is a path, so only whether it was.
   return { status, projectId, wasElsewhere: previousRoot !== null && status === "changed" };
+}
+
+/** `new`: Pi Web may not look into its folder until the person opens it. */
+export interface NamedProject { id: string; name: string; state: "ready" | "new" | "gone" | "unreadable" }
+
+/** All projects of this Studio (M5-ADR-0075), which no route for one of them tells of. */
+export async function studioProjects(settings: StudioSettings, body: unknown): Promise<StudioAnswer> {
+  const request = parse(REQUESTS.projects, body);
+  const { core, catalog: { studioRoot } } = await openStudio(settings);
+  if (request.action === "counts") return { body: await askStudioTasks({ counts: true, studioRoot }) };
+  const projects = await core.listProjects(studioRoot);
+  if (request.action === "open") {
+    const found = projects.find(({ projectId }) => projectId === request.project);
+    if (!found || found.state === "gone") throw new core.StudioError("NOT_FOUND_OR_DENIED", {});
+    return { body: { cwd: await folderAsKnown(found.root) } };
+  }
+  const allowed = await getAllowedFileRoots();
+  return { body: projects.map(({ projectId: id, name, root, state }): NamedProject => (
+    // One that does not say its name is known by that of its folder.
+    { id, name: name ?? basename(root), state: state === "there" ? isExistingPathWithinRoots(root, allowed) ? "ready" : "new" : state }
+  )) };
+}
+/** As the chats that ran there spell it: with another spelling Pi Web would take it for another folder. */
+async function folderAsKnown(root: string): Promise<string> {
+  const known = new Set((await listAllSessions()).map(({ cwd }) => cwd));
+  return known.has(root) ? root : [...known].find((cwd) => orNull(() => realpathSync(cwd)) === root) ?? root;
 }
 
 // Resources

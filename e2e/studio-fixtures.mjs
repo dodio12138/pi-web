@@ -1,5 +1,6 @@
 // A Studio with something of everything, for looking at the Studio tab: made
 // with the package itself, all of it synthetic (docs/agents/studio.md).
+import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -138,6 +139,14 @@ export async function selectPassage(page, text, { isTouch = false } = {}) {
 export function writeModels(agentDir) {
   mkdirSync(agentDir, { recursive: true });
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { e2e: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "e2e", models: [{ id: "none", name: "None" }] } } }));
+}
+
+/** Nothing in here reaches out of the screen, and everything to press is for a finger. */
+export async function fitsPhone(root) {
+  const wide = await root.evaluate((element) => [...element.querySelectorAll("*")].filter((one) => one.getClientRects().length > 0 && one.getBoundingClientRect().right > window.innerWidth + 1).map((one) => String(one.className)));
+  assert.deepEqual(wide, [], "nothing reaches out of the screen");
+  const low = await root.locator("button:visible, a:visible").evaluateAll((all) => all.filter((one) => one.getBoundingClientRect().height < 41).map((one) => one.textContent || one.ariaLabel));
+  assert.deepEqual(low, [], "everything to press is for a finger");
 }
 
 /** Opens Studio by touch. The toolbar's menu closes when the session has arrived, which may be just after it was opened; then it is opened again. */

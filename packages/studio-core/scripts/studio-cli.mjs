@@ -16,7 +16,7 @@ import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, lookAtFiles, openDiskStore, openRelease, previewPublish, publishDraft, publishFiles, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
-import { addSelection, adoptProject, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, recoverProject, trySelection, unbindResource } from "../src/project/index.ts";
+import { addSelection, adoptProject, applyPlan, bindResource, exportProject, importProject, listProjects, locateProject, previewApply, previewExport, previewImport, recoverProject, trySelection, unbindResource } from "../src/project/index.ts";
 import {
   MAX_HITS, NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, assignSession, backupContext, beginNewLog, deleteNote, deleteSession, listSessions, planContext, readEntryText, readGraph, readNotes, readRecorded, recordSession, removeSession, restoreContext,
   reviseNote, searchSessions, upgradeContext,
@@ -1484,8 +1484,10 @@ const COMMANDS = {
     operands: 0, needs: ["studio"], may: [],
     async run(_, { studio }) {
       const grants = await readGrants(studio);
-      const projects = await readProjects(studio);
-      return { code: 0, json: { projects, grants }, lines: projects.length > 0 ? [...projects.map(projectLine), ...grants.map(grantLine)] : ["No project is registered."] };
+      const found = new Map((await listProjects(studio)).map(({ projectId, name, state }) => [projectId, { name, state }]));
+      const projects = (await readProjects(studio)).map((project) => ({ ...project, ...found.get(project.projectId) }));
+      const line = (project) => `${projectLine(project)}  ${project.state === "there" ? oneLine(project.name) : project.state === "gone" ? "(not there)" : "(cannot be read)"}`;
+      return { code: 0, json: { projects, grants }, lines: projects.length > 0 ? [...projects.map(line), ...grants.map(grantLine)] : ["No project is registered."] };
     },
   },
   "project grant": {

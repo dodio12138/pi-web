@@ -31,7 +31,7 @@ import { AgentSessionPanel, sessionTitle } from "./AgentSessionPanel";
 import { DebugPanelBoundary } from "./DebugPanelBoundary";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { AtlasPanel } from "./atlas/AtlasPanel";
-import { STUDIO_TAB_ID, askStudio, useHasTasks, useStudioTab, useWaitingTasks } from "./studio/studio-tab";
+import { STUDIO_TAB_ID, askStudio, useHasTasks, useNewElsewhere, useStudioTab, useWaitingTasks } from "./studio/studio-tab";
 import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
 import { useTheme } from "@/hooks/useTheme";
@@ -2001,6 +2001,19 @@ export function AppShell() {
   const hasStudioTasks = useHasTasks(studioCwd);
   const studioSessionId = selectedSession?.id;
   const studioWaiting = useWaitingTasks(studioCwd, { isOn: studio.isOn, isShown: rightPanelOpen && activeFileTabId === STUDIO_TAB_ID });
+  const hasStudioNews = useNewElsewhere(studioCwd, studio.isOn);
+  const studioLabel = [studioWaiting > 0 ? translate("studio.tasksWaiting", { count: studioWaiting }) : translate("studio.label"), ...(hasStudioNews ? [translate("studio.projects.news")] : [])].join(". ");
+  /** Another project of the Studio: the chat that was open there last, or a new one. Its folder is opened as any that a person picks. */
+  const openStudioProject = async (cwd: string) => {
+    const response = await fetch("/api/cwd/validate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd }) });
+    const target = await response.json().catch(() => ({})) as { cwd?: string; projectKey?: string; projectRoot?: string; error?: string };
+    if (!target.cwd || !target.projectKey) throw new Error(target.error ?? `HTTP ${response.status}`);
+    const lastId = getLastOpenSession(target.projectKey);
+    // One that ran in another work tree of the repository would lead to another folder.
+    const last = sessionCatalog.find((session) => session.id === lastId && (runFolderOf(session.cwd)?.project ?? session.cwd) === target.cwd);
+    if (last) handleSelectSession(last);
+    else sidebarControlRef.current?.startNewSessionIn({ cwd: target.cwd, projectKey: target.projectKey, projectRoot: target.projectRoot });
+  };
   const openStudioChat = (sessionId: string, entryId: string | null) => {
     const session = sessionCatalog.find((item) => item.id === sessionId);
     if (!session) return false;
@@ -2596,8 +2609,8 @@ export function AppShell() {
             type="button"
             data-studio-button
             onClick={handleOpenStudio}
-            title={studioWaiting > 0 ? translate("studio.tasksWaiting", { count: studioWaiting }) : translate("studio.label")}
-            aria-label={studioWaiting > 0 ? translate("studio.tasksWaiting", { count: studioWaiting }) : translate("studio.label")}
+            title={studioLabel}
+            aria-label={studioLabel}
             aria-pressed={studioOpen && rightPanelOpen && activeFileTabId === STUDIO_TAB_ID}
             style={{
               display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
@@ -2617,6 +2630,7 @@ export function AppShell() {
               <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" />
             </svg>
             {studioWaiting > 0 && <span className="studio-waiting" aria-hidden="true">{studioWaiting}</span>}
+            {hasStudioNews && <span className="studio-elsewhere" aria-hidden="true" />}
             {!mobile && <span className="top-bar-label">{translate("studio.label")}</span>}
           </button>
         )}
@@ -3045,7 +3059,7 @@ export function AppShell() {
                   type="button"
                   onClick={handleMobileToolbarMoreToggle}
                   title={moreControlsLabel}
-                  aria-label={studioWaiting > 0 && !mobileToolbarMoreOpen ? `${moreControlsLabel}. ${translate("studio.tasksWaiting", { count: studioWaiting })}` : moreControlsLabel}
+                  aria-label={(studioWaiting > 0 || hasStudioNews) && !mobileToolbarMoreOpen ? `${moreControlsLabel}. ${studioLabel}` : moreControlsLabel}
                   aria-controls="mobile-toolbar-actions"
                   aria-expanded={mobileToolbarMoreOpen}
                   data-mobile-toolbar-more="true"
@@ -3071,6 +3085,7 @@ export function AppShell() {
                   )}
                   {/* Studio's own button is behind this one until it is opened (fork only). */}
                   {studioWaiting > 0 && !mobileToolbarMoreOpen && <span className="studio-waiting" aria-hidden="true">{studioWaiting}</span>}
+                  {hasStudioNews && !mobileToolbarMoreOpen && <span className="studio-elsewhere" aria-hidden="true" />}
                 </button>
               )}
               {!isNarrowMobile && renderChatToolbarActions(true)}
@@ -3665,7 +3680,7 @@ export function AppShell() {
           )}
           {studioOpen && (
             <div hidden={activeFileTabId !== STUDIO_TAB_ID} style={{ width: "100%", height: "100%" }}>
-              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={studioCwd} sessionId={studioRun ? null : selectedSession?.id ?? null} isRun={studioRun !== null} onOpenChat={openStudioChat} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} chat={studioChat} />
+              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={studioCwd} sessionId={studioRun ? null : selectedSession?.id ?? null} isRun={studioRun !== null} onOpenChat={openStudioChat} onOpenProject={openStudioProject} hasNews={hasStudioNews} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} chat={studioChat} />
             </div>
           )}
           {terminalTabs.map((tab) => (

@@ -56,7 +56,7 @@ const WORKFLOW_COMMANDS = { show: (id) => [id], continue: (id) => [id, "--apply"
 /** Asked for by whoever was given the fence of an attempt, or a workflow to drive, and not for a project. */
 const RUNNERS = ["driveWorkflow", "endAttempt", "renewLease", "runAttempt", "startAttempt"];
 /** Take no reader: the person at the machine runs them. */
-const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
+const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "readOverviews", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
 const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree", "restore", "upgrade"];
 /** Of a whole project, or of no Studio at all. */
 const OTHERS = ["createTask", "doOnce", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "orderTasks", "readOverview", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];

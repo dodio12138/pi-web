@@ -48,6 +48,17 @@
 .studio-header > .studio-width, .studio-footer > .studio-width { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .studio-header > .studio-width { height: 48px; }
 .studio-footer > .studio-width { min-height: 52px; padding-top: 8px; padding-bottom: 8px; }
+/* Whose tab this is, above the views, and the way to the others (M5-ADR-0075). */
+.studio-header > .studio-width.is-switch { justify-content: flex-start; height: auto; padding-top: 6px; margin-bottom: -4px; }
+.studio-header .studio-switch { flex: 0 1 auto; gap: 6px; font-weight: 600; min-height: var(--studio-target); margin-inline-start: -8px; padding: 0 8px; }
+.studio-switch .studio-chevron { flex-shrink: 0; color: var(--text-dim); rotate: 90deg; }
+.studio-switch[aria-expanded="true"] .studio-chevron { rotate: -90deg; }
+.studio-news { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.studio-here { display: inline-flex; flex-shrink: 0; width: 15px; color: var(--accent); }
+.studio-row-main[aria-disabled="true"] .studio-name { color: var(--text-dim); }
+.studio-at-work > :first-child { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.studio-at-work { flex-shrink: 0; }
+.studio-count.is-loud { flex-shrink: 0; background: var(--accent); color: var(--accent-contrast); }
 .studio-segments { display: flex; flex-shrink: 0; align-items: stretch; height: 32px; border: 1px solid var(--border); border-radius: 7px; }
 .studio-segments button {
   position: relative;
@@ -504,7 +515,7 @@ textarea.studio-input.is-tall { min-height: 92px; }
 /* Pixel HUD skin (app/skin-pixel.css). Its font has one size, 12px: any other,
    and any made-up bold, smears the strokes of Chinese into each other. */
 html[data-skin="pixel"] .studio-panel, html[data-skin="pixel"] .studio-panel * { font-size: 12px; font-weight: 400; }
-html[data-skin="pixel"] .studio-run-bar button { border-radius: 0; }
+html[data-skin="pixel"] .studio-run-bar button, html[data-skin="pixel"] .studio-news, html[data-skin="pixel"] .studio-count.is-loud { border-radius: 0; }
 html[data-skin="pixel"] .studio-panel :is(button, input, textarea, select, pre):focus-visible, html[data-skin="pixel"] .studio-search:focus-within { outline: 1px solid var(--hud-green); }
 html[data-skin="pixel"] .studio-panel .studio-search input:focus-visible { outline: none; }
 /* Square lamps, and the ruled gauge of the skin's sliders. */
