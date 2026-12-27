@@ -190,7 +190,7 @@ export function StudioTasks({ cwd, project, isLocked, onPreview, place, isShown,
       </Scroller>
       {isListShown && choice.tasks.length > 0 && (
         <footer className="studio-footer"><div className="studio-width">
-          <div className="studio-footer-status" role="status">{choice.tasks.length > MOST_TASKS ? <span className="studio-error">{t("studio.error.tooLarge")}</span> : <><span>{t("studio.put.chosen", { count: choice.chosen.size })}</span>{choice.along.size > 0 && <span>{t("studio.select.alongCount", { count: choice.along.size })}</span>}</>}</div>
+          <div className="studio-footer-status studio-verdict" role="status">{choice.tasks.length > MOST_TASKS ? <span className="studio-error">{t("studio.error.tooLarge")}</span> : <><span>{t("studio.put.chosen", { count: choice.chosen.size })}</span>{choice.along.size > 0 && <span>{t("studio.select.alongCount", { count: choice.along.size })}</span>}</>}</div>
           <div className="studio-footer-buttons">
             <ConfigButton variant="primary" data-studio-focus="tasks-next" aria-disabled={choice.tasks.length > MOST_TASKS} onClick={() => {
               if (choice.tasks.length > MOST_TASKS) return;

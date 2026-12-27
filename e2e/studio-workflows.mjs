@@ -63,7 +63,8 @@ export async function workflowsPath({ page, base, folders, tabTo, browser }) {
   await press(box(HALF), "Space");
   assert.equal(await box(HALF).isChecked(), false);
   await press(box(NETS), "Space");
-  await said(`for ${NETS}`);
+  // Each name in a sentence has a direction of its own, by marks that nobody sees.
+  await said(new RegExp(`for .?${NETS}`));
   await said("Comes along: 1");
   assert.equal(await box(PIER).evaluate((element) => element.indeterminate), true);
   await press(box(BUOY), "Space");
@@ -78,7 +79,7 @@ export async function workflowsPath({ page, base, folders, tabTo, browser }) {
     assert.ok(order.indexOf(PIER) === 0 && order.indexOf(NETS) > 0 && order.length === 3, order.join());
   };
   await isTogether();
-  await said(`after ${PIER}`);
+  await said(new RegExp(`after .?${PIER}`));
   await visible(panel.locator(".studio-command", { hasText: "test -f pier.txt" })).waitFor();
   await said("3× · 90 min · 1.5M tokens");
   await page.reload();

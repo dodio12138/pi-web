@@ -1,6 +1,6 @@
 # M6-ADR-0079 几件任务一起开始，和工作流资源
 
-- 状态：Proposed
+- 状态：Accepted
 - 日期：2026-12-27
 - 适用版本：Studio V1.0 / M6，ST-607；schemaVersion 1，`execution.sqlite` 仍是第 7 版，发布的格式没有变
 
