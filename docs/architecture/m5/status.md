@@ -56,3 +56,11 @@ Gate（规范第 28 节）：完整的端到端测试；兼容 Pi 自己的会�
 ## 第 0 步：合并上游
 
 合并 `7e668475`（50 个提交），Pi SDK 从 1.11.0 到 1.12.0，核对见 [host-capabilities.md](../m0/host-capabilities.md) 第 15 节。冲突三处：`MermaidBlock.tsx` 用上游新的 `useHighlightTurn`，保留这边的代码折叠；`sessions.md`、`sidebar-actions.test.mjs` 两边的内容都留下。
+
+全量 5750 项（内存盘上的副本）：两个 Node 各通过 5682、失败 2、跳过 66。跳过的多数需要求解程序，副本里当时没有；放进去以后单独重跑，没有失败也没有跳过。失败的：
+
+- 侧栏菜单的测试按位置找分隔线，两边各加了一项以后位置变了，改了测试。
+- Node 22：重新运行的检查刚结束的一瞬间，回答说有结果，又说还在检查。现在结果出来就不再说。改后重跑 3 次通过。
+- Node 25：已知的 `lib/plantuml.test.mjs`。
+
+改正以后没有再跑一次全量；受影响的 170 项、`next build` 和 `e2e/studio.mjs` 都通过。

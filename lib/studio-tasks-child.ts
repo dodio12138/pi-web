@@ -72,7 +72,7 @@ export interface TaskRow {
   waitsFor: { title: string | null; reason: Wait["reason"] }[];
   /** The last attempt. `since`: when it began. `end`: how it ended. */
   attempt: null | { id: string; number: number; since: string | null; end: { outcome: RunOutcome | null; reason: string | null } | null; use: { minutes: number; ofMinutes: number; tokens: number; ofTokens: number; /** Requests of which nobody knows what they used. */ unknown: number } };
-  /** The person has had a check run once more, by itself. */
+  /** The person has had a check run once more, by itself, and its end is not known yet. */
   isChecked: boolean;
   /** What one more attempt may use. */
   next: Amounts | null;
@@ -198,7 +198,7 @@ async function list({ studioRoot, projectId }: At): Promise<TasksView> {
     const isOver = !workflow?.isCurrent || ["done", "stopped", "cancelled"].includes(workflow.state);
     const until = attempt?.endedAt ? Date.parse(attempt.endedAt) : now;
     return {
-      id: task.taskId, title: task.title, revision: task.revision, moment, why, waits: isWaiting(moment), lacks: task.lacks, waitsFor: task.waitsFor.map(({ title, reason }) => ({ title, reason })), isChecked, next,
+      id: task.taskId, title: task.title, revision: task.revision, moment, why, waits: isWaiting(moment), lacks: task.lacks, waitsFor: task.waitsFor.map(({ title, reason }) => ({ title, reason })), isChecked: isChecked && moment === "checking", next,
       attempt: attempt && {
         id: attempt.attemptId, number: attempt.number, since: attempt.startedAt, end: attempt.endedAt === null ? null : { outcome: attempt.outcome, reason: attempt.reason },
         use: { minutes: attempt.startedAt === null ? 0 : Math.max(0, until - Date.parse(attempt.startedAt) - attempt.waitedMs) / 60_000, ofMinutes: attempt.minutes, tokens: attempt.requests.tokens, ofTokens: attempt.tokens, unknown: attempt.requests.unknown },
