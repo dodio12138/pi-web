@@ -91,7 +91,7 @@ function isNotHigher(version: string, last: string): boolean {
   return at < 0 ? !version.includes("-") && !last.includes("-") : one[at] < other[at];
 }
 
-export function stateOf(look: KeepLook, { said, without }: Pick<KeepDraft, "said" | "without">): KeepState {
+export function stateOf(look: KeepLook, { id, said, without }: Pick<KeepDraft, "id" | "said" | "without">): KeepState {
   const out = new Set(without);
   const stays = ({ path }: { path: string }) => !out.has(path);
   const entries = look.entries.filter(stays);
@@ -101,11 +101,18 @@ export function stateOf(look: KeepLook, { said, without }: Pick<KeepDraft, "said
   const isOtherShape = look.gone.length > 0 || look.entries.some(({ path }) => (look.changes[path] === "added") !== out.has(path));
   const words = { ...look.words, ...(look.next ? { version: isOtherShape ? look.next.minor : look.next.patch } : {}), ...said, ...(look.last ? { kind: look.last.words.kind } : {}) };
   if (words.kind === "skill") words.entry = "SKILL.md";
+  // A name without a Latin letter gives none. Nobody has to make one up: it only names a folder.
+  words.slug ??= `${words.kind ?? "item"}-${id.slice(-4)}`;
   if (words.licenseFile && !there.has(words.licenseFile)) words.licenseFile = null;
-  const isEntry = words.entry !== null && (there.has(words.entry) || (words.kind === "asset" && files.some((file) => isBelow(file, words.entry!))));
+  const isThere = (path: string | null) => path !== null && (there.has(path) || (words.kind === "asset" && files.some((file) => isBelow(file, path))));
+  // A pack of pictures begins nowhere, so nobody is asked: the folder that all of it is in, or the first file.
+  if (words.kind === "asset" && !isThere(words.entry) && files.length > 0) {
+    const [top, ...inside] = files[0].split("/");
+    words.entry = inside.length > 0 && files.every((file) => isBelow(file, top)) ? top : files[0];
+  }
   const version = words.version?.trim() ?? "";
   const missing = ([
-    ["files", files.length === 0], ["kind", !words.kind], ["name", !words.name?.trim()], ["description", !words.description?.trim()], ["entry", files.length > 0 && words.kind !== null && !isEntry], ["slug", !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(words.slug ?? "")],
+    ["files", files.length === 0], ["kind", !words.kind], ["name", !words.name?.trim()], ["description", !words.description?.trim()], ["entry", files.length > 0 && words.kind !== null && !isThere(words.entry)], ["slug", !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(words.slug ?? "")],
     ["version", !VERSION.test(version)], ["higher", VERSION.test(version) && look.last !== null && isNotHigher(version, look.last.words.version)],
   ] as const).flatMap(([name, isMissing]) => (isMissing ? [name] : []));
   const isSame = look.last !== null && !look.last.isOtherwise && look.gone.length === 0 && Object.keys(look.changes).every((path) => out.has(path) && look.changes[path] === "added")

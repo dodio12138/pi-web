@@ -35,9 +35,11 @@ test("ST-505: a folder that is picked stands for all in it", () => {
 test("ST-505, U02: all that is missing is known at once, and what stands in the way goes with its file", () => {
   assert.deepEqual(missing(look()), []);
   const bare = look({ words: { ...look().words, kind: null, name: " ", description: null, slug: null, version: "1", entry: null } });
-  assert.deepEqual(missing(bare), ["kind", "name", "description", "slug", "version"]);
-  assert.deepEqual(missing(bare, { said: { kind: "asset", name: "N", description: "d", slug: "n-1", version: "1.0.0" } }), ["entry"]);
-  for (const [entry, kind, result] of [["b", "asset", []], ["b", "knowledge", ["entry"]], ["b/c.md", "knowledge", []], ["none", "asset", ["entry"]]]) assert.deepEqual(missing(look(), { said: { entry, kind } }), result, `${kind} ${entry}`);
+  assert.deepEqual(missing(bare), ["kind", "name", "description", "version"], "a short name is never asked for");
+  assert.deepEqual(missing(bare, { said: { kind: "asset", name: "N", description: "d", version: "1.0.0" } }), []);
+  for (const [entry, kind, result] of [["b", "asset", []], ["b", "knowledge", ["entry"]], ["b/c.md", "knowledge", []], ["none", "asset", []]]) assert.deepEqual(missing(look(), { said: { entry, kind } }), result, `${kind} ${entry}`);
+  const pack = (...paths) => stateOf(look({ entries: paths.map((path) => file(path)), words: { ...look().words, kind: "asset", slug: null, entry: null } }), newKeepDraft({ id: "res_00000000-0000-4000-8000-00000000beef" })).words;
+  assert.deepEqual([pack("a.png", "b/c.png").entry, pack("b/a.png", "b/c/d.png").entry, pack("a.png").entry, pack("a.png").slug], ["a.png", "b", "a.png", "asset-beef"], "a pack begins with its folder or its first file");
   assert.deepEqual(missing(look(), { said: { kind: "skill", entry: "a.md" } }), [], "a Skill begins with one file only");
   assert.deepEqual(missing(look(), { without: ["SKILL.md"] }), ["entry"]);
   assert.deepEqual(missing(look(), { without: ["SKILL.md", "a.md", "b/c.md"] }), ["files"]);

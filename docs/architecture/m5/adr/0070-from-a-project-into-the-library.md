@@ -1,6 +1,6 @@
 # M5-ADR-0070 从项目放进资源库
 
-- 状态：Proposed
+- 状态：Accepted
 - 日期：2026-12-27
 - 适用版本：Studio V1.0 / M5，ST-505；schemaVersion 1
 

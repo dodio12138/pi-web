@@ -418,6 +418,7 @@ textarea.studio-input.is-tall { min-height: 92px; }
 .studio-choices.is-wrapping { flex-shrink: 1; max-width: 100%; }
 .studio-choices.is-wrapping button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .studio-choices button:has(> .studio-kind) { display: inline-flex; align-items: center; gap: 6px; }
+.studio-choices button:hover .studio-kind { color: inherit; }
 .studio-put-from { gap: 2px 12px; font-size: 12px; line-height: 20px; }
 .studio-put-footer > .studio-width { flex-wrap: wrap; }
 .studio-put-go { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-inline-start: auto; }

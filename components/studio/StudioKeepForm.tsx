@@ -154,7 +154,6 @@ function InTheWay({ problems, files, onLeaveOut }: { problems: readonly Said[]; 
 function Words({ look, state: { words, files }, id, field, wrong, onSay }: { look: KeepLook; state: KeepState; id: string; field: (name: Missing) => object; wrong: (name: Missing) => ReactNode; onSay: (words: Partial<KeepWords>) => void }) {
   const { t } = useI18n();
   const canBeSkill = look.entries.some(({ path }) => path === "SKILL.md");
-  const tops = words.kind === "asset" ? [...new Set(files.flatMap((path) => (path.includes("/") ? [path.slice(0, path.indexOf("/"))] : [])))].sort() : [];
   const kinds = KINDS.filter((kind) => kind !== "skill" || canBeSkill);
   return (
     <>
@@ -177,12 +176,11 @@ function Words({ look, state: { words, files }, id, field, wrong, onSay }: { loo
         <textarea id={`${id}-description-field`} className="studio-input is-wide" dir="auto" rows={2} maxLength={4096} value={words.description ?? ""} {...field("description")} onChange={(event) => onSay({ description: event.target.value })} />
         {wrong("description")}
       </section>
-      {words.kind !== null && words.kind !== "skill" && files.length > 1 && (
+      {words.kind === "knowledge" && files.length > 1 && (
         <section className="studio-field">
           <label htmlFor={`${id}-entry-field`}>{t("studio.put.entry")}</label>
           <select id={`${id}-entry-field`} className="studio-input is-wide is-mono" dir="ltr" value={words.entry ?? ""} {...field("entry")} onChange={(event) => onSay({ entry: event.target.value })}>
             <option value="" disabled hidden />
-            {tops.map((path) => <option key={`${path}/`} value={path}>{seenName(path)}/</option>)}
             {files.map((path) => <option key={path} value={path}>{seenName(path)}</option>)}
           </select>
           {wrong("entry")}
@@ -191,7 +189,7 @@ function Words({ look, state: { words, files }, id, field, wrong, onSay }: { loo
       {look.words.slug === null && (
         <section className="studio-field">
           <label htmlFor={`${id}-slug-field`}>{t("studio.put.slug")}</label>
-          <input id={`${id}-slug-field`} className="studio-input is-mono" dir="ltr" maxLength={64} spellCheck={false} autoCapitalize="off" autoCorrect="off" placeholder="ship-sprites" value={words.slug ?? ""} {...field("slug")} onChange={(event) => onSay({ slug: event.target.value })} />
+          <input id={`${id}-slug-field`} className="studio-input is-mono" dir="ltr" maxLength={64} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={words.slug ?? ""} {...field("slug")} onChange={(event) => onSay({ slug: event.target.value })} />
           {wrong("slug")}
         </section>
       )}

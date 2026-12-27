@@ -143,11 +143,11 @@ export async function libraryPath({ page, base, place, studioRoot, folders: [fir
   await named("素材").tap();
   await named("放进资源库").tap();
   await small.getByText("写一句做什么用").waitFor();
-  assert.equal(await small.getByRole("alert").count(), 3, "what it is for, where it begins, and its short name");
+  assert.equal(await small.getByRole("alert").count(), 1, "what it is for, which nobody else can say");
+  assert.match(await small.getByLabel("简称").inputValue(), /^asset-[0-9a-f]{4}$/);
   await phone.waitForFunction(() => document.activeElement?.getAttribute("data-put") === "description");
   await fits("asking");
   await small.getByLabel("做什么用").fill("船和灯");
-  await small.getByLabel("从哪个文件开始").selectOption("船.png");
   await small.getByLabel("简称").fill("ships-and-lamps");
   await named("放进资源库").tap();
   await named("加入项目").waitFor();
