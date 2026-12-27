@@ -71,6 +71,8 @@ export async function linksPath({ page, base, tabTo, browser }) {
   await said(`“${LAMPS}” waits for this one already.`);
   await press(button(`Remove: ${LAMPS}`));
   await press(button("Save"));
+  // The form has the same button; this one is the page's.
+  await said("Ready to begin");
 
   // Done by Pi, whose chat opens beside the task, to be read and nothing else.
   await press(button("Begin…"));
