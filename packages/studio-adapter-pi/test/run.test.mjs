@@ -196,7 +196,7 @@ test("ACTUAL ST-403, RT02: the command line shows, starts and stops a run, whose
   assert.match(await run(1, "run", attempt.attemptId, "--model", "one"), /Pi knows no model with this name/);
   assert.match(await run(1, "run", attempt.attemptId, "--model", "bare/one"), /Pi has no credentials for bare/);
   const preview = await run(0, "run", attempt.attemptId, "--model", "stub/one");
-  for (const part of [/costs money all the same/, /100 minutes and 1000000 tokens/, /It runs the commands of the task's criteria without asking\./, /through them it can run anything, with all your rights and without a question/, /Before any other command it asks you, and waits up to 24 hours/, /This is no sandbox/, /Studio neither reads nor stores them/, / {2}\| # Your task/, /--model stub\/one --studio <root> --apply/, /no model was asked, and nothing was written/]) assert.match(preview, part);
+  for (const part of [/costs money all the same/, /100 minutes and 1000000 tokens/, /It runs the commands of the task's criteria without asking\./, /through them it can run anything, with all your rights and without a question/, /Before any other command it asks you, and waits up to 24 hours/, /This is no sandbox/, /Studio neither reads nor stores them/, / {2}\| # Your task/, /--model=stub\/one --studio <root> --apply/, /no model was asked, and nothing was written/]) assert.match(preview, part);
   assert.ok(!preview.includes("synthetic\""));
   assert.deepEqual([requests.length, (await look(attempt.attemptId)).run], [0, null]);
   // By a command of its own, which ends right away. The run goes on.

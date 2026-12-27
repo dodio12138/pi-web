@@ -37,11 +37,14 @@ function onLinux(name, megabytes) {
   for (const one of [path, aside]) chmodSync(one, 0o555);
   asRoot("mount", "-t", "tmpfs", "-o", `size=${megabytes}m,mode=0777,uid=${process.getuid()},gid=${process.getgid()}`, "tmpfs", path);
   asRoot("mount", "--make-private", path);
+  // Private, or Linux makes each mount of the one place at the other as well, and taking one away leaves another below it.
+  const at = (place, ...how) => { asRoot("mount", ...how, place); asRoot("mount", "--make-private", place); };
+  at(aside, "--bind", path);
   let isAway = false;
-  const back = () => { if (isAway) asRoot("mount", "--bind", aside, path); isAway = false; asRoot("mount", "-o", "remount,rw", path); };
+  const back = () => { if (isAway) at(path, "--bind", aside); isAway = false; asRoot("mount", "-o", "remount,rw", path); };
   return {
     path: realpathSync(path), back,
-    leave: () => { asRoot("mount", "--bind", path, aside); asRoot("umount", "-l", path); isAway = true; },
+    leave: () => { asRoot("umount", "-l", path); isAway = true; },
     readOnly: () => asRoot("mount", "-o", "remount,ro", path),
     detach: () => { for (const one of [path, aside]) { try { for (;;) asRoot("umount", "-l", one); } catch { /* Nothing is mounted there any more. */ } rmdirSync(one); } },
   };

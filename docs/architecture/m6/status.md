@@ -265,6 +265,6 @@ NOT RUN：真实的模型、真实的 Studio。没有人试用过。
 
 审查者没有看的，原话：“No route was called, nothing was run against a hostile .git, a hostile .studio or real shells. Not read, or only in part: context/, workflows.ts, workflow-driver.ts, runs.ts, commands.ts, processes.ts, the Pi adapter, the search index, StudioTask*.tsx. The review was stopped early by a safety filter.” 所以这不是一次完整的安全检查。
 
-同一轮改正的测试：“拔掉磁盘”在 Linux 上说“已发布”，因为测试的挂载点自己能写，记录写到了下面的文件夹里；现在和真的挂载点一样不能写。浏览器脚本里有一个项目早就被移走，体检说得对，脚本改成只等这一条。
+同一轮改正的测试：“拔掉磁盘”在 Linux 上说“已发布”，因为测试的盘从第二次起并没有拔掉：Linux 把一处的挂载也照样做在另一处，卸掉一层下面还有一层。现在两处的挂载互不相干。浏览器脚本里有一个项目早就被移走，体检说得对，脚本改成只等这一条。
 
 NOT RUN：`next build`、浏览器、全量、Linux、Node 22（要在 GitHub 上跑）；真实的断电、网络盘、Windows、真实的 Studio。没有人试用过。
