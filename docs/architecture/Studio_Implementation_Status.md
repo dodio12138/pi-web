@@ -26,7 +26,7 @@
 
 M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。M0 和 M1 的 Linux CI 都已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：M5 已接受。M6 的 ST-601，备份和恢复（[m6/status.md](m6/status.md)）。每次恢复先核查实际 git 状态。
+**下一动作**：M5 已接受。M6 的 ST-606，组合包和模板的画面（[m6/status.md](m6/status.md)）。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
