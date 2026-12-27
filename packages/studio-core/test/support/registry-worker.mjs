@@ -1,7 +1,7 @@
 // A process that makes drafts, changes sources, releases, lifecycles, project.yaml and the files of a project, searches, opens releases, and runs whole commands; see
 // startWorker() in databases.mjs. `stopAt` is the number of the disk step before
 // which it reports the step's name and stands still, to be killed there.
-// `stopAtCommit` does so before the first commit to a database.
+// `stopAtCommit` does so before the first commit to a database, or before that of this number.
 import { existsSync, writeSync } from "node:fs";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
@@ -26,8 +26,9 @@ if (stopAt !== undefined) {
 }
 if (stopAtCommit) {
   const { exec } = DatabaseSync.prototype;
+  let commits = 0;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === "COMMIT") stop("commit");
+    if (sql === "COMMIT" && ++commits === Number(stopAtCommit)) stop("commit");
     return exec.call(this, sql);
   };
 }

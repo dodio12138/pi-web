@@ -17,6 +17,7 @@ import { doctorPath } from "./studio-doctor.mjs";
 import { createStudio, longChat, passageChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
 import { PASSAGES, linksPath } from "./studio-links.mjs";
+import { oldPath } from "./studio-old.mjs";
 import { projectsPath } from "./studio-projects.mjs";
 import { selectFolders, selectPath } from "./studio-select.mjs";
 import { shotFolders, studioShots } from "./studio-shots.mjs";
@@ -388,6 +389,8 @@ try {
   await panel.getByText("other is not a project yet.").waitFor();
   assert.equal(await panel.getByText("Hero pack").count(), 0);
 
+  await oldPath({ page, base, agentDir, studioRoot, after: (work) => atEnd.push(work), tabTo, browser });
+
   // Off again: the tab goes with it.
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
   await page.getByRole("switch", { name: "Use Studio" }).click();
@@ -402,7 +405,7 @@ try {
   await page?.screenshot({ path: join(artifacts, "studio-failure.png") }).catch(() => {});
 } finally {
   // Also after a failure, which may be seen there.
-  if (forShots && browser) await studioShots({ browser, base, place, agentDir, studioRoot, folders: forShots, to: join(root, "test-results/studio-shots") }).catch((error) => { console.warn(`Pictures: ${error.message}`); });
+  if (forShots && browser) await studioShots({ browser, base, place, agentDir, studioRoot, folders: forShots, to: join(root, "test-results/studio-shots"), after: (work) => atEnd.push(work) }).catch((error) => { console.warn(`Pictures: ${error.message}`); });
   await browser?.close().catch(() => {});
   if (server && server.exitCode === null) {
     server.kill("SIGTERM");

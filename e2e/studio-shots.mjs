@@ -6,6 +6,7 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beginTask } from "./studio-projects.mjs";
 import { createProject } from "../packages/studio-core/src/registry/index.ts";
+import { oldStudios } from "./studio-old.mjs";
 import { asker, tasksIn } from "./studio-workflows.mjs";
 import { createChoice, passageChat, selectPassage, writeSession } from "./studio-fixtures.mjs";
 
@@ -51,7 +52,7 @@ export function shotFolders(place, agentDir) {
   }));
 }
 
-export async function studioShots({ browser, base, place, agentDir, studioRoot, folders, to }) {
+export async function studioShots({ browser, base, place, agentDir, studioRoot, folders, to, after }) {
   if (!folders) return;
   mkdirSync(to, { recursive: true });
   const send = (path, method, body) => fetch(`${base}/api/studio/${path}`, { method, headers: { "Content-Type": "application/json", origin: base }, body: JSON.stringify(body) });
@@ -274,6 +275,27 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       }
       await page.unrouteAll({ behavior: "wait" });
     };
+    /** A Studio that an earlier version made. */
+    const fromThen = async () => {
+      const { [`old-${name}`]: old } = await oldStudios({ base, agentDir, names: [`old-${name}`], after });
+      try {
+        await send("settings", "PUT", { studioRoot: old.studioRoot });
+        await open(`old-${name}`);
+        await view(3);
+        await panel.getByText("这些任务是旧版 Studio 写的。").filter({ visible: true }).first().waitFor();
+        await shot("tasks-of-an-older-studio");
+        await button("升级，先备份到 backups/").click();
+        await panel.getByText("已升级。备份：").filter({ visible: true }).first().waitFor();
+        await shot("tasks-upgraded");
+        await panel.locator(".studio-task", { hasText: "Task worked" }).filter({ visible: true }).first().click();
+        await panel.getByText("src/worked.txt").filter({ visible: true }).first().waitFor();
+        await shot("a-result-of-then");
+        await view(0);
+        await shot("a-project-of-then");
+      } finally {
+        await send("settings", "PUT", { studioRoot: choice });
+      }
+    };
     /** The first steps, in a folder that is nothing yet, with the Studio that things can be chosen from. */
     const firstSteps = async () => {
       const dialog = page.getByRole("dialog", { name: "设置", exact: true });
@@ -411,6 +433,8 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
         console.warn(`Pictures, ${name}, damages: ${error.message}`);
         await page.unrouteAll({ behavior: "wait" });
       });
+
+      await fromThen().catch((error) => { console.warn(`Pictures, ${name}, an older Studio: ${error.message}`); });
 
       // Tasks and the chat that they are from: three, of which the last waits for both.
       const write = (id, title, on = []) => send("tasks", "POST", {

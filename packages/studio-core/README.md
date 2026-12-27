@@ -729,6 +729,7 @@ npm run test:solver  # 构建 Rust 求解程序，运行全部求解测试，不
 node --experimental-strip-types scripts/resolver-random.mjs [个数] [种子]  # 更多随机对照，默认约一分钟
 node --experimental-strip-types scripts/resolver-measure.mjs               # 规模测量
 node --no-warnings --experimental-strip-types scripts/context-replay.mjs   # 重算语料的计划，与记录的比较；compare --all 与简单的办法比较；--corpus test/fixtures/replay-2 换成第二组
+node --no-warnings --experimental-strip-types scripts/old-studios.mjs [阶段]        # 用当时的代码重做 test/fixtures/old；back [阶段]：让当时的程序再打开现在的程序用过的
 node scripts/clean-checkout.mjs  # 只用 git 会收录的文件，在临时目录里跑两个包的测试
 npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
@@ -741,4 +742,5 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 - `test/fixtures/sqlite/` 中检索语料的预期结果先于测量写定，不要按结果去改它。
 - `test/fixtures/canonical/digests.json` 是在包外算出的金标，不要用本包的输出去更新它。`test/fixtures/registry/golden.json` 也是，由同目录的 `golden.py` 生成。
 - `test/fixtures/replay/` 和 `replay-2/`（[ADR-0046](../../docs/architecture/m3/adr/0046-choosing-with-little-room.md)）的约定各写在自己的 `manifest.yaml`，先于比较写定；改了语料或约定，都要在它的 `changes` 里写原因。`plans.json` 由脚本记录。
+- `test/fixtures/old/` 是以前各阶段的程序真正写出的 Studio（[M6-ADR-0082](../../docs/architecture/m6/adr/0082-studios-of-then.md)）。测试失败时不要重做它，那说明现在的程序读不对别人手里的数据。怎样换回以前的程序，见[退回以前的程序](../../docs/architecture/m6/going-back.md)。
 - 新的 `ContentStore` 要通过 `test/support/content-store-contract.mjs`。
