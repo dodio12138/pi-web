@@ -19,7 +19,7 @@ import { ReleaseVersionSchema, RevisionDigestSchema, UtcTimestampSchema, withRul
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { CATALOG_PATH, REVOKED_NAME, readReleases, releaseLog, releasesOf, type ReleaseEntry } from "#registry/catalog.ts";
 import { LOG_FIELDS, entryName, notDurable, numberedLog, type LogListing, type LogPlace } from "#registry/numbered-log.ts";
-import { assertSourceMay } from "#registry/sources.ts";
+import { assertSourceMay, readSources } from "#registry/sources.ts";
 import { LifecycleSchema, type Lifecycle } from "#resolver/types.ts";
 import { ensureDirectory, sync } from "#storage/files.ts";
 
@@ -186,5 +186,27 @@ export async function changeLifecycle({ studioRoot, sourceId, release, state, re
     if (state === "revoked") await markRevoked(studioRoot, key, index + 1, previous === state ? last!.sequence : heads.events + 1);
     await eventLog.clearLeftovers(studioRoot, eventsOf(key));
     return { status: previous === state ? "unchanged" : "changed", previous, state, record, event };
+  }
+}
+
+/**
+ * Revokes in one Studio what was revoked in another copy of it since
+ * (M6-ADR-0077). It was decided there, so nobody is asked again. Nobody else may
+ * be writing here.
+ */
+export async function carryRevocations(from: string, to: string, key: ResourceKey): Promise<void> {
+  const revoked = (await readResource(from, key)).releases.filter(({ lifecycle }) => lifecycle === "revoked");
+  if (revoked.length === 0) return;
+  const { releases, heads } = await readResource(to, key);
+  const sources = await readSources(to);
+  let { events: last } = heads;
+  for (const { entry: { record }, events } of revoked) {
+    const index = releases.findIndex(({ entry }) => entry.record.releaseId === record.releaseId);
+    if (index < 0 || releases[index].lifecycle === "revoked") continue;
+    const { event } = events.at(-1)!;
+    // One that was approved since is not known here, and a release with an event of a stranger counts as damaged.
+    const isKnown = sources.some(({ sourceId, libraryId }) => sourceId === event.sourceId && libraryId === key.libraryId);
+    await eventLog.append(to, eventsOf(key), last += 1, { event: { ...event, sourceId: isKnown ? event.sourceId : record.sourceId } });
+    await markRevoked(to, key, index + 1, last);
   }
 }

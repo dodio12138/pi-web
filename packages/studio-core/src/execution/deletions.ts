@@ -59,3 +59,13 @@ export async function noteDeletion(studioRoot: string, taskId: StudioId<"task">)
   const { isChanged } = await deletionLog.change(studioRoot, DELETIONS, (entries) => (deletionsOf(entries).has(taskId) ? null : { change: { ...now(), action: "delete", taskId } }));
   return isChanged;
 }
+
+/** Writes down in the log of one Studio what that of another copy of it says besides (M6-ADR-0077). Nobody else may be writing there. */
+export async function carryDeletions(from: string, to: string): Promise<void> {
+  const deleted = await readDeletions(from);
+  await beginDeletions(to);
+  const entries = await deletionLog.readAll(to, DELETIONS);
+  const known = deletionsOf(entries);
+  const ids = [...deleted].filter((id) => !known.has(id)) as StudioId<"task">[];
+  for (const [index, taskId] of ids.entries()) await deletionLog.append(to, DELETIONS, entries.length + index + 1, { change: { ...now(), action: "delete", taskId } });
+}

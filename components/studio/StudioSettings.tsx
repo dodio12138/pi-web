@@ -5,6 +5,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import { DirectoryPicker } from "../DirectoryPicker";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
+import { StudioBackup } from "./StudioBackup";
 import { asClientError, type ClientError, type StudioSettingsChange } from "./studio-client";
 import { changeStudioSettings, readStudioSettings, useStudioSettings } from "./studio-tab";
 import { errorText, folderName } from "./studio-view";
@@ -47,8 +48,8 @@ export function StudioSettings({ onOpen }: { onOpen: () => void }) {
   const isPicking = picking !== null;
   useEffect(() => (isPicking ? listenForStackedDialogEscape(document, () => setPicking(null)) : undefined), [isPicking]);
 
-  const change = async (request: StudioSettingsChange) => {
-    if (isBusy) return;
+  const change = async (request: StudioSettingsChange): Promise<boolean> => {
+    if (isBusy) return false;
     setBusy(true);
     setError(null);
     try {
@@ -56,6 +57,7 @@ export function StudioSettings({ onOpen }: { onOpen: () => void }) {
       setNew(request.enabled === true);
       setPicking(null);
       setFresh(null);
+      return true;
     } catch (cause) {
       const failure = asClientError(cause);
       // The folder is there, and no Studio: it can become one.
@@ -63,6 +65,7 @@ export function StudioSettings({ onOpen }: { onOpen: () => void }) {
         setPicking(null);
         setFresh({ folder: request.studioRoot, enable: request.enabled === true, name: folderName(request.studioRoot) });
       } else setError(failure);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -107,6 +110,7 @@ export function StudioSettings({ onOpen }: { onOpen: () => void }) {
       {error && <p role="alert" className="settings-general-error">{words(error)}</p>}
       {settings?.enabled && !settings.solver.isFound && <SolverMissing from={settings.solver.from} />}
       {isNew && settings?.enabled && settings.studio && <div className="settings-studio-open"><ConfigButton variant="primary" autoFocus onClick={onOpen}>{t("settings.studioOpen")}</ConfigButton></div>}
+      {(isKnown || isRead) && <StudioBackup studioRoot={root} enabled={settings?.enabled === true} hasStudio={Boolean(settings?.enabled && settings.studio)} onUse={change} />}
       {picking && (
         <DirectoryPicker
           stacked initialPath={root !== null && !settings?.studioError ? root : undefined} busy={isBusy} error={error ? words(error) : null} onCancel={() => setPicking(null)}

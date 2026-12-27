@@ -1,4 +1,4 @@
-// Studio's tasks, and what goes from a project into the library (M5-ADR-0070), in
+// Studio's tasks, what goes from a project into the library (M5-ADR-0070), and backups (M6-ADR-0077), in
 // a process of its own beside the server (fork only, M4-ADR-0068). lib/studio-tasks.ts starts it and talks to it over Node's
 // channel: { id, request } comes in, or { cancel: id } for one that nobody waits
 // for any more, and { id, code, text } goes out, where 0 is an answer and 3 Studio's public error. It ends when the channel does.
@@ -20,6 +20,8 @@ import {
 } from "../packages/studio-core/src/execution/index.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { openDiskStore } from "../packages/studio-core/src/registry/index.ts";
+// @ts-expect-error TS5097: Node needs the extension.
+import { type BackupRequest, backupWork, isBackupRequest } from "./studio-backup.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { logOf } from "./studio-child-log.ts";
 // @ts-expect-error TS5097: Node needs the extension.
@@ -420,8 +422,11 @@ async function upgrade({ studioRoot }: At, apply: boolean): Promise<TaskUpgrade>
   return { status, from, to: latest, backup: backup && `${BACKUPS}/${basename(backup)}` };
 }
 
-async function work(request: TaskRequest | KeepRequest | CountRequest, signal: AbortSignal): Promise<object> {
+type AnyRequest = TaskRequest | KeepRequest | CountRequest | BackupRequest;
+async function work(request: AnyRequest, signal: AbortSignal): Promise<object> {
   if ("counts" in request) return counts(request);
+  // It ends with the server, and then leaves nothing half done.
+  if (isBackupRequest(request)) return backupWork(request, AbortSignal.any([signal, ending.signal]), (progress) => say({ progress }));
   if (isKeepRequest(request)) return keepWork(request, signal);
   if ("request" in request) return order(request);
   switch (request.action) {
@@ -439,7 +444,7 @@ let pending = 0;
 const leave = () => { if (!process.connected && pending === 0 && working === 0) process.exit(0); };
 /** What somebody still waits for, by its number. */
 const asked = new Map<number, AbortController>();
-process.on("message", (message: { id: number; request: TaskRequest | KeepRequest | CountRequest } | { cancel: number }) => {
+process.on("message", (message: { id: number; request: AnyRequest } | { cancel: number }) => {
   if ("cancel" in message) return asked.get(message.cancel)?.abort();
   const { id, request } = message;
   const own = new AbortController();

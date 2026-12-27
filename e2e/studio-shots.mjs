@@ -111,6 +111,41 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       if (inside) await button(new RegExp(`^${first}`)).click();
       await tick(inside ?? first).click();
     };
+    const openSettings = async () => {
+      if (width < 500) await page.getByRole("button", { name: "显示侧边栏" }).filter({ visible: true }).first().click();
+      await page.getByRole("button", { name: "设置", exact: true }).filter({ visible: true }).first().click();
+      if (width < 500) await page.getByRole("dialog", { name: "设置", exact: true }).getByRole("button", { name: "常规" }).first().click();
+    };
+    /** The row of the backups in each of its states. Some last too short to be seen, so what the server would say is made up here. */
+    const backups = async () => {
+      const day = (count) => new Date(Date.now() - count * 86_400_000).toISOString();
+      const nothing = { shown: [], count: 0 };
+      const last = { folder: "/Volumes/U盘/备份/灯塔工作室 2026-11-02 21-40-05", startedAt: day(55), sizeBytes: 734_003_200 };
+      const job = (kind, answer, more) => ({ id: "shot", kind, folder: "/Volumes/U盘/备份", state: "done", part: 1, answer, ...more });
+      const look = { kind: "look", studioName: "灯塔工作室", startedAt: day(3), sizeBytes: 734_003_200, counts: { resources: 42, releases: 97, projects: 6, chats: 18, tasks: 31 }, knowsSince: true, losses: nothing, problems: nothing };
+      const lost = { shown: [{ what: "tasks", name: null }, { what: "release", name: "forest-tiles 1.2.0" }, { what: "file", name: "library/skills/画船/参考/一个很长很长的名字用来看它在窄的地方怎样换行.md" }], count: 9 };
+      let view = { job: null, last };
+      await page.route("**/api/studio/backup", (route) => route.fulfill({ json: view }));
+      const own = page.locator(".settings-studio-backup");
+      const states = [
+        ["an-old-backup", { job: null, last }, "上次备份："],
+        ["backing-up", { job: job("backup", undefined, { state: "running", part: 0.43 }), last }, "正在备份"],
+        ["which-backup", { job: job("look", { kind: "found", backups: [3, 20, 55].map((count) => ({ name: `灯塔工作室 ${count}`, studioName: "灯塔工作室", startedAt: day(count), sizeBytes: 734_003_200 - count * 9_000_000 })) }), last }, "灯塔工作室"],
+        ["before-restoring", { job: job("look", look), last }, "仍然算数"],
+        ["a-damaged-backup", { job: job("look", { ...look, knowsSince: false, losses: lost }), last }, "恢复不了"],
+        ["restored", { job: job("restore", { kind: "restored", folder: "/Volumes/工作/灯塔工作室 2", studioName: "灯塔工作室", startedAt: day(3), knowsSince: true, untold: [], losses: nothing }), last }, "已恢复到"],
+      ];
+      for (const [what, next, words] of states) {
+        view = next;
+        await page.goto(`${base}/?session=choice-${name}`);
+        await page.waitForLoadState("networkidle").catch(() => {});
+        await openSettings();
+        await own.getByText(words).first().waitFor();
+        await own.scrollIntoViewIfNeeded();
+        await shot(what, { isMoving: true });
+      }
+      await page.unrouteAll({ behavior: "wait" });
+    };
     /** The first steps, in a folder that is nothing yet, with the Studio that things can be chosen from. */
     const firstSteps = async () => {
       const dialog = page.getByRole("dialog", { name: "设置", exact: true });
@@ -118,9 +153,7 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       await send("settings", "PUT", { enabled: false });
       await page.goto(`${base}/?session=first-${name}`);
       await page.getByText("Ready.", { exact: true }).first().waitFor();
-      if (width < 500) await page.getByRole("button", { name: "显示侧边栏" }).filter({ visible: true }).first().click();
-      await page.getByRole("button", { name: "设置", exact: true }).filter({ visible: true }).first().click();
-      if (width < 500) await dialog.getByRole("button", { name: "常规" }).first().click();
+      await openSettings();
       await toggle.click();
       const begin = dialog.getByRole("button", { name: "打开 Studio", exact: true });
       await begin.scrollIntoViewIfNeeded();
@@ -237,6 +270,11 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
         console.warn(`Pictures, ${name}, first steps: ${error.message}`);
         await page.unrouteAll({ behavior: "wait" });
         await send("settings", "PUT", { enabled: true, studioRoot: choice });
+      });
+
+      await backups().catch(async (error) => {
+        console.warn(`Pictures, ${name}, backups: ${error.message}`);
+        await page.unrouteAll({ behavior: "wait" });
       });
 
       // Tasks and the chat that they are from: three, of which the last waits for both.

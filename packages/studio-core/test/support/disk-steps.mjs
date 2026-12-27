@@ -35,7 +35,8 @@ export function onDiskSteps(root, before) {
     open: async (real, path, ...rest) => {
       if (rest[0] === "wx") await step("create", path);
       const handle = await real(path, ...rest);
-      const { writeFile, chmod } = Object.fromEntries(["writeFile", "chmod"].map((name) => [name, handle[name].bind(handle)]));
+      const { writeFile, write, chmod } = Object.fromEntries(["writeFile", "write", "chmod"].map((name) => [name, handle[name].bind(handle)]));
+      handle.write = async (...args) => { await step("write", path); return write(...args); };
       handle.writeFile = async (data) => {
         const bytes = Buffer.from(data);
         const half = Math.floor(bytes.length / 2);

@@ -26,12 +26,20 @@ import {
   cancelWorkflow, continueWorkflow, listWorkflows, pauseWorkflow, projectPlace, readWorkflow, readWorkflowFile, sendBack, shownText, startWorkflow, stopAttempt, takeBackApproval, takeUpResult, taskFileOf, textOf, upgradeTasks, waitsForPerson, withResultFiles, wordsOf,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
+import { backupStudio, findBackups, lookAtBackup, restoreStudio } from "../src/backup/index.ts";
 // The package itself knows no host. Here the two are put together.
 import { piHostProfile, piSessions } from "../../studio-adapter-pi/src/index.ts";
 import { solverPath } from "./solver-path.mjs";
 
 const USAGE = `Usage:
   studio init --name <name> --path <dir>
+  studio backup --to <dir> --studio <root>
+      copies the whole Studio into a new folder in this one, on any disk, while everything goes on; what was written is read back and compared
+      not in it: the projects' own files, Pi's sessions, the work trees of attempts
+  studio restore <backup> [--studio <root>] [--to <new dir>] [--partly] [--apply]
+      shows what a backup holds and what of it is damaged, and with --apply makes a Studio of it in a new folder; the one that you use now stays as it is
+      <backup>: its folder, or the one that it is in
+      --studio: the Studio that you use now: what was deleted, revoked or withdrawn in it since stays so. --partly: of a damaged backup, all that is whole
   studio project create --root <dir> --name <name> --studio <root>
   studio project register --root <dir> --studio <root>
       for a directory that has the project.yaml of this Studio's project already, such as a clone
@@ -1453,6 +1461,59 @@ function parseRelease(text) {
   return key && { ...key, version: text.slice(at + 1) };
 }
 
+/** The person knows where it is, and nobody else has to. */
+const withoutPlace = (found) => Object.fromEntries(Object.entries(found).filter(([name]) => !["folder", "studioRoot", "isItself"].includes(name)));
+const NOT_IN_IT = "Not in it: the projects' own files, Pi's sessions, and the work trees of attempts.";
+const amountOf = ({ resources, releases, projects, chats, tasks }) => [count(resources, "resource"), count(releases, "release"), count(projects, "project"), ...(chats === null ? [] : [count(chats, "chat")]), ...(tasks === null ? [] : [count(tasks, "task")])].join(", ");
+const NO_PART = { unknown: "nothing that Studio knows", oldCopies: "databases as they were before an upgrade", link: "a link", special: "no ordinary file" };
+/** What was wrong with the Studio itself, and what is no part of it. */
+const notesOfBackup = ({ problems, leftOut }) => [
+  ...(problems.length > 0 ? ["Damaged in the Studio already:", ...some(problems, ({ path, why, release }) => `${release ?? oneLine(path)}: ${why}`)] : []),
+  ...(leftOut.length > 0 ? ["Left out:", ...some(leftOut, ({ path, why }) => `${oneLine(path)}: ${NO_PART[why]}`)] : []),
+];
+const LOSSES = {
+  file: ({ name }) => oneLine(name), release: ({ name }) => `the content of ${name}; publishing the same again repairs it`, resource: ({ name }) => `${name}, with all its releases`,
+  chats: () => "which chats belong to which project, and all notes", tasks: () => "all tasks", sources: () => "which sources may publish", projects: () => "which projects there are, and what they may read", grants: () => "what projects may read of each other",
+  deletions: () => "the list of what was deleted",
+};
+const UNTOLD = { chats: "chats", tasks: "tasks", grants: "grants", releases: "revoked releases", sources: "sources", attempts: "attempts" };
+const lossLines = (losses) => (losses.length > 0 ? ["Damaged in the backup, so it does not come back:", ...some(losses, (loss) => LOSSES[loss.what](loss))] : []);
+
+async function backUp(_, { studio, to }) {
+  const backup = withoutPlace(await untilStopped((signal) => backupStudio({ studioRoot: studio, to, signal })));
+  return {
+    code: backup.problems.length > 0 ? 3 : 0, json: { backup },
+    lines: [`Backed up and checked: ${count(backup.sizeBytes, "byte")} in ${oneLine(backup.name)}.`, amountOf(backup.counts), NOT_IN_IT, ...notesOfBackup(backup)],
+  };
+}
+async function restore([given], { studio, to, partly: isPartly = false, apply }) {
+  const found = await findBackups(given);
+  if (found.length > 1) return { code: 1, json: { found: found.map(withoutPlace) }, lines: ["There are several backups. Name one:", ...found.map(({ name, startedAt, sizeBytes }) => `  ${oneLine(name)}  ${startedAt}  ${count(sizeBytes, "byte")}`)] };
+  const options = { backup: found[0]?.folder ?? given, beside: studio };
+  if (apply) {
+    const restored = withoutPlace(await untilStopped((signal) => restoreStudio({ ...options, to, isPartly, signal })));
+    const { losses, knowsSince, untold, startedAt } = restored;
+    return {
+      code: losses.length + untold.length > 0 ? 3 : 0, json: { restored },
+      lines: [
+        `Restored as it was at ${startedAt}.`, ...lossLines(losses),
+        ...(untold.length > 0 ? [`The Studio that you use now is damaged itself and could not tell all of this, so some of it may be back: ${untold.map((what) => UNTOLD[what]).join(", ")}.`] : []),
+        ...(knowsSince ? ["From now on use only one of the two: neither knows what is done in the other."] : ["Nobody could say what was deleted, revoked or withdrawn since, so it is back."]),
+        "Nothing that was at work then goes on by itself. Look at: studio task reconcile", "A project whose folder is elsewhere now: studio project register",
+      ],
+    };
+  }
+  const look = await untilStopped((signal) => lookAtBackup({ ...options, signal }));
+  return {
+    code: look.losses.length > 0 ? 3 : 0, json: { look: withoutPlace(look) },
+    lines: [
+      `${oneLine(look.studioName)}, as it was at ${look.startedAt}: ${count(look.sizeBytes, "byte")}.`, amountOf(look.counts), NOT_IN_IT, ...notesOfBackup(look), ...lossLines(look.losses),
+      look.knowsSince ? "What was deleted, revoked or withdrawn in the Studio that you use now stays so." : "What was deleted, revoked or withdrawn since comes back: only the same Studio could tell, named by --studio.",
+      `Preview only: nothing was written. Add --to <new dir>${look.losses.length > 0 ? " --partly" : ""} --apply to do it.`,
+    ],
+  };
+}
+
 /** Each: how many operands it takes, the options it needs and may have, what else must hold, and what it does. */
 const COMMANDS = {
   init: {
@@ -1462,6 +1523,8 @@ const COMMANDS = {
       return { code: 0, json: { studio }, lines: [`${studio.studioId}  ${oneLine(studio.name)}`] };
     },
   },
+  backup: { operands: 0, needs: ["to", "studio"], may: [], run: backUp },
+  restore: { operands: 1, needs: [], may: ["studio", "to", "partly", "apply"], check: (_, { to, apply }) => !apply || to !== undefined, run: restore },
   "project create": {
     operands: 0, needs: ["root", "name", "studio"], may: [],
     run: async (_, { root, name, studio }) => projectResult(await createProject({ studioRoot: studio, root, name })),
@@ -2019,7 +2082,7 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly"].map((name) => [name, { type: "boolean" }])),
   ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries", "attempt", "version", "license"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", "also", "leave-out", "into", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };

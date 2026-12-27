@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import type { PublicError } from "@/packages/studio-core/src/protocol/errors";
+import type { BackupProgress, BackupRequest } from "./studio-backup";
 import type { KeepRequest } from "./studio-keep";
 import type { CountRequest, TaskRequest } from "./studio-tasks-child";
 import { StudioRequestError, studioErrorStatus } from "./studio-http";
@@ -16,7 +17,7 @@ export const TASK_LIMITS = { idleMs: 60_000, readMs: 60_000 };
 const program = () => join(process.cwd(), ...(process.env.NODE_ENV === "production" ? [".next", "server", "studio-tasks.js"] : ["lib", "studio-tasks-child.ts"]));
 
 interface Waiting { resolve(text: string): void; reject(error: Error): void }
-interface Running { child: ChildProcess; file: string; waiting: Map<number, Waiting>; working: number; idle: NodeJS.Timeout | null }
+interface Running { child: ChildProcess; file: string; waiting: Map<number, Waiting>; working: number; idle: NodeJS.Timeout | null; onProgress?: (progress: BackupProgress) => void }
 /** Survives the reloading of this file while developing. */
 const held = globalThis as { __piWebStudioTasks?: { running: Running | null; count: number } };
 const kept = held.__piWebStudioTasks ??= { running: null, count: 0 };
@@ -39,7 +40,8 @@ function start(file: string): Running {
     for (const { reject } of running.waiting.values()) reject(error);
     running.waiting.clear();
   };
-  child.on("message", (message: { id: number; code: number; text: string } | { working: number }) => {
+  child.on("message", (message: { id: number; code: number; text: string } | { working: number } | { progress: BackupProgress }) => {
+    if ("progress" in message) return running.onProgress?.(message.progress);
     if ("working" in message) running.working = message.working;
     else {
       const waiting = running.waiting.get(message.id);
@@ -73,6 +75,29 @@ function rest(running: Running): void {
   running.idle.unref();
 }
 
+/** Sends one request, and gives the answer as the JSON it is. `waitMs`: how long somebody waits for it, or null. */
+function send(running: Running, request: TaskRequest | KeepRequest | CountRequest | BackupRequest, waitMs: number | null, signal?: AbortSignal): Promise<string> {
+  const id = kept.count += 1;
+  return new Promise<string>((resolve, reject) => {
+    const timer = waitMs === null ? null : setTimeout(() => {
+      running.waiting.delete(id);
+      reject(new StudioRequestError(503, "CANCELLED", "Studio took too long.", { reason: "timeout" }));
+      if (running.waiting.size === 0 && running.working === 0) running.child.kill("SIGKILL");
+    }, waitMs);
+    const done = <T>(settle: (value: T) => void) => (value: T) => { if (timer) clearTimeout(timer); settle(value); };
+    if (running.idle) clearTimeout(running.idle);
+    running.waiting.set(id, { resolve: done(resolve), reject: done(reject) });
+    signal?.addEventListener("abort", () => { if (running.waiting.has(id) && running.child.connected) running.child.send({ cancel: id }, () => {}); }, { once: true });
+    running.child.send({ id, request }, (error) => {
+      if (!error) return;
+      // It has just ended, and nobody has heard of that yet: the next one starts another.
+      if (kept.running === running) kept.running = null;
+      running.waiting.get(id)?.reject(noAnswer());
+      running.waiting.delete(id);
+    });
+  });
+}
+
 /**
  * Does one request, and gives the answer as the JSON it is. What reads
  * whole folders takes as long as it takes, and stops when `signal` says that
@@ -80,27 +105,19 @@ function rest(running: Running): void {
  */
 export function askStudioTasks(request: TaskRequest | KeepRequest | CountRequest, file = program(), signal?: AbortSignal): Promise<string> {
   if (!kept.running?.child.connected || kept.running.file !== file) kept.running = start(file);
-  const { running } = kept;
-  const id = kept.count += 1;
-  return new Promise<string>((resolve, reject) => {
-    // What a person has decided takes as long as it takes. A question that has no answer by then never gets one.
-    const timer = "request" in request || "keep" in request ? null : setTimeout(() => {
-      running!.waiting.delete(id);
-      reject(new StudioRequestError(503, "CANCELLED", "Studio took too long.", { reason: "timeout" }));
-      if (running!.waiting.size === 0 && running!.working === 0) running!.child.kill("SIGKILL");
-    }, TASK_LIMITS.readMs);
-    const done = <T>(settle: (value: T) => void) => (value: T) => { if (timer) clearTimeout(timer); settle(value); };
-    if (running!.idle) clearTimeout(running!.idle);
-    running!.waiting.set(id, { resolve: done(resolve), reject: done(reject) });
-    signal?.addEventListener("abort", () => { if (running!.waiting.has(id) && running!.child.connected) running!.child.send({ cancel: id }, () => {}); }, { once: true });
-    running!.child.send({ id, request }, (error) => {
-      if (!error) return;
-      // It has just ended, and nobody has heard of that yet: the next one starts another.
-      if (kept.running === running) kept.running = null;
-      running!.waiting.get(id)?.reject(noAnswer());
-      running!.waiting.delete(id);
-    });
-  });
+  // What a person has decided takes as long as it takes. A question that has no answer by then never gets one.
+  return send(kept.running, request, "request" in request || "keep" in request ? null : TASK_LIMITS.readMs, signal);
+}
+
+/**
+ * The same program once more, for one long piece of work of its own
+ * (M6-ADR-0077): it holds up no question, and goes on when Studio is switched
+ * off or becomes another. `signal` stops it. It ends with this process.
+ */
+export function runStudioJob(request: BackupRequest, onProgress: (progress: BackupProgress) => void, signal: AbortSignal, file = program()): Promise<string> {
+  const running = start(file);
+  running.onProgress = onProgress;
+  return send(running, request, null, signal).finally(() => { if (running.child.connected) running.child.disconnect(); });
 }
 
 /** Studio was switched off, or is another one from now on. */

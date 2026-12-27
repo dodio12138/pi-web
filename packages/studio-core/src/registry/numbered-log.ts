@@ -118,6 +118,7 @@ export function numberedLog<T extends LogEntry>({ subject, documentType, schema 
   const validator = Compile(schema);
   const damaged: Damaged = (cause) => new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: `A ${subject} is damaged.`, cause });
 
+  /** An entry by its bytes alone, as they stand in a backup. */
   const parse = (bytes: Uint8Array) => parseSealed<T>(bytes, { documentType, validator, digestField: "entryDigest", damaged });
 
   /** An entry's file by its path, whatever its place says about it. */
@@ -242,5 +243,5 @@ export function numberedLog<T extends LogEntry>({ subject, documentType, schema 
     }
   }
 
-  return { damaged, list, read, readAll, readOne, readFile, append, confirm, clearLeftovers, change };
+  return { damaged, parse, list, read, readAll, readOne, readFile, append, confirm, clearLeftovers, change };
 }

@@ -1,5 +1,5 @@
 // While Studio is off, Pi Web is as it was (UI-ADR-0035): nothing of Studio is
-// loaded, nothing is made on the disk, and only the settings route is there.
+// loaded, nothing is made on the disk, and only the routes of the settings are there: the switch, and putting a Studio back.
 // A file of its own, because what a process has loaded stays loaded.
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -7,14 +7,14 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import { fauxSessions, loadLib } from "./__fixtures__/faux-sessions.mjs";
-import { agentDir, allowFolders, base, get, put, requestsFor, send } from "./__fixtures__/studio-routes.mjs";
+import { agentDir, allowFolders, base, get, post, put, requestsFor, send } from "./__fixtures__/studio-routes.mjs";
 
 const { cache } = createRequire(import.meta.url);
 const loaded = () => Object.keys(cache).filter((path) => path.includes("studio-core"));
 const usesDatabase = () => process.moduleLoadList.includes("NativeModule sqlite");
 const everything = () => readdirSync(base, { recursive: true }).sort();
 
-test("off: nothing is loaded or made, and no route but the settings answers", async () => {
+test("off: nothing is loaded or made, and no route but those of the settings answers", async () => {
   const project = join(base, "project");
   mkdirSync(project);
   allowFolders(project);
@@ -28,6 +28,9 @@ test("off: nothing is loaded or made, and no route but the settings answers", as
       assert.deepEqual(await send(name, request), { status: 404, body: { error: { code: "NOT_FOUND_OR_DENIED", message: "Studio is off.", details: {} } } }, name);
       if (request.method === "POST") assert.equal((await send(name, { ...request, body: "not JSON" })).status, 404, "whatever the body is");
     }
+    // One who has lost the Studio puts it back from here. Asking for that loads nothing either, and there is nothing to back up.
+    assert.deepEqual(await post("backup", { action: "status" }), { job: null, last: null });
+    assert.equal((await send("backup", { method: "POST", body: { action: "backup", to: base } })).status, 404);
     assert.deepEqual(everything(), before);
     assert.deepEqual(loaded(), []);
     assert.ok(!usesDatabase());

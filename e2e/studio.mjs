@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { backupPath } from "./studio-backup.mjs";
 import { createStudio, longChat, passageChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
 import { PASSAGES, linksPath } from "./studio-links.mjs";
@@ -369,6 +370,7 @@ try {
   await projectsPath({ page, base, place, studioRoot, work, tabTo, browser });
   await libraryPath({ page, base, place, studioRoot, folders, tabTo, browser });
   await selectPath({ page, base, place, studioRoot, folders: choosing, tabTo, browser });
+  await backupPath({ page, base, place, studioRoot, tabTo, browser });
   await page.goto(`${base}/?session=long`);
   await toggle("project").click();
 

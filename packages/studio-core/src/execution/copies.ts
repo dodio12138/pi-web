@@ -64,3 +64,17 @@ export async function beginNewTaskLog({ studioRoot, apply }: { studioRoot: strin
   await readStudio(studioRoot);
   return beginNewLog({ kept: keptExecution, studioRoot, hasLog: hasDeletions, apply });
 }
+
+/**
+ * For a whole Studio that was put back (M6-ADR-0077): whoever was at work then
+ * works for the other copy, if at all. No question of that time can be answered
+ * any more, no yes can be used, and nobody drives a workflow. The attempts and
+ * their leases stay, for reconciling to find out what has become of them.
+ */
+export async function layToRest(studioRoot: string): Promise<void> {
+  if (await keptExecution.read(studioRoot, () => true) === null) return;
+  await keptExecution.change(studioRoot, (handle) => {
+    handle.run("UPDATE operations SET state = 'dropped', ended_at = ? WHERE state IN ('waiting', 'approved')", new Date().toISOString());
+    handle.run("UPDATE workflows SET driver = NULL, heard_at = NULL WHERE driver IS NOT NULL");
+  });
+}

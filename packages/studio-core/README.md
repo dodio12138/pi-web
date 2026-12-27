@@ -492,6 +492,26 @@ steps:
 | `tasks.ts` | 建立、修改、放行、取消、读取；`taskFor` 决定谁能看和改 |
 | `copies.ts` | 备份、恢复、升级 |
 
+## 整个 Studio（`src/backup/`）
+
+```ts
+import { backupStudio, findBackups, lookAtBackup, restoreStudio } from "studio-core/backup";
+
+const { folder, problems, leftOut } = await backupStudio({ studioRoot, to, signal, onProgress }); // to：任何磁盘上已有的文件夹，在里面新建一个
+const { losses, knowsSince } = await lookAtBackup({ backup: folder, beside });                     // 读完全部内容；beside：现在用的 Studio
+await restoreStudio({ backup: folder, to: newFolder, beside, isPartly: losses.length > 0 });       // to：还没有的，或空的文件夹
+```
+
+备份时别人可以照常写。它是完整的，要看清单的最后一行；没有做完的 `findBackups()` 不列。项目的文件、Pi 的会话和任务的工作树不在里面。恢复不改动已有的任何 Studio。理由见 [M6-ADR-0077](../../docs/architecture/m6/adr/0077-the-whole-studio.md)。
+
+| 文件 | 内容 |
+|---|---|
+| `inventory.ts` | 什么在备份里、按什么次序，路径认不认识 |
+| `list.ts`、`content.ts` | 清单和内容的格式，读写与核对 |
+| `check.ts` | 每个发布缺不缺东西；坏了几个文件等于少了什么 |
+| `backup.ts`、`restore.ts` | 备份；查看、恢复，接过那以后删除和撤销的 |
+| `places.ts`、`record.ts` | 选的文件夹行不行、空间；备份到了哪里的记录 |
+
 ## 命令行
 
 从一个 Skill 目录到发布，ID 都由命令打印，不用自己编：
@@ -596,6 +616,8 @@ npm run --silent studio -- session note <会话> --node <节点> --text <文字>
 npm run --silent studio -- session notes <会话> --studio <根目录>
 npm run --silent studio -- session plan <会话> --branch <分支> --budget <Token 数> --studio <根目录> [--lock <节点>] [--exclude <节点>]   # 只看，不发送
 npm run --silent studio -- session search <文字> --project <项目 ID> --studio <根目录>
+npm run --silent studio -- backup --to <文件夹> --studio <根目录>          # 整个 Studio
+npm run --silent studio -- restore <备份> [--studio <现在用的>] [--to <新文件夹>] [--partly] [--apply]
 npm run --silent studio -- session backup --to <新文件> --studio <根目录>
 npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库
 npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [--apply]
@@ -668,7 +690,7 @@ npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```
 
 - 源码由 Node 直接运行，只能用可擦除的 TypeScript 语法。
-- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts`、`#context/<文件>.ts` 或 `#execution/<文件>.ts`，后六种只能在自己的目录里用，例外只有这些：registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#storage/search-text.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`；execution 可以用 `#storage/files.ts` 和同样三个 registry 文件，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`，`git.ts`、`work-tree.ts` 和 `steps.ts` 可以用 project 的 `apply.ts`、`files.ts` 和 `records.ts`，`attempts.ts`、`reconcile.ts`、`results.ts`、`checks.ts` 和 `task-deletion.ts` 可以用它的 `write-lock.ts`，`results.ts` 还可以用它的 `files.ts`，`runs.ts` 可以用它的 `applied-skills.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
+- 包内引用写 `#protocol/<文件>.ts` 、`#storage/<文件>.ts`、`#resolver/<文件>.ts`、`#registry/<文件>.ts`、`#project/<文件>.ts`、`#context/<文件>.ts`、`#execution/<文件>.ts` 或 `#backup/<文件>.ts`，后七种只能在自己的目录里用，例外只有这些：backup 可以用 registry、context 和 execution 的全部，以及 `#storage/index.ts` 和 `#storage/files.ts`；registry 可以用 `#storage/files.ts` 和 `#resolver/types.ts`，`registry-index.ts` 可以用 `#storage/index.ts`；project 可以用 registry、`#storage/files.ts`，以及 resolver 中除 `process.ts`、`index.ts` 以外的文件，其中 `write-lock.ts` 可以用 `#storage/index.ts`；context 可以用 `#storage/files.ts` 和 `#storage/search-text.ts`，以及 registry 的 `projects.ts`、`studio.ts` 和 `numbered-log.ts`，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`；execution 可以用 `#storage/files.ts` 和同样三个 registry 文件，其中 `database.ts` 和 `copies.ts` 可以用 `#storage/index.ts`，`git.ts`、`work-tree.ts` 和 `steps.ts` 可以用 project 的 `apply.ts`、`files.ts` 和 `records.ts`，`attempts.ts`、`reconcile.ts`、`results.ts`、`checks.ts` 和 `task-deletion.ts` 可以用它的 `write-lock.ts`，`results.ts` 还可以用它的 `files.ts`，`runs.ts` 可以用它的 `applied-skills.ts`。此外只能引用 Node 内置模块、typebox、semver、js-yaml；`test/boundary.test.mjs` 会检查。
 - 没有构建求解程序时，需要它的测试会跳过并写明原因。
 - `test/fixtures/ranges.json` 是按 node-semver 文档手写的，不要用程序的输出去更新它。
 - 随机测试的种子在 `test/fixtures/seed.json`，失败时会打印；用 `STUDIO_TEST_SEED=<数>` 换一个。

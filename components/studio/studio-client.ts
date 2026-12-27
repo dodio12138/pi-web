@@ -4,6 +4,7 @@ import type { FoundResource, SearchReport } from "@/packages/studio-core/src/reg
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
 import type { NamedProject } from "@/lib/studio-service";
 import type { ProjectCount, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
+import type { BackupJobView } from "@/lib/studio-backup-job";
 import type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, KeepQuery } from "@/lib/studio-keep";
 import type { ContextAnswer, ContextEntry, NoteAnswer, NoteFarewell, NoteRequest, Trial, ViewOf } from "@/lib/studio-context-child";
 import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
@@ -184,6 +185,15 @@ export const projectsApi = {
   list: () => post<NamedProject[]>("projects", { action: "list" }),
   open: (project: string) => post<{ cwd: string }>("projects", { action: "open", project }),
 };
+
+export type { BackupJobView };
+export interface BackupView { job: BackupJobView | null; last: { folder: string; startedAt: string; sizeBytes: number } | null }
+/** `name`: one of several backups in the picked folder. */
+export type BackupAsk =
+  | { action: "status" } | { action: "backup"; to: string } | { action: "look"; folder: string; name?: string }
+  | { action: "restore"; folder: string; name?: string; into: string; isPartly: boolean } | { action: "stop" | "dismiss"; job: string };
+/** The whole Studio (M6-ADR-0077). Also while Studio is off, but for `backup`. */
+export const askBackup = (body: BackupAsk) => post<BackupView>("backup", body);
 
 const library = <T>(cwd: string, body: KeepQuery | KeepOrder, signal?: AbortSignal) => post<T>("library", { cwd, ...body }, signal);
 /** From the project into the library. `attempt`: of its accepted result, instead of the folder. */

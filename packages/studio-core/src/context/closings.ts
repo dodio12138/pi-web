@@ -93,3 +93,17 @@ export async function noteDeletion(studioRoot: string, id: StudioId<"session"> |
   });
   return isChanged;
 }
+
+/** Writes down in the log of one Studio what that of another copy of it says besides (M6-ADR-0077). Nobody else may be writing there. */
+export async function carryClosings(from: string, to: string): Promise<void> {
+  const { deleted, ended } = await readClosings(from);
+  await beginClosings(to);
+  const entries = await closingLog.readAll(to, CLOSINGS);
+  const known = closingsOf(entries);
+  const ends = [...ended.keys()].filter((key) => !known.ended.has(key)).map((key) => key.split(" ")).map(([sessionId, assignedAt]) => ({ sessionId: sessionId as StudioId<"session">, assignedAt }));
+  const changes: ClosingEntry["change"][] = [
+    ...[...deleted].filter((id) => !known.deleted.has(id)).map((id) => ({ ...now(), action: "delete" as const, ...(isId("note", id) ? { noteId: id } : { sessionId: id as StudioId<"session"> }) })),
+    ...Array.from({ length: Math.ceil(ends.length / MAX_ENDS) }, (_, part) => ({ ...now(), action: "end" as const, ends: ends.slice(part * MAX_ENDS, (part + 1) * MAX_ENDS) })),
+  ];
+  for (const [index, change] of changes.entries()) await closingLog.append(to, CLOSINGS, entries.length + index + 1, { change });
+}

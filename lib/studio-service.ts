@@ -10,6 +10,7 @@ import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
 import { listAllSessions, readSessionHeader, resolveSessionPath } from "./session-reader";
 import { isExistingPathWithinRoots } from "./path-security";
+import { backupJob, dismissBackupJob, startBackupJob, stopBackupJob } from "./studio-backup-job";
 import { runContext } from "./studio-context";
 import { askStudioTasks, endStudioTasks } from "./studio-tasks";
 import type { KeepOrder, KeepQuery } from "./studio-keep";
@@ -89,6 +90,8 @@ const KEEP_WORDS = strict({
   kind: Type.Union([Type.Literal("skill"), Type.Literal("knowledge"), Type.Literal("asset")]), name: Type.String({ maxLength: 256 }), slug: Type.String({ maxLength: 64 }), description: Type.String({ maxLength: 4096 }), version: Type.String({ maxLength: 256 }),
   entry: Type.String({ maxLength: 1024 }), license: Type.String({ maxLength: 256 }), licenseFile: Type.Union([Text, Type.Null()]),
 });
+/** `name`: one of the folders in it, and no way out of it. */
+const FROM_BACKUP = { folder: Text, name: Type.Optional(Type.String({ pattern: "^[^/\\\\]+$", maxLength: 255 })) };
 const Entries = Type.Unsafe<KeepOrder["entries"]>(Type.Array(Type.Union([
   strict({ type: Type.Literal("file"), path: Text, blobDigest: Digest, sizeBytes: Type.Integer({ minimum: 0 }), executable: Type.Boolean() }), strict({ type: Type.Literal("directory"), path: Text }),
 ]), { minItems: 1, maxItems: 20_000 }));
@@ -123,6 +126,11 @@ const REQUESTS = {
     strict({ cwd: Text, session: HostId, action: Type.Literal("deleteNote"), ...NOTE, expected: Expected }),
   ])),
   apply: Compile(strict({ ...PLAN, digest: Digest })),
+  backup: Compile(Type.Union([
+    strict({ action: Type.Literal("status") }), strict({ action: Type.Literal("backup"), to: Text }),
+    strict({ action: Type.Literal("look"), ...FROM_BACKUP }), strict({ action: Type.Literal("restore"), ...FROM_BACKUP, into: Text, isPartly: Type.Boolean() }),
+    strict({ action: Type.Union([Type.Literal("stop"), Type.Literal("dismiss")]), job: Id }),
+  ])),
   library: Compile(Type.Union([
     strict({ ...FROM, action: Type.Literal("folder"), folder: Type.String({ maxLength: 4096 }) }),
     strict({ ...FROM, action: Type.Literal("look"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Type.Optional(Type.Union([Key, Type.Null()])) }),
@@ -491,6 +499,44 @@ export async function studioKeep(settings: StudioSettings, body: unknown, signal
   const { state, place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
   if (keep.attempt !== undefined && state === "elsewhere") throw elsewhere();
   return { body: await askStudioTasks({ keep, studioRoot, projectId, root: at }, undefined, keep.action === "publish" ? undefined : signal) };
+}
+
+// The whole Studio
+
+/** Backing it up and putting it back. Only `backup` needs a Studio that is switched on. */
+export async function studioBackup(body: unknown): Promise<StudioAnswer> {
+  const request = parse(REQUESTS.backup, body);
+  const settings = readStudioSettings();
+  const folder = (text: string, pointer: string) => {
+    const path = normalizeWorkspacePath(text);
+    if (!path) throw badRequest("The path must be absolute.", pointer);
+    return path;
+  };
+  switch (request.action) {
+    case "status": break;
+    case "backup": {
+      const { studioRoot } = studioIsOn();
+      startBackupJob({ job: "backup", studioRoot, to: folder(request.to, "/to") });
+      break;
+    }
+    case "look":
+    case "restore": {
+      const from = { studioRoot: settings?.studioRoot ?? null, folder: folder(request.folder, "/folder"), ...(request.name === undefined ? {} : { name: request.name }) };
+      startBackupJob(request.action === "look" ? { job: "look", ...from } : { job: "restore", ...from, into: folder(request.into, "/into"), isPartly: request.isPartly });
+      break;
+    }
+    case "stop": stopBackupJob(request.job); break;
+    case "dismiss": dismissBackupJob(request.job); break;
+  }
+  return { body: { job: backupJob(), last: settings?.enabled ? await lastBackupOf(settings.studioRoot) : null } };
+}
+
+/** Null also when it cannot be read: that is no reason not to make another. */
+async function lastBackupOf(studioRoot: string) {
+  await loadCore();
+  // Not all of `backup/`, which would bring the databases of the chats and tasks into this process.
+  const { lastBackup } = await import("@/packages/studio-core/src/backup/record");
+  return lastBackup(studioRoot).catch(() => null);
 }
 
 // Skills

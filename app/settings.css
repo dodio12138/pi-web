@@ -3079,6 +3079,129 @@ select.mcp-add-input {
 .settings-studio-open {
   margin-top: 12px;
 }
+/* When it was backed up last and where, or how far one is, and the two buttons. */
+.settings-studio-backup {
+  margin-top: 16px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.settings-studio-backup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.settings-studio-last {
+  display: flex;
+  flex: 1 1 180px;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--text);
+}
+.settings-studio-last [data-old] {
+  color: var(--warning);
+}
+.settings-studio-place {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.settings-studio-last .settings-studio-place {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-studio-progress {
+  height: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+.settings-studio-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s linear;
+}
+.settings-studio-backup > .settings-general-description {
+  margin: 6px 0 0;
+}
+.settings-studio-outcome {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.settings-studio-outcome p {
+  margin: 0;
+}
+.settings-studio-outcome > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-studio-which,
+.settings-studio-amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.settings-studio-which > bdi {
+  color: var(--text);
+  font-weight: 600;
+}
+.settings-studio-named {
+  color: var(--text);
+}
+.settings-studio-named[role="alert"] > p {
+  color: var(--danger);
+}
+.settings-studio-named ul {
+  max-height: 160px;
+  margin: 2px 0 0;
+  overflow: auto;
+  padding-inline-start: 18px;
+  list-style: disc;
+}
+.settings-studio-backups {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-studio-backups button {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+.settings-studio-backups button:hover,
+.settings-studio-backups button:focus-visible {
+  background: var(--bg-hover);
+}
+@media (max-width: 640px) {
+  .settings-studio-row .config-button,
+  .settings-studio-backup .config-button,
+  .settings-studio-backups button {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-studio-progress > span {
+    transition: none;
+  }
+}
 .settings-general-description.settings-studio-solver {
   margin: 12px 0 0;
 }

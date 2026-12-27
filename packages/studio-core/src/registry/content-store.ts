@@ -56,7 +56,7 @@ export async function* once(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
 }
 
 /** The chunks, ending in an error of this kind unless they are the bytes that `ref` names. */
-async function* verified(ref: ContentRef, chunks: AsyncIterable<Uint8Array>, wrong: () => StudioError): AsyncGenerator<Uint8Array> {
+export async function* verified(ref: Pick<ContentRef, "digest" | "sizeBytes">, chunks: AsyncIterable<Uint8Array>, wrong: () => StudioError): AsyncGenerator<Uint8Array> {
   const hash = createHash("sha256");
   let length = 0;
   for await (const chunk of chunks) {
