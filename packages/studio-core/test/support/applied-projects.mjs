@@ -61,9 +61,10 @@ export const generationOf = (root) => JSON.parse(readFileSync(join(root, ".studi
 export const receiptsOf = (root) => JSON.parse(readFileSync(join(root, ".studio/projection.json"), "utf8")).receipts;
 
 /** Git in one directory, which knows nothing of this machine's settings. */
+/** Without the maintenance that Git leaves running behind a commit: its files would come and go while a test looks. */
 export const gitIn = (directory, home) => (...args) => {
   const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" };
-  const { status, stdout, stderr } = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: directory, env, encoding: "utf8" });
+  const { status, stdout, stderr } = spawnSync("git", ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: directory, env, encoding: "utf8" });
   if (status !== 0) throw new Error(`git ${args[0]}: ${stderr}`);
   return stdout;
 };
