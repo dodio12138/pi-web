@@ -736,6 +736,8 @@ export const enMessages = {
   "studio.task.error.noRepository": "Pi works in a copy that Git makes, and this folder has no Git yet.",
   "studio.task.error.noCommit": "There is no commit to begin from yet.",
   "studio.task.error.projectNotCommitted": "project.yaml is not committed yet, so Pi would not have it.",
+  "studio.task.error.notLocked": "project.lock.yaml is not committed, so Pi would have none of the project’s resources.",
+  "studio.task.error.applyFirst": "The project’s resources are not applied yet, so Pi would have none of them. Apply them, then commit.",
   "studio.put.new": "Put in the library…",
   "studio.put.choose": "Choose files",
   "studio.put.chosen": "Chosen: {count}",

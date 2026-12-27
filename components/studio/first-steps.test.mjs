@@ -13,7 +13,7 @@ const { GateState } = await jiti.import("./StudioGate.tsx");
 const { StudioProjectList } = await jiti.import("./StudioProjectList.tsx");
 const { TasksElsewhere } = await jiti.import("./StudioProjects.tsx");
 const { SolverMissing } = await jiti.import("./StudioSettings.tsx");
-const { ModelChoice, isAboutModel } = await jiti.import("./StudioTaskStart.tsx");
+const { ModelChoice, firstCommand, isAboutModel } = await jiti.import("./StudioTaskStart.tsx");
 const { isElsewhereError, isNextInLibrary } = await jiti.import("./studio-view.ts");
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
@@ -88,4 +88,13 @@ test("ST-502, U01: what the page takes for a covered chat is what the style cove
   assert.equal(Number(width), SPLIT_PANEL_MIN_WIDTH - 1);
   assert.match(await read("../../app/globals.css"), new RegExp(`@media \\(min-width: 641px\\) and \\(max-width: ${width}px\\) \\{\\s*\\.right-panel-resize-handle \\{\\s*display: none;`));
   assert.match(await read("../AppShell.tsx"), /isCovered: isPanelOverChat \|\| rightPanelFullWidth,/);
+});
+
+test("ST-502: what the person is to run first makes the commit whole, also when the project has resources", () => {
+  assert.equal(firstCommand("repository.none", false), 'git init && git add project.yaml && git commit -m "Studio"');
+  assert.equal(firstCommand("repository.none", true), 'git init && git add project.yaml project.lock.yaml && git commit -m "Studio"');
+  for (const rule of ["repository.noCommit", "repository.projectNotCommitted", "repository.notLocked"]) assert.equal(firstCommand(rule, true), 'git add project.yaml project.lock.yaml && git commit -m "Studio"', rule);
+  // There is no lock to commit before they were applied.
+  assert.equal(firstCommand("repository.notLocked", false), null);
+  assert.equal(firstCommand("repository.filter", true), null);
 });

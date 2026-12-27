@@ -736,6 +736,8 @@ export const zhTWLocale: LocalePlugin = {
     "studio.task.error.noRepository": "Pi 在 Git 做的一份副本裡工作，這個資料夾還沒有 Git。",
     "studio.task.error.noCommit": "還沒有可以開始的提交。",
     "studio.task.error.projectNotCommitted": "project.yaml 還沒有提交，Pi 會看不到它。",
+    "studio.task.error.notLocked": "project.lock.yaml 還沒有提交，Pi 會用不到專案的資源。",
+    "studio.task.error.applyFirst": "專案的資源還沒有套用，Pi 會用不到。先套用，再提交。",
     "studio.put.new": "放進資源庫…",
     "studio.put.choose": "選檔案",
     "studio.put.chosen": "選了 {count} 項",

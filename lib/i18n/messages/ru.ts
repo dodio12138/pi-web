@@ -736,6 +736,8 @@ export const ruLocale: LocalePlugin = {
     "studio.task.error.noRepository": "Pi работает в копии, которую делает Git, а в этой папке Git ещё нет.",
     "studio.task.error.noCommit": "Ещё нет коммита, с которого начать.",
     "studio.task.error.projectNotCommitted": "project.yaml ещё не закоммичен, и Pi его не увидит.",
+    "studio.task.error.notLocked": "project.lock.yaml не закоммичен, поэтому Pi не получит ресурсы проекта.",
+    "studio.task.error.applyFirst": "Ресурсы проекта ещё не применены, поэтому Pi их не получит. Сначала примените их, затем сделайте коммит.",
     "studio.put.new": "В библиотеку…",
     "studio.put.choose": "Выбор файлов",
     "studio.put.chosen": "Выбрано: {count}",

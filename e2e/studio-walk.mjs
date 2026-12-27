@@ -183,7 +183,7 @@ try {
   // Pi works in a copy that Git makes. The page has the whole command for the person's own shell.
   await said("this folder has no Git yet");
   const shown = () => panel.locator(".studio-copy code").filter({ visible: true }).innerText();
-  assert.match(await shown(), /^git init && git add project\.yaml && git commit /);
+  assert.match(await shown(), /^git init && git add project\.yaml project\.lock\.yaml && git commit /);
   shell(await shown(), lamp);
   await button("Try again").click();
   await said("Not committed, so Pi does not see it");

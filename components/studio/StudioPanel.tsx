@@ -255,6 +255,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
   };
   // What was added in the library is not in the project's folder yet. How many there are is said by the number on the view's button.
   const isNextShown = front === "library" && canPreview && !isApplying && !keeping && isNextInLibrary({ waiting, opened: opened.library?.key ?? null, hasChosen, bindings });
+  const toPreview = () => { show("project"); openPreview({ mode: "install" }); };
   const isPreviewShown = front === "project" && intent !== null && ready !== null;
 
   const list = (next: boolean) => {
@@ -353,11 +354,11 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           ))}
           {isNextShown && (
             <footer className="studio-footer"><div className="studio-width"><div className="studio-footer-buttons">
-              <ConfigButton variant="primary" data-studio-focus="library-next" onClick={() => { show("project"); openPreview({ mode: "install" }); }}>{t("studio.preview")}</ConfigButton>
+              <ConfigButton variant="primary" data-studio-focus="library-next" onClick={toPreview}>{t("studio.preview")}</ConfigButton>
             </div></div></footer>
           )}
           {/* What is tried out belongs to one chat, and ends with it. */}
-          <StudioTasks cwd={cwd} project={ready.projectId} place={place} isShown={active && front === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} onOpenProject={onOpenProject} onOpenModels={onOpenModels} modelsKey={modelsKey} />
+          <StudioTasks cwd={cwd} project={ready.projectId} isLocked={bindings.some(({ lockedVersion }) => lockedVersion !== null)} onPreview={toPreview} place={place} isShown={active && front === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} onOpenProject={onOpenProject} onOpenModels={onOpenModels} modelsKey={modelsKey} />
           {sessionId === null
             ? <Scroller isShown={active && front === "context"}><StateMessage>{t(isRun ? "studio.context.run" : "studio.context.empty")}</StateMessage></Scroller>
             : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && front === "context"} onAnnounce={setAnnouncement} />}

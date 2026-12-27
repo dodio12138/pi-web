@@ -35,10 +35,11 @@ function useModels(cwd: string, turn: number) {
   return state;
 }
 
+const COMMIT = "git add {files} && git commit -m \"Studio\"";
 /** What the person has to run first, when the folder is not ready for an attempt. */
-const FIRST: Record<string, string> = {
-  "repository.none": "git init && git add project.yaml && git commit -m \"Studio\"", "repository.noCommit": "git add project.yaml && git commit -m \"Studio\"", "repository.projectNotCommitted": "git add project.yaml && git commit -m \"Studio\"",
-};
+const FIRST: Record<string, string> = { "repository.none": `git init && ${COMMIT}`, "repository.noCommit": COMMIT, "repository.projectNotCommitted": COMMIT, "repository.notLocked": COMMIT };
+/** The lock belongs into the commit as well, once the resources were applied: without it Pi has none of them. */
+export const firstCommand = (rule: string, isLocked: boolean): string | null => (rule === "repository.notLocked" && !isLocked ? null : FIRST[rule]?.replace("{files}", isLocked ? "project.yaml project.lock.yaml" : "project.yaml") ?? null);
 const ruleOf = ({ details }: ClientError) => (details as { issues?: { rule: string }[] } | undefined)?.issues?.[0]?.rule ?? "";
 
 /** What stands in the way can be put right in the settings of the models. */
@@ -68,7 +69,7 @@ export function ModelChoice({ models, model, why, onChoose, onOpenModels }: { mo
   );
 }
 
-export function StudioTaskStart({ cwd, row, orders, isShown, modelsKey, onOpenModels, onBack, onBegun }: { cwd: string; row: TaskRow; orders: Orders; isShown: boolean; /** Another number: the person was at the settings of the models. */ modelsKey: number; onOpenModels: () => void; onBack: () => void; onBegun: () => void }) {
+export function StudioTaskStart({ cwd, isLocked, row, orders, isShown, modelsKey, onOpenModels, onPreview, onBack, onBegun }: { cwd: string; /** Resources of the project were applied. */ isLocked: boolean; /** To what applying them would do. */ onPreview: () => void; row: TaskRow; orders: Orders; isShown: boolean; /** Another number: the person was at the settings of the models. */ modelsKey: number; onOpenModels: () => void; onBack: () => void; onBegun: () => void }) {
   const { t, locale } = useI18n();
   const dir = useTextDirection();
   const models = useModels(cwd, modelsKey);
@@ -93,7 +94,7 @@ export function StudioTaskStart({ cwd, row, orders, isShown, modelsKey, onOpenMo
   useEffect(() => {
     look();
     return () => asked.current?.abort();
-  }, [look, modelsKey]);
+  }, [look, modelsKey, isLocked]);
   // Something may have been committed meanwhile.
   useEffect(() => {
     if (!isShown) return;
@@ -119,7 +120,8 @@ export function StudioTaskStart({ cwd, row, orders, isShown, modelsKey, onOpenMo
     try { getBrowserStorage()?.setItem(MODEL_KEY, model); } catch { /* storage is optional */ }
     if (await orders.give("start", { action: "start", task, revision, model, digest: shown!.digest! })) onBegun();
   };
-  const first = error && FIRST[ruleOf(error)];
+  const first = error && firstCommand(ruleOf(error), isLocked);
+  const isApplyFirst = error !== null && ruleOf(error) === "repository.notLocked" && !isLocked;
 
   return (
     <div className="studio-fill" hidden={!isShown}>
@@ -133,8 +135,8 @@ export function StudioTaskStart({ cwd, row, orders, isShown, modelsKey, onOpenMo
             {shown?.model && (shown.model.isPriced ? <Warned>{t("studio.task.costs")}</Warned> : <p className="studio-aside" dir={dir}>{t("studio.task.mayCost")}</p>)}
           </section>
           {error && (
-            <Notice tone="error" action={<ConfigButton size="small" onClick={look}>{t("studio.retry")}</ConfigButton>}>
-              <ErrorText error={error} />
+            <Notice tone="error" action={isApplyFirst ? <ConfigButton size="small" onClick={onPreview}>{t("studio.preview")}</ConfigButton> : <ConfigButton size="small" onClick={look}>{t("studio.retry")}</ConfigButton>}>
+              {isApplyFirst ? t("studio.task.error.applyFirst") : <ErrorText error={error} />}
               {first && <CopyLine text={first} />}
             </Notice>
           )}

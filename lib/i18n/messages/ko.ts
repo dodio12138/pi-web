@@ -736,6 +736,8 @@ export const koLocale: LocalePlugin = {
     "studio.task.error.noRepository": "Pi는 Git이 만든 사본에서 일하는데, 이 폴더에는 아직 Git이 없습니다.",
     "studio.task.error.noCommit": "아직 시작할 커밋이 없습니다.",
     "studio.task.error.projectNotCommitted": "project.yaml이 아직 커밋되지 않아 Pi가 볼 수 없습니다.",
+    "studio.task.error.notLocked": "project.lock.yaml이 커밋되지 않아 Pi가 프로젝트의 리소스를 쓸 수 없습니다.",
+    "studio.task.error.applyFirst": "프로젝트의 리소스가 아직 적용되지 않아 Pi가 쓸 수 없습니다. 먼저 적용한 다음 커밋하세요.",
     "studio.put.new": "라이브러리에 넣기…",
     "studio.put.choose": "파일 선택",
     "studio.put.chosen": "선택: {count}",

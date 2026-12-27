@@ -736,6 +736,8 @@ export const arLocale: LocalePlugin = {
     "studio.task.error.noRepository": "يعمل Pi في نسخة ينشئها Git، وهذا المجلد بلا Git بعد.",
     "studio.task.error.noCommit": "لا يوجد إيداع للبدء منه بعد.",
     "studio.task.error.projectNotCommitted": "لم يُودع project.yaml بعد، فلن يراه Pi.",
+    "studio.task.error.notLocked": "لم يُودَع project.lock.yaml بعد، فلن تتوفر موارد المشروع لـ Pi.",
+    "studio.task.error.applyFirst": "لم تُطبَّق موارد المشروع بعد، فلن تتوفر لـ Pi. طبّقها أولًا ثم أودِع.",
     "studio.put.new": "إضافة إلى المكتبة…",
     "studio.put.choose": "اختيار الملفات",
     "studio.put.chosen": "المختار: {count}",
