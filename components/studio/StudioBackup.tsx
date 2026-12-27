@@ -104,7 +104,7 @@ export function BackupOutcome({ job, onAsk, onPick, onUse }: { job: BackupJobVie
 }
 
 /** Where a Studio can be backed up, that is when it is switched on and there. Putting one back needs none. */
-export function StudioBackup({ studioRoot, enabled, hasStudio, onUse }: { studioRoot: string | null; enabled: boolean; hasStudio: boolean; onUse: (change: StudioSettingsChange) => Promise<boolean> }) {
+export function StudioBackup({ studioRoot, enabled, hasStudio, onUse, onCheck }: { studioRoot: string | null; enabled: boolean; hasStudio: boolean; onUse: (change: StudioSettingsChange) => Promise<boolean>; onCheck?: () => void }) {
   const { t, locale } = useI18n();
   const { view, error, ask, isGoing } = useBackup(studioRoot, enabled);
   const [picking, setPicking] = useState<Picking | null>(null);
@@ -146,6 +146,7 @@ export function StudioBackup({ studioRoot, enabled, hasStudio, onUse }: { studio
           <>
             {hasStudio && <ConfigButton size="small" onClick={() => setPicking({ for: "backup" })}>{t("settings.backupMake")}</ConfigButton>}
             <ConfigButton size="small" variant={hasStudio ? "ghost" : "secondary"} onClick={() => setPicking({ for: "look" })}>{t("settings.backupRestore")}</ConfigButton>
+            {hasStudio && onCheck && <ConfigButton size="small" variant="ghost" onClick={onCheck}>{t("settings.doctor.look")}</ConfigButton>}
           </>
         )}
       </div>

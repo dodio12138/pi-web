@@ -1,5 +1,5 @@
-// Something of the library is damaged (M6-ADR-0080): the settings say nothing
-// until the tab has met it, then the person has everything looked at, does what
+// Something of the library is damaged (M6-ADR-0080): the settings only
+// offer to look until the tab has met it, then the person has everything looked at, does what
 // stands there, and it is over. By keyboard with a reload in the middle, and on
 // a phone in the pixel skin and in Chinese. A part of studio.mjs, right after
 // the backups, of which the last one brings back what is missing.
@@ -27,20 +27,32 @@ export async function doctorPath({ page, base, studioRoot, game, hero, tabTo, br
   const panel = page.locator(".studio-panel");
 
   await page.goto(`${base}/?session=game`);
+  // The tab was open where the backups ended, and comes back by itself a moment after the page.
+  await panel.waitFor();
   await openSettings();
   await dialog.getByText(/^Last backup:/).waitFor();
-  assert.equal(await own.count(), 0, "nothing is said while all is well");
+  // All is well as far as anybody knows: a button with the backups, and no word more.
+  const quiet = dialog.locator(".settings-studio-backup").getByRole("button", { name: "Check…", exact: true });
+  await quiet.waitFor();
+  assert.equal(await own.count(), 0);
+  await press(quiet);
+  await own.getByText("Nothing is damaged.", { exact: true }).waitFor();
+  assert.equal(await quiet.count(), 0);
+  await press(button("Close"));
+  await own.waitFor({ state: "detached" });
+  await quiet.waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
 
   // The tab meets it, and from then on the settings know.
   const lost = damage();
   await page.reload();
-  if (!await panel.isVisible()) await page.locator("[data-studio-button]").filter({ visible: true }).first().click();
+  await panel.waitFor();
   await panel.locator(".studio-segments button").nth(1).click();
   await panel.locator(".studio-notice").filter({ visible: true }).first().waitFor();
   await openSettings();
   await own.getByText("Something in Studio is damaged", { exact: true }).waitFor();
+  assert.equal(await quiet.count(), 0, "in one place only");
   await press(button("Check…"));
   // Whatever becomes of the page, it goes on, and the next one sees how it ended.
   await page.reload();
@@ -87,6 +99,8 @@ export async function doctorPath({ page, base, studioRoot, game, hero, tabTo, br
   await row.waitFor({ state: "detached" });
   await there.getByRole("button", { name: "关闭", exact: true }).tap();
   await there.waitFor({ state: "detached" });
+  await small.locator(".settings-studio-backup").getByRole("button", { name: "检查…", exact: true }).waitFor();
+  await fitsPhone(small.locator(".settings-studio-backup"));
   assert.deepEqual(errors, []);
   await context.close();
 }

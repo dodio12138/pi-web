@@ -4,19 +4,20 @@ import { chmodSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { backupStudio, restoreContent, restoreStudio } from "../src/backup/index.ts";
+import { backupStudio, restoreLost, restoreStudio } from "../src/backup/index.ts";
 import { commandLine } from "../src/doctor/index.ts";
 import { createId } from "../src/index.ts";
 import { listTasks } from "../src/execution/index.ts";
-import { initStudio, openDiskStore, readCatalogSnapshot, readStudio } from "../src/registry/index.ts";
+import { grantRead, initStudio, openDiskStore, readCatalogSnapshot, readStudio } from "../src/registry/index.ts";
 import { copyAsItStands, lookIntoDatabase, migrateDatabase, openDatabase } from "../src/storage/index.ts";
 import { assertCode, assertCodeAsync } from "./helpers.mjs";
-import { put } from "./support/attempts.mjs";
+import { attemptSetting, put } from "./support/attempts.mjs";
 import { smallStudio, spoil } from "./support/backups.mjs";
+import { main } from "../scripts/studio-cli.mjs";
 import { printed, studio } from "./support/cli.mjs";
 import { notes, temporaryDirectory } from "./support/databases.mjs";
-import { brief, examine } from "./support/doctors.mjs";
-import { stateOf } from "./support/drafts.mjs";
+import { brief, examine, follow } from "./support/doctors.mjs";
+import { draftDirectory, stateOf } from "./support/drafts.mjs";
 
 
 const objects = (root, space) => readdirSync(join(root, ".studio/store", space), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
@@ -48,27 +49,27 @@ test("ST-602: what the store has lost comes back from a backup, and nothing else
   const { studioRoot, to, place } = s;
   const { folder } = await backupStudio({ studioRoot, to });
   await s.create({ title: "since" });
-  assert.match(await printed(["restore", to, "--content", "--studio", studioRoot, "--apply"]), /^Nothing that this backup holds is missing or damaged here\.\n$/);
+  assert.match(await printed(["restore", to, "--lost", "--studio", studioRoot, "--apply"]), /^Nothing that this backup holds is missing or damaged here\.\n$/);
   const [gone, changed] = objects(studioRoot, "blobs");
   const bytes = [gone, changed].map((path) => readFileSync(path));
   rmSync(gone);
   spoil(changed, 0);
   const before = stateOf(studioRoot);
-  assert.match(await printed(["restore", to, "--content", "--studio", studioRoot]), /^2 files of releases would be put back\..*\nPreview only/);
+  assert.match(await printed(["restore", to, "--lost", "--studio", studioRoot]), /^2 files of releases would be put back, .*\nPreview only/);
   assert.deepEqual(stateOf(studioRoot), before);
 
   const other = join(place, "other");
   await initStudio({ path: other, name: "Other" });
-  await assertCodeAsync(restoreContent({ backup: folder, studioRoot: other, apply: true }), "PERMISSION_DENIED");
+  await assertCodeAsync(restoreLost({ backup: folder, studioRoot: other, apply: true }), "PERMISSION_DENIED");
   // One of the two is damaged in the backup as well.
   const content = join(folder, "content-0001.bin");
   const all = readFileSync(content);
   const mend = spoil(content, all.indexOf(bytes[0]));
-  const { restoring } = await studio(["restore", to, "--content", "--studio", studioRoot, "--apply", "--json"], 3);
-  assert.deepEqual(restoring, { isWritten: true, found: 1, lost: 1 });
+  const { restoring } = await studio(["restore", to, "--lost", "--studio", studioRoot, "--apply", "--json"], 3);
+  assert.deepEqual(restoring, { isWritten: true, files: 1, records: 0, lost: 1, others: [] });
   assert.deepEqual(readFileSync(changed), bytes[1]);
   mend();
-  assert.deepEqual(await restoreContent({ backup: folder, studioRoot, apply: true }), { isWritten: true, found: 1, lost: 0 });
+  assert.deepEqual(await restoreLost({ backup: folder, studioRoot, apply: true }), { isWritten: true, files: 1, records: 0, lost: 0, others: [] });
   assert.deepEqual([readFileSync(gone), brief(await examine(studioRoot, { verify: true }))], [bytes[0], []]);
   assert.equal((await listTasks({ studioRoot, projectId: s.projects.a })).length, 2, "and all else is as it is now");
 
@@ -169,6 +170,88 @@ test("ST-602: a look into a database waits for no lock, sees what stands in the 
   assertCode(() => { throw error; }, "UNSUPPORTED_VERSION");
   assert.equal(error.details.direction, "older");
   assert.equal(await lookIntoDatabase({ path: join(place, "none.sqlite"), definition: notes(2), work: count }), null);
+});
+
+const of = ({ findings }, rule) => findings.find((one) => one.rule === rule);
+
+test("ST-602: a catalog that is gone without a backup is told by the store and the index; one manifest without a record is no damage; and nothing at all is not called sound", async (t) => {
+  const { studioRoot, to, place, shared } = await smallStudio(t);
+  const files = { "SKILL.md": "# Third\n" };
+  const draft = draftDirectory(t, { files, manifest: { identity: { libraryId: shared.libraryId, resourceId: createId("resource"), slug: "third" } } });
+  await printed(["resource", "publish", draft, "--source", shared.sourceId, "--studio", studioRoot]);
+  await printed(["registry", "rebuild", "--studio", studioRoot]);
+  await backupStudio({ studioRoot, to });
+  renameSync(join(studioRoot, ".studio/local/backups"), join(place, "no-backups"));
+  const [catalog, index] = [join(studioRoot, ".studio/catalog"), join(studioRoot, ".studio/db/registry-index.sqlite")];
+  assert.deepEqual((await examine(studioRoot)).findings, []);
+  // The only record of one: the store alone would say no more than after a publishing that was stopped.
+  const only = join(catalog, "releases", shared.libraryId, JSON.parse(readFileSync(join(draft, "resource.yaml"), "utf8")).identity.resourceId);
+  renameSync(only, join(place, "only"));
+  assert.deepEqual(of(await examine(studioRoot), "release.lost").names, ["third 1.0.0"], "by the index");
+  renameSync(join(place, "only"), only);
+  renameSync(catalog, join(place, "catalog"));
+  assert.deepEqual([of(await examine(studioRoot), "release.lost").count, of(await examine(studioRoot), "release.lost").names], [3, ["notes 1.0.0", "skill 1.0.0", "third 1.0.0"]]);
+  rmSync(index);
+  const lost = of(await examine(studioRoot), "release.lost");
+  assert.deepEqual([lost.severity, lost.count], ["broken", 3], "by the store alone, too");
+  // Published again from its folder, that one is there again.
+  await follow(lost, { "<the folder that it was published from>": draft });
+  assert.deepEqual([of(await examine(studioRoot), "release.lost"), of(await examine(studioRoot), "release.nameless").count], [undefined, 2], "two that have none are as after a publishing that was stopped");
+  rmSync(catalog, { recursive: true });
+  renameSync(join(place, "catalog"), catalog);
+  assert.deepEqual((await examine(studioRoot)).findings, []);
+
+  renameSync(join(studioRoot, ".studio"), join(place, "all"));
+  let said = "";
+  await main(["doctor", "--studio", studioRoot], { out: (text) => { said += text; }, err: assert.fail });
+  assert.match(said, /There is nothing in this Studio yet\. If there was, its folder \.studio is gone/);
+  assert.doesNotMatch(said, /Sound/);
+  await follow(of(await examine(studioRoot), "studio.empty"), { "<a backup>": to });
+  assert.equal((await examine(`${studioRoot}-new`)).counts.releases, 3);
+  // A new one is the same, and is no failure.
+  await initStudio({ path: join(place, "fresh"), name: "Fresh" });
+  assert.deepEqual((await examine(join(place, "fresh"))).findings.map(({ rule, severity }) => `${rule} ${severity}`), ["studio.empty note"]);
+});
+
+test("ST-602: where something else was written after a loss nothing is put in between, and a list that was begun anew is no loss", async (t) => {
+  const s = await smallStudio(t);
+  const { studioRoot, to, projects } = s;
+  const grant = () => grantRead({ studioRoot, readerId: projects.a, ownerId: projects.b });
+  await grant();
+  await backupStudio({ studioRoot, to });
+  rmSync(join(studioRoot, ".studio/local/grants"), { recursive: true });
+  rmSync(join(studioRoot, ".studio/local/tasks"), { recursive: true });
+  await printed(["task", "new-log", "--studio", studioRoot, "--apply"]);
+  await grant();
+  const before = stateOf(join(studioRoot, ".studio/local"));
+  const { findings } = await examine(studioRoot);
+  assert.deepEqual(brief({ findings }), ["records.other grants"]);
+  const { restoring } = await studio(["restore", to, "--lost", "--studio", studioRoot, "--apply", "--json"], 3);
+  assert.deepEqual(restoring.others.sort(), [".studio/local/grants"]);
+  assert.deepEqual(stateOf(join(studioRoot, ".studio/local")), before);
+  await follow(findings[0]);
+  assert.deepEqual(brief(await examine(`${studioRoot}-as-backed-up`)), []);
+});
+
+test("ST-602: what a person has just written in project.yaml is kept, the mistake is shown, and what an earlier repair kept stays", async (t) => {
+  const s = await attemptSetting(t);
+  const path = join(s.root, "project.yaml");
+  const good = readFileSync(path, "utf8");
+  for (const time of [1, 2]) {
+    const mine = `${good}# mine, ${time}\nname: [`;
+    writeFileSync(path, mine);
+    const found = of(await examine(s.studioRoot), "project.damaged");
+    assert.equal(found.at.line, mine.split("\n").length, JSON.stringify(found.at));
+    assert.match(await printed(["doctor", "--studio", s.studioRoot], 1), /cannot be read \(line \d+, column \d+.*yours is kept beside it/);
+    await follow(found);
+    assert.deepEqual([readFileSync(path, "utf8"), readFileSync(`${path}.damaged${time === 1 ? "" : "-2"}`, "utf8")], [good, mine]);
+  }
+  // The same way for whatever is moved out of a Studio, also a folder.
+  for (const time of [1, 2]) {
+    writeFileSync(join(s.studioRoot, "studio.yaml"), `x: [ # ${time}`);
+    await follow(of(await examine(s.studioRoot), "studio.damaged"));
+    assert.equal(readFileSync(`${s.studioRoot}-studio.yaml.damaged${time === 1 ? "" : "-2"}`, "utf8"), `x: [ # ${time}`);
+  }
 });
 
 test("ST-602: what is not there any more a moment later is not told", async (t) => {

@@ -12,8 +12,8 @@ import { access, realpath, stat, statfs } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { StudioError } from "#protocol/errors.ts";
-import { type BackupRecord } from "#backup/record.ts";
-import { STUDIO_FILE } from "#backup/inventory.ts";
+import type { BackupRecord } from "#backup/record.ts";
+import { DATABASES, STUDIO_FILE, databasePath } from "#backup/inventory.ts";
 import { assertVersion } from "#execution/git.ts";
 import type { SolverPort } from "#resolver/process.ts";
 import { SOLVER_PROTOCOL } from "#resolver/wire.ts";
@@ -21,10 +21,11 @@ import { openDiskStore } from "#registry/disk-store.ts";
 import { readStudio } from "#registry/studio.ts";
 import { codeOf, statOrNull } from "#storage/files.ts";
 import { probeStorage } from "#storage/index.ts";
-import { type Finding, assertRefused, finding, isDamage, isNewer, keyOf } from "#doctor/findings.ts";
+import { type Finding, assertRefused, finding, inOrder, isDamage, isNewer, keyOf } from "#doctor/findings.ts";
 import { type Tasks, lookAtAttempts, lookAtDatabases, lookAtIndex } from "#doctor/databases.ts";
-import { lookAtLibrary, lookAtRecords, moveOut } from "#doctor/library.ts";
+import { type LostRelease, type Records, lookAtLibrary, lookAtRecords } from "#doctor/library.ts";
 import { lookAtProject } from "#doctor/projects.ts";
+import { Remedies, remediesFor } from "#doctor/remedies.ts";
 
 /** Less than this is no room to work in: a database alone asks for more when it is opened. */
 const LITTLE_BYTES = 16 * 1024 * 1024;
@@ -44,7 +45,7 @@ export interface DoctorOptions {
   pauseMs?: number;
 }
 export interface Diagnosis {
-  /** The worst first. Empty when there is nothing to say. */
+  /** In the order in which they can be put right. Empty when there is nothing to say. */
   findings: Finding[];
   isVerified: boolean;
   /** What was looked at. Null when that could not be read. */
@@ -54,22 +55,25 @@ export interface Diagnosis {
 }
 
 /** The Studio's own file. Whether anything else of it can be read does not depend on that. */
-async function lookAtItself(root: string, backup: BackupRecord | null): Promise<Finding[]> {
+async function lookAtItself(ways: Remedies): Promise<Finding[]> {
+  const { root } = ways;
   const init = ["studio", "init", "--path", root, "--name", "Studio"];
   try {
     await readStudio(root);
     return [];
   } catch (error) {
     if (isNewer(error)) return [finding("studio.newer")];
-    if (isDamage(error)) return [finding("studio.damaged", { name: root, commands: [moveOut(root, STUDIO_FILE), init] })];
+    if (isDamage(error)) return [finding("studio.damaged", { name: root, commands: [ways.moveOut(STUDIO_FILE), init] })];
     if (await statOrNull(join(root, STUDIO_FILE)).then(Boolean, () => true)) {
       assertRefused(error);
       return [finding("path.unreadable", { name: STUDIO_FILE })];
     }
     const hasRest = await statOrNull(join(root, ".studio")).then(Boolean, () => false);
-    return [finding("studio.missing", { name: root, commands: hasRest ? [init] : [["studio", "restore", backup?.folder ?? "<a backup>", "--to", root, "--apply"]] })];
+    return [finding("studio.missing", { name: root, commands: hasRest ? [init] : [["studio", "restore", "<a backup>", "--to", root, "--apply"]] })];
   }
 }
+
+const hasDatabase = async (root: string) => (await Promise.all(DATABASES.map((name) => statOrNull(join(root, databasePath(name))).then(Boolean, () => true)))).some(Boolean);
 
 async function lookAtDisk(folder: string): Promise<Finding[]> {
   const refused = await access(folder, constants.W_OK).then(() => null, (error: unknown) => error);
@@ -97,8 +101,6 @@ async function lookAtPrograms(solver: DoctorOptions["solver"]): Promise<Finding[
   return findings;
 }
 
-const ORDER = { broken: 0, look: 1, note: 2 };
-
 export async function examineStudio({ studioRoot, verify = false, solver, signal, onProgress = () => {}, pauseMs = AGAIN_MS }: DoctorOptions): Promise<Diagnosis> {
   const root = await realpath(resolve(studioRoot)).catch(() => resolve(studioRoot));
   const store = openDiskStore(root);
@@ -115,14 +117,17 @@ export async function examineStudio({ studioRoot, verify = false, solver, signal
   };
   try {
     if (!(await statOrNull(root).catch(() => null))?.isDirectory()) {
-      return { findings: [...await lookAtItself(root, null), ...await lookAtPrograms(solver)], isVerified: verify, counts: { releases: 0, projects: null }, backup: null };
+      return { findings: [...await lookAtItself(new Remedies(root, null, false, null)), ...await lookAtPrograms(solver)], isVerified: verify, counts: { releases: 0, projects: null }, backup: null };
     }
-    let records = await lookAtRecords(root);
-    await look(async () => (records = await lookAtRecords(root)).findings);
-    const { projects, sources, backup: last } = records;
-    const isThere = last !== null && await access(last.folder).then(() => true, () => false);
-    const backup = isThere ? last : null;
-    await look(() => lookAtItself(root, backup));
+    let ways = await remediesFor(root, signal);
+    let records: Records | null = null;
+    await look(async () => {
+      // What was put back meanwhile is not lost any more.
+      if (records) ways = await remediesFor(root, signal);
+      return (records = await lookAtRecords(ways)).findings;
+    });
+    const { projects, sources } = records!;
+    await look(() => lookAtItself(ways));
     // Whether a folder is a project of this Studio is only said by both of them.
     const isKnown = found.every(({ rule, name }) => !rule.startsWith("studio.") && name !== STUDIO_FILE);
     await look(async () => {
@@ -135,11 +140,17 @@ export async function examineStudio({ studioRoot, verify = false, solver, signal
     await look(() => lookAtPrograms(solver));
     onProgress(0.05);
 
+    let indexed: LostRelease[] = [];
+    await look(async () => {
+      const index = await lookAtIndex(ways);
+      indexed = index.releases;
+      return index.findings;
+    });
     let releases = 0;
     let isFirst = true;
-    const sound = new Set<string>();
+    const [sound, nameless] = [new Set<string>(), { found: null }];
     await look(async () => {
-      const library = await lookAtLibrary({ root, store, sources, backup, verify, sound, signal, onBytes: (done, total) => { if (isFirst) onProgress(0.05 + 0.75 * done / Math.max(1, total)); } });
+      const library = await lookAtLibrary({ ways, store, sources, projects, indexed, verify, sound, nameless, signal, onBytes: (done, total) => { if (isFirst) onProgress(0.05 + 0.75 * done / Math.max(1, total)); } });
       ({ releases } = library);
       isFirst = false;
       return library.findings;
@@ -149,26 +160,29 @@ export async function examineStudio({ studioRoot, verify = false, solver, signal
     let tasks: Tasks | null = null;
     await look(async () => {
       // The lists are read again with them: what is just being deleted stands there first.
-      const databases = await lookAtDatabases(root, await lookAtRecords(root), backup);
+      const databases = await lookAtDatabases(ways, await lookAtRecords(ways));
       ({ tasks } = databases);
       return databases.findings;
     });
-    await look(() => lookAtIndex(root));
     let seen: Tasks | null = tasks;
     if (projects && isKnown) await look(async () => {
-      seen ??= (await lookAtDatabases(root, records, backup)).tasks;
+      seen ??= (await lookAtDatabases(ways, records!)).tasks;
       const found = seen ? await lookAtAttempts(root, seen, projects) : [];
       // The next look is at them as they are then.
       seen = null;
       return found;
     });
     for (const [index, project] of (isKnown ? projects ?? [] : []).entries()) {
-      await look(() => lookAtProject({ root, store, project, verify, signal }));
+      await look(() => lookAtProject({ ways, store, project, verify, signal }));
       onProgress(0.85 + 0.15 * (index + 1) / projects!.length);
     }
     onProgress(1);
-    const findings = [...new Map(found.map((one) => [keyOf(one), one])).values()].sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
-    return { findings, isVerified: verify, counts: { releases, projects: projects?.length ?? null }, backup: last && { ...last, isThere } };
+    // A new Studio has nothing in it, and so has one that has lost everything.
+    if (isKnown && projects?.length === 0 && sources?.length === 0 && releases === 0 && !found.some(({ severity }) => severity === "broken") && !await hasDatabase(root)) {
+      found.push(finding("studio.empty", { commands: [["studio", "restore", "<a backup>", "--to", ways.free(`${root}-new`), "--apply"]] }));
+    }
+    const findings = inOrder([...new Map(found.map((one) => [keyOf(one), one])).values()]);
+    return { findings, isVerified: verify, counts: { releases, projects: projects?.length ?? null }, backup: ways.last && { ...ways.last, isThere: ways.isThere } };
   } catch (error) {
     if (signal?.aborted) throw new StudioError("CANCELLED", { reason: "requested" });
     throw error;

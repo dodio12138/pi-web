@@ -26,7 +26,7 @@ import {
   cancelWorkflow, continueWorkflow, listWorkflows, pauseWorkflow, projectPlace, readWorkflow, readWorkflowFile, sendBack, shownText, startWorkflow, stopAttempt, takeBackApproval, takeUpResult, taskFileOf, textOf, upgradeTasks, waitsForPerson, withResultFiles, wordsOf,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
-import { backupStudio, findBackups, lookAtBackup, restoreContent, restoreStudio, withDatabaseOf } from "../src/backup/index.ts";
+import { backupStudio, findBackups, lookAtBackup, restoreLost, restoreStudio, withDatabaseOf } from "../src/backup/index.ts";
 import { HIDDEN, commandLine, examineStudio, shellWord } from "../src/doctor/index.ts";
 // The package itself knows no host. Here the two are put together.
 import { piHostProfile, piSessions } from "../../studio-adapter-pi/src/index.ts";
@@ -41,8 +41,8 @@ const USAGE = `Usage:
       shows what a backup holds and what of it is damaged, and with --apply makes a Studio of it in a new folder; the one that you use now stays as it is
       <backup>: its folder, or the one that it is in
       --studio: the Studio that you use now: what was deleted, revoked or withdrawn in it since stays so. --partly: of a damaged backup, all that is whole
-  studio restore <backup> --content --studio <root> [--apply]
-      puts back only what this Studio has lost of the files of its releases since, or has damaged; nothing else changes
+  studio restore <backup> --lost --studio <root> [--apply]
+      puts back only what this Studio has lost since: files of releases, and records that are gone or damaged. What was written since stays
   studio doctor --studio <root> [--verify]
       says whether the whole Studio is sound, what is not, and what to do about it. It only reads, also while everything goes on
       --verify: reads every byte of all releases, too, instead of only looking whether all of it is there
@@ -1582,22 +1582,24 @@ async function fromBackup(name, given, put) {
   if (found.length > 1) return severalBackups(found);
   return untilStopped((signal) => withDatabaseOf({ backup: found[0]?.folder ?? given, name, signal }, put));
 }
-async function putContentBack(backup, { studio, apply }) {
-  const restoring = await untilStopped((signal) => restoreContent({ backup, studioRoot: studio, apply, signal }));
-  const { found, lost, isWritten } = restoring;
+async function putLostBack(backup, { studio, apply }) {
+  const restoring = await untilStopped((signal) => restoreLost({ backup, studioRoot: studio, apply, signal }));
+  const { files, records, lost, others, isWritten } = restoring;
+  const found = [...(files > 0 ? [`${count(files, "file")} of releases`] : []), ...(records > 0 ? [count(records, "record")] : [])];
   return {
-    code: lost > 0 ? 3 : 0, json: { restoring },
+    code: lost + others.length > 0 ? 3 : 0, json: { restoring },
     lines: [
-      found === 0 ? "Nothing that this backup holds is missing or damaged here." : `${count(found, "file")} of releases ${isWritten ? "put back" : "would be put back"}. Each is compared with its digest.`,
-      ...(lost > 0 ? [`${count(lost, "file")} can not be put back, because the backup is damaged there, too.`] : []), ...(found > 0 && !isWritten ? [PREVIEWED] : []),
+      found.length === 0 ? "Nothing that this backup holds is missing or damaged here." : `${found.join(" and ")} ${isWritten ? "put back" : "would be put back"}, as they were. What was written since stays.`,
+      ...(lost > 0 ? [`${count(lost, "file")} can not be put back, because the backup is damaged there, too.`] : []),
+      ...(others.length > 0 ? listed("Not touched, because something else was written there since", others) : []), ...(found.length > 0 && !isWritten ? [PREVIEWED] : []),
     ],
   };
 }
-async function restore([given], { studio, to, partly: isPartly = false, content = false, apply }) {
+async function restore([given], { studio, to, partly: isPartly = false, lost = false, apply }) {
   const found = await findBackups(given);
   if (found.length > 1) return severalBackups(found);
   const options = { backup: found[0]?.folder ?? given, beside: studio };
-  if (content) return putContentBack(options.backup, { studio, apply });
+  if (lost) return putLostBack(options.backup, { studio, apply });
   if (apply) {
     const restored = withoutPlace(await untilStopped((signal) => restoreStudio({ ...options, to, isPartly, signal })));
     const { losses, knowsSince, untold, startedAt } = restored;
@@ -1625,19 +1627,27 @@ async function restore([given], { studio, to, partly: isPartly = false, content 
 /** How this very command line is started, for a shell in any folder. */
 const HERE = `npm --prefix ${shellWord(fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""))} run --silent studio --`;
 const PARTS = { chats: "the notes, and which chat belongs to which project", tasks: "the tasks", projects: "the list of projects", sources: "the list of who may publish", grants: "the list of what projects may read of each other" };
+const someOf = (names, number) => `${names.map(oneLine).join(", ")}${number > names.length ? ", …" : ""}`;
+const whereIn = (at) => (!at ? "" : ` (${[...(at.line ? [`line ${at.line}, column ${at.column}`] : []), ...(at.pointer ? [oneLine(at.pointer)] : [])].join(", ")})`);
+const ofList = ({ commands }) => (commands[0]?.includes("--lost") ? "The last backup still has it." : "Begin it anew. What it said is lost: an older backup can then bring back what you deleted.");
 /** What each finding means, and where no command can say it, what to do. */
 export const FOUND = {
   "studio.missing": () => "There is no studio.yaml, so this is no Studio, or it has lost that file. Its projects say which one it is; the name you choose again.",
   "studio.damaged": () => "studio.yaml cannot be read, so nothing works. Its projects say which Studio it is; the name you choose again.",
+  "studio.empty": () => "There is nothing in this Studio yet. If there was, its folder .studio is gone, and only a backup brings it back:",
   "studio.newer": () => "A newer version of Studio has written here. Update this one; nothing was changed.",
   "path.unreadable": ({ name }) => `${oneLine(name)} cannot be read or written. Look at its rights, and whether the disk is well. Until then nobody knows more about it.`,
   "disk.full": ({ name, sizeBytes }) => `The disk of ${oneLine(name)} is full: ${count(sizeBytes, "byte")} left. Nothing new can be written there. Make room.`,
   "disk.readOnly": ({ name }) => `The disk of ${oneLine(name)} can only be read. Mount it for writing.`,
-  "records.damaged": ({ what }) => `Damaged: ${PARTS[what]}. ${what === "projects" ? "No project can be opened." : what === "sources" ? "Nothing can be published or applied." : "No project can read anything of the library."} It cannot be mended. All that is whole goes into a new Studio, and you say this anew there.`,
-  "deletions.damaged": ({ what }) => `The list of what was deleted of ${PARTS[what]} is damaged, so they stay closed. Begin it anew. What it said is lost: an older backup can then bring back what you deleted.`,
-  "deletions.missing": ({ what }) => `The list of what was deleted of ${PARTS[what]} is gone, so they stay closed. Begin it anew. What it said is lost: an older backup can then bring back what you deleted.`,
+  "records.damaged": ({ what, commands }) => `Damaged: ${PARTS[what]}. ${what === "projects" ? "No project can be opened." : what === "sources" ? "Nothing can be published or applied." : "No project can read anything of the library."} ${commands[0]?.includes("--lost") ? "The last backup still has it." : "It cannot be mended. All that is whole goes into a new Studio, and you say this anew there."}`,
+  "deletions.damaged": (one) => `The list of what was deleted of ${PARTS[one.what]} is damaged, so they stay closed. ${ofList(one)}`,
+  "deletions.missing": (one) => `The list of what was deleted of ${PARTS[one.what]} is gone, so they stay closed. ${ofList(one)}`,
   "backups.damaged": () => "The list of your backups is damaged, so nobody knows when the last one was. The backups themselves are not touched by that. Move it away; the next backup begins a new one.",
-  "resource.damaged": ({ name }) => `The records of ${oneLine(name)} are damaged, so none of its versions can be used, and nothing can be resolved with its library. They cannot be mended. All that is whole goes into a new Studio; publish this one there again.`,
+  "records.lost": ({ what }) => `A part is gone that the last backup still has: ${PARTS[what]}.`,
+  "records.other": ({ what, name }) => `${name === null ? PARTS[what] : `The records of ${oneLine(name)}`}: something was lost, and something else was written in its place since. Both cannot stand there. The last backup becomes a Studio of its own; bring over by hand what is newer here.`,
+  "release.lost": ({ names, count: number, commands }) => `There were ${count(number, "release")} of which every record is gone: ${someOf(names, number)}. ${commands[0]?.includes("--lost") ? "The last backup still has them." : "Publish them again from the same folders, or import them from another Studio. For all of them at once there is only a backup."}`,
+  "release.nameless": ({ names, count: number }) => `${count(number, "release")} without a record, as after a publishing that was stopped: ${someOf(names, number)}. They harm nothing. To have one, publish it again.`,
+  "resource.damaged": ({ name, commands }) => `The records of ${oneLine(name)} are damaged, so none of its versions can be used, and nothing can be resolved with its library. ${commands[0]?.includes("--lost") ? "The last backup still has them." : "They cannot be mended. All that is whole goes into a new Studio; publish this one there again."}`,
   "release.content": ({ name }) => `Files of ${oneLine(name)} are missing or damaged, so it cannot be applied. The same files put it right. If nobody has them any more, revoke this version: studio resource lifecycle`,
   "release.stranger": ({ name }) => `${oneLine(name)} is from a source that this Studio does not know, so it is not used. If it is yours, approve the source again; if its library was private to a project, add --project, or all of them can read it.`,
   "release.unmarked": ({ name }) => `${oneLine(name)} is revoked, but the second mark of that is missing. The same once more writes it.`,
@@ -1647,8 +1657,8 @@ export const FOUND = {
   "database.behind": ({ what }) => `Something that you deleted or took out still stands among ${PARTS[what]}, as after putting back an older file. The next command that reads them takes it out.`,
   "index.damaged": () => "The index for searching is damaged. It is made anew from the library.",
   "project.gone": ({ name }) => `The project is not in ${oneLine(name)} any more. Say where it is now, or connect the disk. If you have given it up, nothing is wrong.`,
-  "project.damaged": ({ name, commands }) => `project.yaml of ${oneLine(name)} is gone or cannot be read, so the project is closed. ${commands.length > 0 ? "Git has it as it was committed last." : "Repair it by hand, or take it from a copy of your own: Studio has none."}`,
-  "project.lock": ({ name, commands }) => `project.lock.yaml of ${oneLine(name)} cannot be read, so nothing can be applied. ${commands.length > 1 ? "Without it the versions are chosen anew." : "Git has it as it was committed last."}`,
+  "project.damaged": ({ name, at, commands }) => `project.yaml of ${oneLine(name)} is gone or cannot be read${whereIn(at)}, so the project is closed. ${commands.length > 1 ? "If you have just changed it, correct that. Or take it as it was committed last; yours is kept beside it." : commands.length > 0 ? "Git has it as it was committed last." : "Repair it by hand, or take it from a copy of your own: Studio has none."}`,
+  "project.lock": ({ name, at, commands }) => `project.lock.yaml of ${oneLine(name)} cannot be read${whereIn(at)}, so nothing can be applied. ${commands[0]?.[0] === "mv" ? "Without it the versions are chosen anew." : "Git has it as it was committed last; what stands there now is kept beside it."}`,
   "project.interrupted": ({ name }) => `A change of the files of ${oneLine(name)} was interrupted. This takes it back, or finishes it.`,
   "project.leftBehind": ({ name }) => `A change of the files of ${oneLine(name)} was interrupted, and what it left cannot be read. Move that away, compare it with the project, and apply again.`,
   "project.records": ({ name }) => `What Studio remembers of its files in ${oneLine(name)} is damaged. Without it, files that are as the lock says are taken over again.`,
@@ -1686,9 +1696,9 @@ async function doctor(_, { studio, verify }) {
     code: findings.some(({ rule }) => rule === "path.unreadable") ? 3 : isWell ? 0 : 1,
     json: { diagnosis: { ...diagnosis, backup: backup && { startedAt: backup.startedAt, sizeBytes: backup.sizeBytes, isThere: backup.isThere }, findings: findings.map((one) => ({ ...one, commands: commandsOf(one) })) } },
     lines: [
-      ...findings.flatMap((one) => [`${SEVERITIES[one.severity]}${FOUND[one.rule](one)}`, ...commandsOf(one).map((line) => `          ${line}`)]),
+      ...findings.flatMap((one) => [`${SEVERITIES[one.severity]}${FOUND[one.rule](one)}`, ...(one.isAfter ? ["          First what stands above. Then look again."] : commandsOf(one).map((line) => `          ${line}`))]),
       [
-        ...(isWell ? [`Sound${verify ? ", down to each byte" : ""}: ${count(releases, "release")}${projects === null ? "" : `, ${count(projects, "project")}`}.`] : []),
+        ...(isWell && !findings.some(({ rule }) => rule === "studio.empty") ? [`Sound${verify ? ", down to each byte" : ""}: ${count(releases, "release")}${projects === null ? "" : `, ${count(projects, "project")}`}.`] : []),
         backup ? `Last backup ${agoOf(backup.startedAt)}${backup.isThere ? "" : ", in a folder that is not there now"}.` : "Never backed up.",
       ].join(" "),
     ],
@@ -1706,8 +1716,8 @@ const COMMANDS = {
   },
   backup: { operands: 0, needs: ["to", "studio"], may: [], run: backUp },
   restore: {
-    operands: 1, needs: [], may: ["studio", "to", "partly", "content", "apply"],
-    check: (_, { studio, to, partly, content, apply }) => (content ? studio !== undefined && to === undefined && !partly : !apply || to !== undefined), run: restore,
+    operands: 1, needs: [], may: ["studio", "to", "partly", "lost", "apply"],
+    check: (_, { studio, to, partly, lost, apply }) => (lost ? studio !== undefined && to === undefined && !partly : !apply || to !== undefined), run: restore,
   },
   doctor: { operands: 0, needs: ["studio"], may: ["verify"], isForAnyFolder: true, run: doctor },
   "project create": {
@@ -2280,7 +2290,7 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly", "content", "keep-folder", "drop-folder"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly", "lost", "keep-folder", "drop-folder"].map((name) => [name, { type: "boolean" }])),
   ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries", "attempt", "version", "license", "template"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", "also", "leave-out", "into", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };

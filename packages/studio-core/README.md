@@ -532,7 +532,7 @@ await restoreStudio({ backup: folder, to: newFolder, beside, isPartly: losses.le
 | `backup.ts`、`restore.ts` | 备份；查看、恢复，接过那以后删除和撤销的 |
 | `places.ts`、`record.ts` | 选的文件夹行不行、空间；备份到了哪里的记录 |
 
-`restoreContent({ backup, studioRoot, apply })` 只把资源库缺的、坏的内容放回现在的 Studio；`withDatabaseOf({ backup, name }, work)` 从整个的备份里取出一个数据库。磁盘满了或只读时也能备份，`isNoted` 说 Studio 自己有没有记下。
+`restoreLost({ backup, studioRoot, apply })`（`lost.ts`）只把现在的 Studio 丢了或坏了的发布内容和记录放回去，备份以后写的不动；`withDatabaseOf({ backup, name }, work)` 从整个的备份里取出一个数据库。磁盘满了或只读时也能备份，`isNoted` 说 Studio 自己有没有记下。
 
 ## 好不好（`src/doctor/`）
 
@@ -549,6 +549,7 @@ for (const { rule, severity, name, commands } of findings) commands.map((words) 
 |---|---|
 | `findings.ts` | 有哪几种发现、多严重；命令怎样写成一行 |
 | `library.ts`、`databases.ts`、`projects.ts` | 记录和发布；数据库、索引和尝试；项目的文件夹 |
+| `remedies.ts` | 上次备份里还有什么；几处共用的办法；没有人用的名字 |
 | `doctor.ts` | 按次序看完，每处看两次；磁盘和程序 |
 
 ## 命令行
@@ -658,7 +659,7 @@ npm run --silent studio -- session plan <会话> --branch <分支> --budget <Tok
 npm run --silent studio -- session search <文字> --project <项目 ID> --studio <根目录>
 npm run --silent studio -- backup --to <文件夹> --studio <根目录>          # 整个 Studio
 npm run --silent studio -- restore <备份> [--studio <现在用的>] [--to <新文件夹>] [--partly] [--apply]
-npm run --silent studio -- restore <备份> --content --studio <根目录> [--apply]   # 只放回缺的、坏的发布内容
+npm run --silent studio -- restore <备份> --lost --studio <根目录> [--apply]      # 只放回丢了的、坏了的内容和记录
 npm run --silent studio -- doctor --studio <根目录> [--verify]             # 整个 Studio 好不好、怎么办；只读。退出码 0 好的，1 有要做的，3 有看不了的
 npm run --silent studio -- session backup --to <新文件> --studio <根目录>
 npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库

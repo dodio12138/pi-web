@@ -611,7 +611,8 @@ export function studioDoctor(settings: StudioSettings, body: unknown): StudioAns
   if (request.action === "look") startDoctorJob({ job: "doctor", studioRoot: settings.studioRoot, solverPath: studioSolver(settings).path, verify: true, home: join(process.cwd(), "packages", "studio-core") });
   if (request.action === "stop") stopDoctorJob(request.job);
   if (request.action === "dismiss") dismissDoctorJob(request.job);
-  return { body: { job: doctorJob(), isDoubtful: isDamageKnown(settings.studioRoot) } };
+  // Nothing was ever written there, or all of it is gone: nobody can tell, so the settings say just that.
+  return { body: { job: doctorJob(), isDoubtful: isDamageKnown(settings.studioRoot), isEmpty: existsSync(join(settings.studioRoot, "studio.yaml")) && !existsSync(join(settings.studioRoot, ".studio")) } };
 }
 
 /** Null also when it cannot be read: that is no reason not to make another. */

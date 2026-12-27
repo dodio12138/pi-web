@@ -7,7 +7,7 @@ import { examineStudio } from "../../src/doctor/index.ts";
 
 export const examine = (studioRoot, options) => examineStudio({ studioRoot, pauseMs: 0, ...options });
 /** Each finding in few words, without what harms nothing. */
-export const brief = ({ findings }) => findings.filter(({ severity }) => severity !== "note").map(({ rule, what, name }) => [rule, ...(what ? [what] : name && !name.startsWith("/") ? [name] : [])].join(" ")).sort();
+export const brief = ({ findings }) => findings.filter(({ severity }) => severity !== "note").map(({ rule, what, name }) => [rule, ...(what ? [what] : name && !/^(\/|prj_)/.test(name) ? [name] : [])].join(" ")).sort();
 
 async function run(words) {
   let text = "";

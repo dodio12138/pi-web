@@ -1,6 +1,6 @@
 // ST-602, O02, R02: whether a whole Studio is sound. The look leaves no trace, goes on behind each damage, takes nothing that is only in the middle of something for damage, and what it says to do puts things right or says what is lost.
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -8,7 +8,7 @@ import { main } from "../scripts/studio-cli.mjs";
 import { backupStudio } from "../src/backup/index.ts";
 import { createId } from "../src/index.ts";
 import { listTasks } from "../src/execution/index.ts";
-import { openDiskStore, publishDraft, readProjects, readResource } from "../src/registry/index.ts";
+import { openDiskStore, publishDraft, readGrants, readProjects, readResource } from "../src/registry/index.ts";
 import { fullStudio, spoil } from "./support/backups.mjs";
 import { startWorker } from "./support/databases.mjs";
 import { brief, examine, follow, savepoint } from "./support/doctors.mjs";
@@ -32,8 +32,10 @@ async function isWell({ studioRoot, place, to, database }) {
   assert.deepEqual([found.findings, found.counts, found.backup, found.isVerified], [[], { releases: 9, projects: 2 }, null, true]);
   assert.ok(progress.at(-1) === 1 && progress.every((part, index) => part >= (progress[index - 1] ?? 0)));
   let said = "";
-  assert.equal(await main(["doctor", "--studio", studioRoot], { out: (text) => { said += text; }, err: assert.fail }), 0);
-  assert.match(said, /^(LOOK.*solver.*\n.*\n)?Sound: 9 releases, 2 projects\. Never backed up\.\n$/);
+  const code = await main(["doctor", "--studio", studioRoot], { out: (text) => { said += text; }, err: assert.fail });
+  // Where the solver is not built, as in most checks on GitHub, that is one thing to look at.
+  assert.match(said, code === 0 ? /^Sound: 9 releases, 2 projects\. Never backed up\.\n$/ : /^LOOK.*solver.*\n.*\nNever backed up\.\n$/);
+  assert.ok(code === 0 || code === 1);
   assert.deepEqual(stateOf(place), before);
   holder.close();
   const alone = stateOf(place);
@@ -85,6 +87,30 @@ const DAMAGES = {
     finds: ["database.damaged chats", "database.damaged tasks", "project.gone", "release.content gone 1.0.0", "release.content knowledge 1.0.0", "release.content private 1.0.0"],
     lost: async ({ root, projects }) => assert.equal((await listTasks({ studioRoot: root, projectId: projects.a })).length, 7),
   },
+  "with a backup: the whole catalog, the grants, the last record of the projects": {
+    hasBackup: true,
+    do({ at }) { for (const path of ["catalog", "local/grants", "local/projects/00000002.json"]) rmSync(at(`.studio/${path}`), { recursive: true }); },
+    finds: ["records.lost grants", "records.lost projects", "release.lost"],
+    async lost({ root }) { assert.deepEqual([(await readProjects(root)).length, (await readGrants(root)).length, (await examine(root)).counts.releases], [2, 2, 9]); },
+  },
+  "with a backup: the only record of one resource, the last grant, and all of what was deleted": {
+    hasBackup: true,
+    do({ at, releases: { knowledge } }) { for (const path of [`catalog/releases/${knowledge.libraryId}/${knowledge.resourceId}`, "local/grants/00000003.json", "local/tasks", "local/sessions"]) rmSync(at(`.studio/${path}`), { recursive: true }); },
+    finds: ["deletions.missing chats", "deletions.missing tasks", "records.lost grants", "release.lost"],
+    lost: async ({ root }) => assert.deepEqual((await readGrants(root)).map(({ status }) => status).sort(), ["inForce", "withdrawn"]),
+  },
+  "with a backup: studio.yaml, the index, the tasks and their list, to which something was added since": {
+    hasBackup: true,
+    async do({ at, erase, tasks }) {
+      await erase(tasks.draft);
+      for (const name of ["00000001", "00000002", "00000003"]) writeFileSync(at(`.studio/local/tasks/${name}.json`), "{");
+      breakPages(at(".studio/db/execution.sqlite"));
+      writeFileSync(at(".studio/db/registry-index.sqlite"), "nothing that SQLite would know, and long enough for it to look at the first hundred bytes of it, really");
+      writeFileSync(at("studio.yaml"), "x: [");
+    },
+    finds: ["database.damaged tasks", "deletions.damaged tasks", "index.damaged", "studio.damaged"],
+  },
+  "without a backup: the records of the projects, of which only others speak": { isNew: true, do: ({ at }) => rmSync(at(".studio/local/projects"), { recursive: true }), finds: ["project.unknown", "project.unknown", "records.damaged grants"] },
   "with a backup: bytes of every manifest, every tree and a file": {
     hasBackup: true, do: ({ root }) => { for (const path of [...objects(root, "manifests"), ...objects(root, "trees"), holding(root, "png")]) spoil(path, 1); },
     finds: ["asset", "bundle", "gone", "knowledge", "private", "skill", "template", "workflow"].map((name) => `release.content ${name} ${name === "skill" ? "1.1.0" : "1.0.0"}`),
@@ -200,19 +226,20 @@ test("ST-602, O02, R02: a sound Studio is one line, also while others write, and
     assert.deepEqual(brief(found), damage.finds);
     for (const { rule } of found.findings) seen.add(rule);
     assert.deepEqual(stateOf(root), before, "it mends nothing by itself");
-    const now = damage.isNew ? `${root}-new` : root;
-    let isOther = false;
-    // One after the other, as somebody does who reads it. What was lost with one can ask for more, such as registering the projects again.
-    for (let left = 20, looked = found; ; left -= 1, looked = await examine(isOther ? now : root, { verify: true })) {
-      const [next] = looked.findings.filter(({ severity }) => severity !== "note");
-      if (!next) break;
-      assert.ok(left > 0, `it does not end: ${next.rule}`);
-      const isMoving = next.commands.some((words) => words.includes(now) && now !== root);
-      await follow(next, whatOnlyAPersonKnows(own, next));
-      if (isMoving) await damage.lost?.({ ...own, root: now });
-      isOther ||= isMoving;
+    // All of it from top to bottom as it is printed, and then another look: what was lost with one thing can ask for more, such as registering the projects again.
+    let now = root;
+    let looked = found;
+    for (let rounds = 0; ; rounds += 1) {
+      const open = looked.findings.filter(({ severity }) => severity !== "note");
+      if (open.length === 0) break;
+      assert.ok(rounds < 4, `it does not end: ${open.map(({ rule }) => rule)}`);
+      for (const one of open) await follow(one, whatOnlyAPersonKnows(own, one));
+      const isMoved = now === root && existsSync(`${root}-new`);
+      if (isMoved) now = `${root}-new`;
+      if (isMoved || (rounds === 0 && !damage.isNew)) await damage.lost?.({ ...own, root: now });
+      looked = await examine(now, { verify: true });
     }
-    if (!damage.isNew) await damage.lost?.(own);
+    assert.equal(now !== root, damage.isNew ?? false);
   });
   assert.ok(seen.size >= 18, [...seen].join());
 });

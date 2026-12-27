@@ -120,8 +120,10 @@ Nothing of this goes upstream: keep changes to files that upstream owns as small
 - It has no rules of its own about what is sound: ask the reader that the work itself uses, catch what that throws, and go on.
 - A new kind of finding goes into `FINDINGS`, into `FOUND` of `studio-cli.mjs` and into `WORDS` of `components/studio/doctor-view.ts` with six languages, and into the table of `doctor.test.mjs`, which does exactly what the finding says and looks again. Advice that was not followed there is no advice.
 - What is only in the middle of something is no damage. Ask `isLocked()` where a lock says so; everything is looked at twice anyway. `isLocked()` closes a handle of the lock file, so never call it in a process that may hold that lock.
+- Records only grow, so what something else speaks of and is not there was lost: `lostReleases()` in `library.ts`, and `compareLogs()` in `backup/lost.ts` against the last backup. A log that a person may begin anew (`new-log`) is no loss.
+- Names of what is kept aside come from `Remedies.free()` in `doctor/remedies.ts` and from nowhere else, and the order from `inOrder()` in `findings.ts`: each command has to succeed when all are done from top to bottom, also the second time that something breaks.
 - It mends nothing. A repair goes into the command that it belongs to, and never guesses.
-- The settings learn of damage from what is read anyway: `learnFrom()` in `lib/studio-http.ts` and `lib/studio-trouble.ts`. No route may look for damage by itself. The look runs only when a person presses for it, by `runStudioJob()`.
+- The settings learn of damage from what is read anyway: `learnFrom()` in `lib/studio-http.ts` and `lib/studio-trouble.ts`. No route may look for damage by itself. The look runs only when a person presses for it, by `runStudioJob()`. The button stands with those of the backups (`onCheck`), or with the warning once damage was met, never in both.
 - SQLite and Git do not always say that a disk is full. `isFull()` in `storage/room.ts` tells, where such an error is made; the words "disk is full" have to reach the person.
 - `test/support/disks.mjs` makes a small disk in memory that can be full, read-only or gone; on Linux only as root or on CI. Whatever is new and writes goes into the table of `full-disk.test.mjs`.
 

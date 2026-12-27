@@ -32,7 +32,7 @@ test("ST-602, O02: damage is met in the tab, looked into from the settings, and 
   await post("backup", { action: "backup", to: stick });
   await post("backup", { action: "dismiss", job: (await ended("backup")).id });
   assert.equal((await get("resources", { cwd: game })).problems.length, 0);
-  assert.deepEqual(await ask("status"), { job: null, isDoubtful: false }, "nothing is said while all is well");
+  assert.deepEqual(await ask("status"), { job: null, isDoubtful: false, isEmpty: false }, "nothing is known to be wrong");
 
   for (const path of manifests()) rmSync(path);
   rmSync(join(studioRoot, ".studio/db"), { recursive: true });
@@ -44,7 +44,7 @@ test("ST-602, O02: damage is met in the tab, looked into from the settings, and 
   assert.deepEqual([answer.count, answer.findings.map(({ rule, name }) => `${rule} ${name}`)], [1, ["release.content painter 1.0.0"]]);
   assert.equal((await ask("dismiss", { job: id })).isDoubtful, true, "until it is put right");
   const [{ commands: [command] }] = answer.findings;
-  assert.match(execFileSync("sh", ["-c", command], { cwd: "/", encoding: "utf8" }), /^1 file of releases put back\./);
+  assert.match(execFileSync("sh", ["-c", command], { cwd: "/", encoding: "utf8" }), /^1 file of releases put back, /);
   await ask("look");
   assert.deepEqual((await ended()).answer, { findings: [], count: 0 });
   assert.equal((await ask("status")).isDoubtful, false);
@@ -59,7 +59,9 @@ test("ST-602, O02: damage is met in the tab, looked into from the settings, and 
   assert.equal((await get("resources", { cwd: game })).resources[0].name, "Painter", "it is the same Studio for its projects");
   // Another Studio from now on: what was found in this one is no word about that.
   await put({ enabled: true, studioRoot: join(base, "other"), create: { name: "Other" } });
-  assert.deepEqual(await ask("status"), { job: null, isDoubtful: false });
+  assert.deepEqual(await ask("status"), { job: null, isDoubtful: false, isEmpty: true });
+  await ask("look");
+  assert.deepEqual((await ended()).answer.findings.map(({ rule, severity }) => `${rule} ${severity}`), ["studio.empty note"]);
 });
 
 test("ST-602: only the page may ask, and only for what there is", async () => {

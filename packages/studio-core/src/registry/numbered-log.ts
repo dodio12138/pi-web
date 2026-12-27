@@ -79,6 +79,16 @@ export function parseSealed<T>(bytes: Uint8Array, { documentType, validator, dig
   return value as T;
 }
 
+/** Whether these bytes are an entry as it was written under this number, of whichever log. */
+export function isSealedEntry(bytes: Uint8Array, sequence: number): boolean {
+  try {
+    const { entryDigest, ...content } = decodeJson(bytes) as Record<string, unknown>;
+    return content.sequence === sequence && digestOf(canonicalBytes(content)) === entryDigest;
+  } catch {
+    return false;
+  }
+}
+
 /** The names in one of Studio's own directories; none when it does not exist. Anything else that keeps us from reading it is an error. */
 export async function namesIn(studioRoot: string, path: string, damaged: Damaged): Promise<string[]> {
   let resolved: ResolvedPath;

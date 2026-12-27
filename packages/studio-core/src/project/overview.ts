@@ -10,18 +10,19 @@ import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
 import { formatResourceKey, type ResourceKey, type StudioId } from "#protocol/ids.ts";
 import type { ResourceKind, ResourceManifest } from "#protocol/manifest.ts";
 import { assertOutsideAttempt } from "#protocol/person.ts";
-import type { Binding, ProjectManifest } from "#protocol/project.ts";
+import type { Binding, ProjectLock, ProjectManifest } from "#protocol/project.ts";
 import { bindingFor } from "#project/bindings.ts";
 import { hasPendingChange } from "#project/change-journal.ts";
 import { aboutFile, readProjectFiles } from "#project/files.ts";
 import { policyOf } from "#project/policy.ts";
+import { readReleaseLog, releaseLog } from "#registry/catalog.ts";
 import { type Project, PROJECT_FILE, type Registration, createProject, readProjects, realRoot } from "#registry/projects.ts";
 import { type FoundResource, searchRegistry } from "#registry/registry-index.ts";
 import { readCatalogSnapshot, type CatalogMemory, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
 import { readSources } from "#registry/sources.ts";
 import { readStudio } from "#registry/studio.ts";
 import { RangeCache, newChoices } from "#resolver/domain.ts";
-import type { SnapshotRelease } from "#resolver/types.ts";
+import type { CatalogSnapshot, SnapshotRelease } from "#resolver/types.ts";
 
 export interface LocateOptions {
   studioRoot: string;
@@ -157,6 +158,19 @@ export interface ProjectOverview {
   problems: SnapshotProblem[];
 }
 
+/** What the lock uses of a library that is known here and that nobody has a record of: records are never removed, so it was lost. */
+async function recordsLost(studioRoot: string, lock: ProjectLock | null, { sources, releases }: Pick<CatalogSnapshot, "sources" | "releases">, known: readonly SnapshotProblem[]): Promise<SnapshotProblem[]> {
+  const there = new Set(releases.map(({ revisionDigest }) => revisionDigest));
+  const lost: SnapshotProblem[] = [];
+  for (const { libraryId, resourceId, version, revisionDigest } of lock?.instances ?? []) {
+    if (there.has(revisionDigest) || !sources.some((source) => source.libraryId === libraryId) || known.some((problem) => problem.libraryId === undefined || problem.libraryId === libraryId)) continue;
+    // One that is revoked and has no content any more is not among them either.
+    if ((await readReleaseLog(studioRoot, { libraryId, resourceId })).entries.some(({ record }) => record.version === version)) continue;
+    lost.push({ libraryId, resourceId, version, error: releaseLog.damaged().toPublic() });
+  }
+  return lost;
+}
+
 /** One that nobody can read is one, too. */
 const isInterrupted = (root: string) => hasPendingChange(root).catch((error: unknown) => {
   if (error instanceof StudioError && error.code === "RECOVERY_REQUIRED") return true;
@@ -191,5 +205,5 @@ export async function readProjectOverview({ studioRoot, store, projectId, direct
       isLicenseUnknown: used ? used.manifest.license.status === "unknown" : null, ...(shown?.manifest.kind === "bundle" ? { parts: partsOf(shown.manifest) } : {}),
     };
   });
-  return { hasLock: lock !== null, isInterrupted: await isInterrupted(project.root), bindings, problems };
+  return { hasLock: lock !== null, isInterrupted: await isInterrupted(project.root), bindings, problems: [...problems, ...await recordsLost(studioRoot, lock, snapshot, problems)] };
 }

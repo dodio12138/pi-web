@@ -13,7 +13,7 @@ import { assertOutsideAttempt } from "#protocol/person.ts";
 import type { Progress } from "#backup/backup.ts";
 import { type Loss, lossesOf, releasesIn } from "#backup/check.ts";
 import { BackupContent } from "#backup/content.ts";
-import { DATABASES, type DatabaseName, STUDIO_FILE, databasePath, objectRef, placeOf } from "#backup/inventory.ts";
+import { DATABASES, type DatabaseName, STUDIO_FILE, databasePath, placeOf } from "#backup/inventory.ts";
 import { type BackupList, readBackupList } from "#backup/list.ts";
 import { assertRoom, folderAt, goOn, newFolder, placeIn, publicError, syncFolder } from "#backup/places.ts";
 import { noteBackup } from "#backup/record.ts";
@@ -24,12 +24,9 @@ import { keptExecution } from "#execution/database.ts";
 import { carryDeletions, hasDeletions } from "#execution/deletions.ts";
 import { noteStarted, startedAttempts } from "#execution/workflow-records.ts";
 import { RELEASES_PATH } from "#registry/catalog.ts";
-import type { ContentRef, ContentStore } from "#registry/content-store.ts";
-import { openDiskStore } from "#registry/disk-store.ts";
 import { readGrants, revokeGrant } from "#registry/grants.ts";
 import { EVENTS_PATH, carryRevocations, readResource } from "#registry/lifecycle.ts";
 import { readProjects } from "#registry/projects.ts";
-import { isContentLost } from "#registry/snapshot.ts";
 import { approveSource, readSources, withdrawSource } from "#registry/sources.ts";
 import { createFile, readStudio, yamlOf } from "#registry/studio.ts";
 import { codeOf, statOrNull, temporaryPath, writeVerified } from "#storage/files.ts";
@@ -101,7 +98,7 @@ async function assertReadable(content: BackupContent, studioId: string): Promise
 }
 
 interface Opened { folder: string; list: BackupList; content: BackupContent; paths: string[] }
-async function opened<T>(backup: string, signal: AbortSignal | undefined, work: (from: Opened) => Promise<T>): Promise<T> {
+export async function opened<T>(backup: string, signal: AbortSignal | undefined, work: (from: Opened) => Promise<T>): Promise<T> {
   assertOutsideAttempt();
   let content: BackupContent | null = null;
   try {
@@ -310,6 +307,13 @@ export async function restoreStudio({ backup, to, isParent = false, beside, isPa
       if (losses.length > 0 && !isPartly) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "A part of this backup is damaged. Nothing was restored." });
       // A file that is not whole was not kept, and on some disks another one answers to its name.
       for (const path of without) if (!bad.has(path) && placeOf(path)!.kind !== "database") await rm(join(folder, path), { force: true });
+      // What only the lost records spoke of would look as if something had been lost here.
+      const gone = new Set(paths.flatMap((path) => { const place = placeOf(path); return place?.kind === "catalog" && without.has(path) ? [place.key.resourceId as string] : []; }));
+      if (gone.size > 0) for (const path of paths) {
+        if (!path.startsWith(".studio/store/manifests/") || isBad(path)) continue;
+        const { identity } = await content.bytes(path, 16 * 1024 * 1024).then((bytes) => JSON.parse(Buffer.from(bytes).toString()) as { identity?: { resourceId?: string } }, () => ({ identity: undefined }));
+        if (gone.has(identity?.resourceId ?? "")) await rm(join(folder, path), { force: true });
+      }
 
       // A database without the log of what was deleted would not open. What is deleted in it is gone from it already.
       for (const name of DATABASES) if (isWhole(name)) await asItWas(KEPT[name].beginLog(folder));
@@ -351,51 +355,6 @@ export async function withDatabaseOf<T>({ backup, name, signal }: { backup: stri
     return await work(path);
   } finally {
     await rm(place, { recursive: true, force: true }).catch(() => {});
-  }
-}
-
-export interface ContentRestoring {
-  isWritten: boolean;
-  /** Objects that are missing here, or are not what they should be, and that the backup has. */
-  found: number;
-  /** Those that the backup has not either, because it is damaged itself. */
-  lost: number;
-}
-/**
- * Puts back what the store of a Studio has lost since the backup, and nothing
- * else. Each object is what its digest says, here as there, so there is nothing
- * to decide. Nothing is ever deleted from a store, so whatever is missing was lost.
- */
-export async function restoreContent({ backup, studioRoot, apply = false, signal, onProgress = () => {} }: { backup: string; studioRoot: string; apply?: boolean; signal?: AbortSignal; onProgress?: Progress }): Promise<ContentRestoring> {
-  return opened(backup, signal, async ({ list: { head, files }, content }) => {
-    const root = await folderAt(studioRoot);
-    if ((await readStudio(root)).studioId !== head.studioId) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "This is the backup of another Studio." });
-    const store = openDiskStore(root);
-    const objects = files.flatMap(({ path, sizeBytes }) => { const ref = objectRef(path, sizeBytes); return ref ? [{ path, ref }] : []; });
-    const total = objects.reduce((sum, { ref }) => sum + ref.sizeBytes, 0);
-    let [found, lost, done] = [0, 0, 0];
-    for (const { path, ref } of objects) {
-      goOn(signal);
-      if (!await isStored(store, ref)) {
-        // Read before anything is written: what the backup itself has lost brings nothing back.
-        if (!await content.isSound(path)) lost += 1;
-        else {
-          found += 1;
-          if (apply) await store.put(ref, content.readFile(path));
-        }
-      }
-      onProgress(done += ref.sizeBytes, total);
-    }
-    return { isWritten: apply && found > 0, found, lost };
-  });
-}
-async function isStored(store: ContentStore, ref: ContentRef): Promise<boolean> {
-  try {
-    for await (const chunk of store.read(ref)) void chunk;
-    return true;
-  } catch (error) {
-    if (error instanceof StudioError && isContentLost(error)) return false;
-    throw error;
   }
 }
 

@@ -172,7 +172,10 @@ export async function beginNewLog<Log, Found extends Differences>({ kept, studio
   if (apply) {
     await kept.beginLog(studioRoot);
     // What the database itself says goes into it at once.
-    await kept.read(studioRoot, () => null);
+    await kept.read(studioRoot, () => null).catch((error: unknown) => {
+      // A database that is damaged as well says nothing. Whatever is put in its place needs the log first.
+      if (!(error instanceof StudioError) || !["INTEGRITY_FAILED", "RECOVERY_REQUIRED", "UNSUPPORTED_VERSION"].includes(error.code)) throw error;
+    });
   }
   return { status: "changed", isWritten: apply };
 }

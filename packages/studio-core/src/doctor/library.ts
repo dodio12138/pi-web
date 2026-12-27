@@ -3,12 +3,15 @@
 // backup/check.ts, and whether records hold together by those who read them.
 
 import { readdir, lstat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { readFileInsideRoot } from "#protocol/fs-path.ts";
 import { type ResourceKey, formatResourceKey } from "#protocol/ids.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
+import { decodeJson } from "#protocol/decode.ts";
+import type { ResourceManifest } from "#protocol/manifest.ts";
+import { readLockFile } from "#project/files.ts";
 import { type ReleaseSource, releasesIn } from "#backup/check.ts";
-import { type ListedFile, readBackupList } from "#backup/list.ts";
+import type { ListedFile } from "#backup/list.ts";
 import { type Found, type Notes, afterDatabases, beforeDatabases, objectRef, placeOf } from "#backup/inventory.ts";
 import { type BackupRecord, lastBackup } from "#backup/record.ts";
 import { hasClosings } from "#context/closings.ts";
@@ -20,8 +23,11 @@ import { type Project, readProjects } from "#registry/projects.ts";
 import { readManifest, strangerOf } from "#registry/snapshot.ts";
 import { type Source, readSources } from "#registry/sources.ts";
 import { codeOf } from "#storage/files.ts";
-import { type Finding, assertRefused, finding, isDamage, isNewer } from "#doctor/findings.ts";
+import { type Finding, assertRefused, finding, isDamage, isNewer, several } from "#doctor/findings.ts";
+import type { Remedies } from "#doctor/remedies.ts";
 
+/** Nobody is stopped this often while publishing. */
+const MANY = 3;
 /** What stops something for a moment is not left behind. */
 const LEFT_AFTER_MS = 3_600_000;
 
@@ -35,18 +41,13 @@ export interface Records {
   hasLog: { context: boolean | null; execution: boolean | null };
 }
 
-/** Whatever of this Studio is whole, in a new one beside it. */
-export const saveTheRest = (root: string): string[][] => [
-  ["mkdir", `${root}-saved`],
-  ["studio", "backup", "--to", `${root}-saved`, "--studio", root],
-  ["studio", "restore", `${root}-saved`, "--studio", root, "--to", `${root}-new`, "--partly", "--apply"],
-];
-const besides = (root: string, path: string) => `${root}-${basename(path)}.damaged`;
-/** Out of the Studio, where nobody looks for it any more. */
-export const moveOut = (root: string, path: string): string[] => ["mv", join(root, path), besides(root, path)];
+const LOGS = { projects: "projects", sources: "sources", grants: "grants", sessions: "chats", tasks: "tasks" } as const;
+/** `key`: of a release its resource and version. */
+export interface LostRelease { key: string; name: string }
 
 /** The logs that stand alone. */
-export async function lookAtRecords(root: string): Promise<Records> {
+export async function lookAtRecords(ways: Remedies): Promise<Records> {
+  const { root, backup: kept } = ways;
   const findings: Finding[] = [];
   const read = async <T>(work: () => Promise<T>, path: string, damaged: () => Finding): Promise<T | null> => {
     try {
@@ -61,35 +62,48 @@ export async function lookAtRecords(root: string): Promise<Records> {
       return null;
     }
   };
-  const records = <T>(what: "projects" | "sources" | "grants", work: () => Promise<T>) => read(work, `.studio/local/${what}`, () => finding("records.damaged", { what, commands: saveTheRest(root) }));
+  const records = <T>(what: "projects" | "sources" | "grants", work: () => Promise<T>) => read(work, `.studio/local/${what}`, () => finding("records.damaged", { what, commands: kept?.mends(`.studio/local/${what}`) ? ways.putBackLost() : ways.saveTheRest() }));
   const deletions = (what: "chats" | "tasks", path: string, area: "session" | "task", work: () => Promise<boolean>) =>
-    read(work, path, () => finding("deletions.damaged", { what, commands: [moveOut(root, path), ["studio", area, "new-log", "--studio", root, "--apply"]] }));
+    read(work, path, () => finding("deletions.damaged", { what, commands: kept?.mends(path) ? ways.putBackLost() : [ways.moveOut(path), ["studio", area, "new-log", "--studio", root, "--apply"]] }));
   const projects = await records("projects", () => readProjects(root));
   const sources = await records("sources", () => readSources(root));
   // They name projects by what only the projects' records say.
   if (projects) await records("grants", () => readGrants(root));
   const hasLog = { context: await deletions("chats", ".studio/local/sessions", "session", () => hasClosings(root)), execution: await deletions("tasks", ".studio/local/tasks", "task", () => hasDeletions(root)) };
-  const backup = await read(() => lastBackup(root), ".studio/local/backups", () => finding("backups.damaged", { commands: [moveOut(root, ".studio/local/backups")] }));
+  const backup = await read(() => lastBackup(root), ".studio/local/backups", () => finding("backups.damaged", { commands: [ways.moveOut(".studio/local/backups")] }));
+  for (const [name, what] of Object.entries(LOGS)) {
+    const area = `.studio/local/${name}`;
+    // One that is damaged as well says so itself.
+    if (kept?.lost(false).some((log) => log.area === area && log.damaged.length === 0) && !findings.some((one) => one.what === what)) {
+      findings.push(finding("records.lost", { what, commands: kept.mends(area) ? ways.putBackLost() : ways.saveTheRest() }));
+    }
+    // A list of what was deleted may have been begun anew by the person.
+    if (["projects", "sources", "grants"].includes(name) && kept?.lost(true).some((log) => log.area === area)) findings.push(finding("records.other", { what, commands: ways.asBackedUp() }));
+  }
   return { findings, projects, sources, backup, hasLog };
 }
 
 export interface LibraryOptions {
-  root: string;
+  ways: Remedies;
   store: ContentStore;
   sources: Source[] | null;
-  /** The last backup, if its folder is there now. */
-  backup: BackupRecord | null;
+  projects: readonly Project[] | null;
+  /** What the index holds, which was made of the records at some time. */
+  indexed: readonly LostRelease[];
   /** Every byte, and not only whether all is there and as long as it should be. */
   verify: boolean;
   /** What was read before and is as it should be. It is not read again, and more is added to it. */
   sound: Set<string>;
+  /** Manifests that no record named when this was looked at before; null the first time. */
+  nameless: { found: Set<string> | null };
   signal?: AbortSignal;
   onBytes?: (done: number, total: number) => void;
 }
 
 const nameOf = ({ libraryId, resourceId }: ResourceKey, names: ReadonlyMap<string, string>) => names.get(resourceId) ?? formatResourceKey({ libraryId, resourceId });
 
-export async function lookAtLibrary({ root, store, sources, backup, verify, sound, signal, onBytes = () => {} }: LibraryOptions): Promise<{ findings: Finding[]; releases: number }> {
+export async function lookAtLibrary({ ways, store, sources, projects, indexed, verify, sound, nameless, signal, onBytes = () => {} }: LibraryOptions): Promise<{ findings: Finding[]; releases: number }> {
+  const { root, backup: kept } = ways;
   const findings: Finding[] = [];
   const notes: Notes = { problems: [], leftOut: [] };
   const files = new Map<string, ListedFile>();
@@ -148,20 +162,32 @@ export async function lookAtLibrary({ root, store, sources, backup, verify, soun
   const isClosed = (path: string) => { const place = placeOf(path); return place?.kind === "catalog" && closed.has(formatResourceKey(place.key)); };
   const { releases, names } = await releasesIn(source, [...files.keys(), ...bad], (path) => bad.has(path) || isClosed(path), signal);
 
-  if (!isNewerThanThis) for (const name of closed) if (resources.has(name)) findings.push(finding("resource.damaged", { name: nameOf(resources.get(name)!, names), commands: saveTheRest(root) }));
+  if (!isNewerThanThis) for (const name of closed) if (resources.has(name)) {
+    const commands = kept?.mends(`.studio/catalog/releases/${name}`, `.studio/catalog/events/${name}`) ? ways.putBackLost() : ways.saveTheRest();
+    findings.push(finding("resource.damaged", { name: nameOf(resources.get(name)!, names), commands }));
+  }
+  const lost = await lostReleases();
+  if (lost.length > 0) {
+    const commands = kept && kept.lost(false).some(({ area }) => area.startsWith(".studio/catalog/")) ? ways.putBackLost() : [["studio", "resource", "publish", "<the folder that it was published from>", "--studio", root, "--source", sources?.find(({ libraryId }) => lost[0].key.startsWith(`${libraryId}/`))?.sourceId ?? "<source>"]];
+    findings.push(finding("release.lost", { ...several(lost.map((one) => one.name)), commands }));
+  }
+  if (kept) for (const { area } of kept.lost(true)) {
+    const place = placeOf(`${area}/00000001.json`);
+    if (place?.kind === "catalog") findings.push(finding("records.other", { what: "resource", name: nameOf(place.key, names), commands: ways.asBackedUp() }));
+  }
+
   const states = new Map(histories.flatMap(({ releases: all }) => all.map((state) => [state.entry.record.releaseId, state])));
-  let held: Set<string> | null = null;
   for (const { key, name, lacks, releaseId } of releases) {
     const state = states.get(releaseId);
     // Nobody may use it any more, so it lacks nothing.
     if (lacks.length === 0 || !state || state.lifecycle === "revoked") continue;
-    held ??= new Set(backup ? await readBackupList(backup.folder).then(({ files: all }) => all.map(({ path }) => path), () => []) : []);
-    findings.push(finding("release.content", { name, commands: [lacks.every((path) => held!.has(path)) ? ["studio", "restore", backup!.folder, "--content", "--studio", root, "--apply"] : await sameAgain(root, store, state, key, sources)] }));
+    findings.push(finding("release.content", { name, commands: kept && lacks.every((path) => kept.has(path)) ? ways.putBackLost() : [await sameAgain(root, store, state, key, sources)] }));
   }
   for (const { releases: all, heads } of histories) for (const [index, state] of all.entries()) {
     const { entry: { record: { libraryId, resourceId, version }, slug }, lifecycle, events } = state;
     const name = `${slug} ${version}`;
-    const stranger = sources && strangerOf(sources, state);
+    // Sources that the backup brings back need no other approval.
+    const stranger = sources && !kept?.mends(".studio/local/sources") && strangerOf(sources, state);
     if (stranger) findings.push(finding("release.stranger", { name, commands: [["studio", "source", "approve", libraryId, "--source", stranger, "--allow", "publish,lifecycle", "--studio", root]] }));
     const last = events.at(-1);
     if (lifecycle === "revoked" && last && !heads.revoked.includes(index + 1)) {
@@ -175,6 +201,41 @@ export async function lookAtLibrary({ root, store, sources, backup, verify, soun
   const left = await leftBehind(root);
   if (left.count > 0) findings.push(finding("files.left", left));
   return { findings, releases: releases.length };
+
+  /**
+   * Releases of which something speaks and no record: the last backup, the
+   * index, the lock of a project, and the store itself. Whoever is stopped while
+   * publishing leaves a manifest without a record, too, so those alone only say
+   * something when most of them have none.
+   */
+  async function lostReleases(): Promise<LostRelease[]> {
+    const there = new Set(histories.flatMap(({ releases: all }) => all.map(({ entry: { record } }) => `${record.libraryId}/${record.resourceId}@${record.version}`)));
+    const isLost = ({ key }: LostRelease) => !there.has(key) && !closed.has(key.split("@")[0]);
+    const found = new Map<string, string>();
+    for (const one of [...await kept?.lostReleases() ?? [], ...indexed]) if (isLost(one)) found.set(one.key, one.name);
+
+    const named = new Set(histories.flatMap(({ releases: all }) => all.map(({ entry }) => entry.record.revisionDigest as string)));
+    const without = new Map<string, LostRelease>();
+    for (const { path, digest } of files.values()) {
+      if (!path.startsWith(".studio/store/manifests/") || named.has(digest) || bad.has(path) || (nameless.found && !nameless.found.has(digest))) continue;
+      const { identity, version } = await source.bytes(path, 16 * 1024 * 1024).then((bytes) => decodeJson(bytes) as unknown as Partial<ResourceManifest>, () => ({} as Partial<ResourceManifest>));
+      if (!identity) continue;
+      const one = { key: `${formatResourceKey(identity)}@${version}`, name: `${identity.slug} ${version}` };
+      if (isLost(one) || there.has(one.key)) without.set(digest, one);
+    }
+    nameless.found = new Set(without.keys());
+    for (const project of projects ?? []) {
+      const lock = await readLockFile(project).then((file) => file?.lock, () => null);
+      for (const { libraryId, resourceId, version, revisionDigest } of lock?.instances ?? []) {
+        const one = { key: `${libraryId}/${resourceId}@${version}`, name: "" };
+        if (isLost(one)) found.set(one.key, found.get(one.key) ?? without.get(revisionDigest)?.name ?? (names.has(resourceId) ? `${names.get(resourceId)} ${version}` : one.key));
+      }
+    }
+    const rest = [...without.values()].filter(({ key }) => !found.has(key));
+    if (rest.length >= MANY && rest.length > there.size) for (const one of rest) found.set(one.key, one.name);
+    else if (rest.length > 0) findings.push(finding("release.nameless", several(rest.map(({ name }) => name))));
+    return [...found].map(([key, name]) => ({ key, name }));
+  }
 }
 
 /** Publishing the same content once more puts back what was lost of it. */

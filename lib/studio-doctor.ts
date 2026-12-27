@@ -27,6 +27,6 @@ export async function doctorWork({ studioRoot, solverPath, verify, home }: Docto
   const { findings } = await examineStudio({ studioRoot, verify, solver: { port: processSolver({ command: solverPath }), build: [] }, signal, onProgress: (part) => onProgress(part, 1) });
   const studio = `npm --prefix ${shellWord(home)} run --silent studio --`;
   // What harms nothing is for the command line, and that the solver is not built the settings say already.
-  const own = findings.filter(({ rule, severity }) => severity !== "note" && rule !== "solver.missing");
-  return { count: own.length, findings: own.slice(0, MAX_SHOWN).map((one) => ({ ...one, name: one.name === null ? null : seenName(one.name), commands: one.commands.map((words) => commandLine(words, studio)) })) };
+  const own = findings.filter(({ rule, severity }) => (severity !== "note" || rule === "studio.empty") && rule !== "solver.missing");
+  return { count: own.length, findings: own.slice(0, MAX_SHOWN).map((one) => ({ ...one, name: one.name === null ? null : seenName(one.name), ...(one.names ? { names: one.names.map(seenName) } : {}), ...(one.at?.pointer ? { at: { ...one.at, pointer: seenName(one.at.pointer) } } : {}), commands: one.commands.map((words) => commandLine(words, studio)) })) };
 }

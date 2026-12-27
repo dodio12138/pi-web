@@ -15,9 +15,9 @@ export type Severity = "broken" | "look" | "note";
 
 /** Every kind of finding there is, and how bad it is. */
 export const FINDINGS = {
-  "studio.missing": "broken", "studio.damaged": "broken", "studio.newer": "broken", "path.unreadable": "broken", "disk.full": "look", "disk.readOnly": "look",
+  "studio.missing": "broken", "studio.empty": "note", "studio.damaged": "broken", "studio.newer": "broken", "path.unreadable": "broken", "disk.full": "look", "disk.readOnly": "look",
   "records.damaged": "broken", "deletions.damaged": "broken", "deletions.missing": "broken", "backups.damaged": "look",
-  "resource.damaged": "broken", "release.content": "broken", "release.stranger": "broken", "release.unmarked": "look",
+  "records.lost": "broken", "records.other": "broken", "resource.damaged": "broken", "release.lost": "broken", "release.nameless": "note", "release.content": "broken", "release.stranger": "broken", "release.unmarked": "look",
   "database.damaged": "broken", "database.missing": "look", "database.older": "look", "database.behind": "look", "index.damaged": "look",
   "project.gone": "look", "project.damaged": "broken", "project.lock": "broken", "project.interrupted": "look", "project.leftBehind": "broken", "project.records": "broken", "project.resources": "look", "project.files": "look", "project.changed": "note",
   "project.unknown": "broken", "project.repository": "look",
@@ -34,17 +34,55 @@ export interface Finding {
   name: string | null;
   /** Which part of the Studio, where a rule can be about several. */
   what?: Loss["what"];
+  /** The first of the things that it stands for. */
+  names?: string[];
+  /** Where in the file the mistake is, as far as that is known. */
+  at?: { line?: number; column?: number; pointer?: string };
   /** For how many things it stands, and how large they are together. */
   count?: number;
   sizeBytes?: number;
   /** What puts it right, one after the other: the words of a command each, the first being a program or `studio`. Empty when only the words of the finding can say it. */
   commands: string[][];
+  /** Another finding above has the same way out, or has to be put right before. */
+  isAfter?: true;
 }
-export type FindingOptions = Partial<Pick<Finding, "name" | "what" | "count" | "sizeBytes" | "commands">>;
+export type FindingOptions = Partial<Pick<Finding, "name" | "what" | "names" | "at" | "count" | "sizeBytes" | "commands">>;
 export const finding = (rule: FindingRule, { name = null, commands = [], ...more }: FindingOptions = {}): Finding => ({ rule, severity: FINDINGS[rule], name, ...more, commands });
 
 /** What makes two findings of two looks the same one. */
 export const keyOf = ({ rule, name, what }: Finding) => JSON.stringify([rule, name, what]);
+
+const MAX_NAMES = 3;
+export const several = (names: readonly string[]) => ({ names: [...names].sort().slice(0, MAX_NAMES), count: names.length });
+
+/**
+ * In the order in which the commands can be done from top to bottom: first what
+ * keeps every other command from working, then the lists before the databases
+ * that go by them. What only goes into a new Studio comes last, so that this has
+ * all that was put right before.
+ */
+function stageOf({ rule, severity, commands }: Finding): number {
+  if (severity === "note") return 9;
+  if (rule.startsWith("disk.") || rule.startsWith("studio.") || rule === "path.unreadable") return 0;
+  if (commands.some((words) => words.includes("--to") && words[1] === "restore")) return 8;
+  const stage = ["records.lost", "records.damaged", "deletions.", "database.", "release.stranger", "resource.", "release.", "index.", "backups.", "project.damaged", "project."].findIndex((begin) => rule.startsWith(begin));
+  return stage < 0 ? 7.5 : 1 + stage / 10;
+}
+const WEIGHT = { broken: 0, look: 1, note: 2 };
+/** Each command once: whoever does what stands above has done it for the others, too. */
+export function inOrder(findings: readonly Finding[]): Finding[] {
+  const said = new Set<string>();
+  // As long as nobody can read these records, no command for a project or the library works either.
+  const isClosed = findings.some(({ rule, commands }) => rule === "records.damaged" && commands.length > 1);
+  // A list that is gone altogether, and that the backup still has, is one thing to say.
+  const isSaid = ({ rule, what }: Finding) => rule === "records.lost" && findings.some((one) => one.rule.startsWith("deletions.") && one.what === what);
+  return findings.filter((one) => !isSaid(one)).sort((a, b) => stageOf(a) - stageOf(b) || WEIGHT[a.severity] - WEIGHT[b.severity]).map((one) => {
+    const text = JSON.stringify(one.commands);
+    const isWaiting = isClosed && one.severity !== "note" && (one.rule.startsWith("project.") || (one.rule.startsWith("release.") && !one.commands[0]?.includes("--lost")));
+    if (one.commands.length === 0 || (!isWaiting && !said.has(text))) { said.add(text); return one; }
+    return { ...one, commands: [], isAfter: true };
+  });
+}
 
 /** What was thrown says that something is damaged. */
 export const isDamage = (error: unknown): error is StudioError => error instanceof StudioError && ["INTEGRITY_FAILED", "RECOVERY_REQUIRED", "INVALID_SCHEMA", "PLAN_INVALID"].includes(error.code);

@@ -16,22 +16,33 @@ import { PROJECT_FILE, type Project } from "#registry/projects.ts";
 import { openRelease } from "#registry/release-reader.ts";
 import { disk, statOrNull } from "#storage/files.ts";
 import { type Finding, assertRefused, finding, isDamage, isNewer } from "#doctor/findings.ts";
+import type { Remedies } from "#doctor/remedies.ts";
 
 export interface ProjectOptions {
-  root: string;
+  ways: Remedies;
   store: ContentStore;
   project: Project;
   verify: boolean;
   signal?: AbortSignal;
 }
 
-/** Git gives a file back as it was committed, if it has it. */
-async function fromGit(folder: string, name: string): Promise<string[][] | null> {
-  const isThere = await tryGit(folder, ["cat-file", "-e", `HEAD:./${name}`]).then(({ code }) => code === 0, () => false);
-  return isThere ? [["git", "-C", folder, "checkout", "HEAD", "--", name]] : null;
+/** Git gives a file back as it was committed, if it has it. What stands there now may be what the person has just written, so that is kept beside it. */
+async function fromGit(ways: Remedies, folder: string, name: string): Promise<string[][] | null> {
+  const isCommitted = await tryGit(folder, ["cat-file", "-e", `HEAD:./${name}`]).then(({ code }) => code === 0, () => false);
+  if (!isCommitted) return null;
+  const path = join(folder, name);
+  const isThere = await statOrNull(path).then(Boolean, () => true);
+  return [...(isThere ? [["cp", "-p", path, ways.free(`${path}.damaged`)]] : []), ["git", "-C", folder, "checkout", "HEAD", "--", name]];
+}
+/** Where the mistake is, by what the reader said. */
+function placeIn(error: unknown): { at?: Finding["at"] } {
+  const [issue] = (error as StudioError<"INVALID_SCHEMA">).details?.issues ?? [];
+  if (!issue || (issue.line === undefined && issue.pointer === "")) return {};
+  return { at: { ...(issue.line === undefined ? {} : { line: issue.line, column: issue.column }), ...(issue.pointer === "" ? {} : { pointer: issue.pointer }) } };
 }
 
-export async function lookAtProject({ root: studioRoot, store, project, verify, signal }: ProjectOptions): Promise<Finding[]> {
+export async function lookAtProject({ ways, store, project, verify, signal }: ProjectOptions): Promise<Finding[]> {
+  const { root: studioRoot } = ways;
   const { projectId, root } = project;
   const gone = finding("project.gone", { name: root, commands: [["studio", "project", "register", "--root", "<its folder now>", "--studio", studioRoot]] });
   if (!(await statOrNull(root).catch(() => null))?.isDirectory()) return [gone];
@@ -40,8 +51,8 @@ export async function lookAtProject({ root: studioRoot, store, project, verify, 
     name = (await readManifestFile({ studioRoot, projectId })).manifest.name;
   } catch (error) {
     if (isNewer(error)) return [finding("studio.newer")];
-    const commands = await fromGit(root, PROJECT_FILE);
-    if (isDamage(error)) return [finding("project.damaged", { name, commands: commands ?? [] })];
+    const commands = await fromGit(ways, root, PROJECT_FILE);
+    if (isDamage(error)) return [finding("project.damaged", { name, ...placeIn(error), commands: commands ?? [] })];
     if (error instanceof StudioError && ["NOT_FOUND_OR_DENIED", "PERMISSION_DENIED"].includes(error.code)) {
       const isLost = await statOrNull(join(root, PROJECT_FILE)).then((stat) => stat === null, () => false);
       return [isLost && commands ? finding("project.damaged", { name, commands }) : gone];
@@ -58,7 +69,7 @@ export async function lookAtProject({ root: studioRoot, store, project, verify, 
   } catch (error) {
     if (isNewer(error)) return [finding("studio.newer")];
     if (!isDamage(error)) assertRefused(error);
-    findings.push(finding("project.lock", { name, commands: await fromGit(root, LOCK_FILE) ?? [["mv", join(root, LOCK_FILE), join(root, `${LOCK_FILE}.damaged`)], again(false)] }));
+    findings.push(finding("project.lock", { name, ...placeIn(error), commands: await fromGit(ways, root, LOCK_FILE) ?? [["mv", join(root, LOCK_FILE), ways.free(join(root, `${LOCK_FILE}.damaged`))], again(false)] }));
   }
 
   // Whoever changes the project holds its lock. What is not finished meanwhile is only not finished yet.
@@ -68,7 +79,7 @@ export async function lookAtProject({ root: studioRoot, store, project, verify, 
   } catch (error) {
     if (await isLocked(root)) return findings;
     if (!isDamage(error)) assertRefused(error);
-    return [...findings, finding("project.leftBehind", { name, commands: [["mv", join(root, ".studio/staging"), `${root}-staging`]] })];
+    return [...findings, finding("project.leftBehind", { name, commands: [["mv", join(root, ".studio/staging"), ways.free(`${root}-staging`)]] })];
   }
   if (await isLocked(root)) return findings;
   if (pending.length > 0) {
@@ -83,7 +94,7 @@ export async function lookAtProject({ root: studioRoot, store, project, verify, 
   } catch (error) {
     if (isNewer(error)) return [finding("studio.newer")];
     if (!isDamage(error)) assertRefused(error);
-    return [...findings, finding("project.records", { name, commands: [["mkdir", `${root}-records`], ["mv", ...[projectionFile, generationFile].map(({ path }) => join(root, path)), `${root}-records`], again(lock !== null)] })];
+    return [...findings, finding("project.records", { name, commands: [["mkdir", ways.free(`${root}-records`)], ["mv", ...await there([projectionFile, generationFile].map(({ path }) => join(root, path))), ways.free(`${root}-records`)], again(lock !== null)] })];
   }
 
   const states: DirectoryState[] = [];
@@ -113,11 +124,13 @@ export async function lookAtProject({ root: studioRoot, store, project, verify, 
   return findings;
 }
 
+const there = async (paths: readonly string[]) => (await Promise.all(paths.map((path) => statOrNull(path).then((stat) => (stat ? [path] : []), () => [])))).flat();
+
 async function stateOf(studioRoot: string, store: ContentStore, root: string, directory: string, { libraryId, resourceId, version }: ProjectLock["instances"][number]): Promise<DirectoryState> {
   const release = await openRelease({ studioRoot, store, projectId: null, release: { libraryId, resourceId, version } }).catch((error: unknown) => {
     if (!(error instanceof StudioError)) throw error;
     return null;
   });
-  // What is wrong with the release is told by itself.
+  // What is wrong with the release, or that nobody has a record of it, is told by the library.
   return release ? disk(directoryState(root, directory, release.manifest.treeDigest)) : "sound";
 }

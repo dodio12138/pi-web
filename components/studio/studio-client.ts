@@ -220,8 +220,8 @@ export type BackupAsk =
 export const askBackup = (body: BackupAsk) => post<BackupView>("backup", body);
 
 export type { DoctorJobView };
-/** `isDoubtful`: something damaged was met. */
-export interface DoctorView { job: DoctorJobView | null; isDoubtful: boolean }
+/** `isDoubtful`: something damaged was met. `isEmpty`: nothing was ever written there, or all of it is gone. */
+export interface DoctorView { job: DoctorJobView | null; isDoubtful: boolean; isEmpty: boolean }
 export type DoctorAsk = { action: "status" | "look" } | { action: "stop" | "dismiss"; job: string };
 /** Whether the whole Studio is sound (M6-ADR-0080). */
 export const askDoctor = (body: DoctorAsk) => post<DoctorView>("doctor", body);

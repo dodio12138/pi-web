@@ -249,7 +249,7 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       const found = (rule, severity, more) => ({ rule, severity, name: null, commands: [], ...more });
       const several = [
         found("records.damaged", "broken", { what: "grants", commands: ["mkdir /工作/灯塔-saved", `${npm} backup --to /工作/灯塔-saved`, `${npm} restore /工作/灯塔-saved --partly --apply`] }),
-        found("release.content", "broken", { name: "forest-tiles 1.2.0", commands: [`${npm} restore '/Volumes/U盘/备份/灯塔工作室 2026-11-02 21-40-05' --content --studio /工作/灯塔工作室 --apply`] }),
+        found("release.content", "broken", { name: "forest-tiles 1.2.0", commands: [`${npm} restore '/Volumes/U盘/备份/灯塔工作室 2026-11-02 21-40-05' --lost --studio /工作/灯塔工作室 --apply`] }),
         found("attempt.unsure", "look", { name: "给三艘船各画一面旗，白天和晚上都要看得清 (2)", commands: [`${npm} task give-up attempt_11111111-1111-4111-8111-111111111111 --processes-gone --studio /工作/灯塔工作室`] }),
         found("disk.full", "look", { name: "/工作/灯塔工作室" }),
       ];
