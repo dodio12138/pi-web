@@ -73,6 +73,16 @@ test("ST-602: what the store has lost comes back from a backup, and nothing else
   assert.deepEqual([readFileSync(gone), brief(await examine(studioRoot, { verify: true }))], [bytes[0], []]);
   assert.equal((await listTasks({ studioRoot, projectId: s.projects.a })).length, 2, "and all else is as it is now");
 
+  // The second mark of a revoked release is no entry of a log, and comes back like one.
+  const { libraryId, resourceId } = s.releases[0];
+  const mark = join(studioRoot, ".studio/catalog/releases", libraryId, resourceId, "00000001.revoked.json");
+  const marked = readFileSync(mark);
+  spoil(mark, 40);
+  const [{ rule, commands }] = (await examine(studioRoot)).findings;
+  assert.deepEqual([rule, commands], ["resource.damaged", [["studio", "restore", folder, "--lost", "--studio", studioRoot, "--apply"]]]);
+  await studio(commands[0].slice(1));
+  assert.deepEqual([readFileSync(mark), brief(await examine(studioRoot))], [marked, []]);
+
   // Only one database, of a backup of all: which one, when there are several, is for the person to say.
   await backupStudio({ studioRoot, to });
   const words = ["task", "restore", to, "--replaced", join(place, "replaced.sqlite"), "--studio", studioRoot];

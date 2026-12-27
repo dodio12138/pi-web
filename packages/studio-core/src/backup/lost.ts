@@ -41,13 +41,18 @@ export async function compareLogs(root: string, { files }: Pick<BackupList, "fil
   const logs = new Map<string, ComparedLog & { last: number }>();
   for (const { path, digest } of files) {
     const kind = placeOf(path)?.kind;
-    if ((kind !== "log" && kind !== "catalog") || isMark(path)) continue;
+    if (kind !== "log" && kind !== "catalog") continue;
     goOn(signal);
     const area = dirname(path);
     const log = logs.get(area) ?? { area, missing: [], damaged: [], isOther: false, isBroken: false, last: 0 };
     logs.set(area, log);
-    log.last = Math.max(log.last, sequenceOf(path));
     const bytes = await readOrNull(join(root, path));
+    if (isMark(path)) {
+      // It is written once and never another one. One that is only gone is told by itself, and is written again.
+      if (bytes !== null && blobDigest(bytes) !== digest) log.damaged.push(path);
+      continue;
+    }
+    log.last = Math.max(log.last, sequenceOf(path));
     if (bytes === null) log.missing.push(path);
     else if (blobDigest(bytes) !== digest) {
       if (isSealedEntry(bytes, sequenceOf(path))) log.isOther = true;
@@ -117,7 +122,7 @@ export async function restoreLost({ backup, studioRoot, apply = false, signal, o
       for (const path of [...missing, ...damaged].sort()) {
         goOn(signal);
         const bytes = await content.isSound(path) ? await content.bytes(path, 64 * 1024) : null;
-        if (!bytes || !isSealedEntry(bytes, sequenceOf(path))) { result.lost += 1; continue; }
+        if (!bytes || (!isMark(path) && !isSealedEntry(bytes, sequenceOf(path)))) { result.lost += 1; continue; }
         result.records += 1;
         if (apply) await putEntry(root, path, bytes, damaged.includes(path));
       }
