@@ -8,7 +8,7 @@ import { StudioError, createId } from "../src/index.ts";
 import * as execution from "../src/execution/index.ts";
 import { grantRead } from "../src/registry/index.ts";
 import { attemptSetting } from "./support/attempts.mjs";
-import { studio } from "./support/cli.mjs";
+import { commandsOf, studio } from "./support/cli.mjs";
 import { fakeHost } from "./support/fake-host.mjs";
 import { requires, task, taskSetting } from "./support/tasks.mjs";
 import { workflowSetting } from "./support/workflows.mjs";
@@ -67,9 +67,8 @@ const named = (table) => new Set(Object.keys(table).map((name) => name.split(","
 test("ST-401: no function and no command is missing from the table", async () => {
   const functions = Object.entries(execution).filter(([, value]) => typeof value === "function").map(([name]) => name);
   assert.deepEqual(functions.sort(), [...named(READERS), ...named(ATTEMPT_READERS), ...named(OPERATION_READERS), ...named(WORKFLOW_READERS), ...RUNNERS, ...OWNERS, ...OTHERS, ...PURE].sort());
-  const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio task (\S+)/gm)].map(([, name]) => name));
-  assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...named(ATTEMPT_COMMANDS), ...named(OPERATION_COMMANDS), ...OWNER_COMMANDS, "approvals", "attempts", "create", "list", "order"].sort());
-  assert.deepEqual([...new Set([...(await studio([], 2)).matchAll(/^ {2}studio workflow (\S+)/gm)].map(([, name]) => name))].sort(), [...named(WORKFLOW_COMMANDS), "keep", "list", "start", "use"].sort());
+  assert.deepEqual(commandsOf("task"), [...named(COMMANDS), ...named(ATTEMPT_COMMANDS), ...named(OPERATION_COMMANDS), ...OWNER_COMMANDS, "approvals", "attempts", "create", "list", "order"].sort());
+  assert.deepEqual(commandsOf("workflow"), [...named(WORKFLOW_COMMANDS), "keep", "list", "start", "use"].sort());
   for (const command of OWNER_COMMANDS) assert.match(await studio(["task", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
 });
 

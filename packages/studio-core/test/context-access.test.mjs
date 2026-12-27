@@ -6,7 +6,7 @@ import test from "node:test";
 import { StudioError, createId, createSourceSpan, textBlockBytes } from "../src/index.ts";
 import * as context from "../src/context/index.ts";
 import { grantRead } from "../src/registry/index.ts";
-import { studio } from "./support/cli.mjs";
+import { commandsOf, studio } from "./support/cli.mjs";
 import { BODY, ID, LINES, contextSetting, head } from "./support/contexts.mjs";
 
 /** Of the session `of`, for the project `projectId`. */
@@ -55,8 +55,7 @@ const named = (table) => new Set(Object.keys(table).map((name) => name.split(","
 test("ST-302: no function and no command is missing from the table", async () => {
   const functions = Object.entries(context).filter(([, value]) => typeof value === "function").map(([name]) => name);
   assert.deepEqual(functions.sort(), [...named(READERS), ...OWNERS, "findSession", "listSessions"].sort());
-  const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio session (\S+)/gm)].map(([, name]) => name));
-  assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...OWNER_COMMANDS, "list"].sort());
+  assert.deepEqual(commandsOf("session"), [...named(COMMANDS), ...OWNER_COMMANDS, "list"].sort());
   for (const command of OWNER_COMMANDS.filter((name) => name !== "assign")) assert.match(await studio(["session", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
 });
 
