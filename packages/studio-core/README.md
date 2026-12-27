@@ -662,6 +662,8 @@ node --experimental-strip-types scripts/resolver-random.mjs [个数] [种子]  #
 node --experimental-strip-types scripts/resolver-measure.mjs               # 规模测量
 node --no-warnings --experimental-strip-types scripts/context-replay.mjs   # 重算语料的计划，与记录的比较；compare --all 与简单的办法比较；--corpus test/fixtures/replay-2 换成第二组
 node --no-warnings --experimental-strip-types scripts/old-studios.mjs [阶段]        # 用当时的代码重做 test/fixtures/old；back [阶段]：让当时的程序再打开现在的程序用过的
+npm run demo      # 规范第 28 节的演示，从空文件夹到恢复，约一两分钟；只用命令行，不联网，自己清理；要求解程序
+npm run measure   # 500 个资源、2,000 个发布、1 万条的对话里，人要等多久、用多少内存；几分钟，约 1 GB
 node scripts/clean-checkout.mjs  # 只用 git 会收录的文件，在临时目录里跑两个包的测试
 npm run generate  # 改了 schema 后更新 protocol.v1.schema.json
 ```

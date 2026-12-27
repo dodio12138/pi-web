@@ -151,6 +151,7 @@ export const koLocale: LocalePlugin = {
     "settings.doctor.lockAnew": "{name}: project.lock.yaml이 손상되었습니다. 없으면 버전을 새로 고릅니다.",
     "settings.doctor.interrupted": "{name}: 파일 변경이 중단되었습니다.",
     "settings.doctor.leftBehind": "{name}: 중단된 변경이 남긴 것을 읽을 수 없습니다. 옮겨 두고 비교한 뒤 다시 적용하세요.",
+    "settings.doctor.strangeLock": "{name}: .studio에 Studio가 만들지 않은 잠금 파일이 있어 그곳에서는 아무것도 바꾸지 않습니다. 파일을 확인한 뒤 옮겨 두세요.",
     "settings.doctor.records": "{name}: Studio가 넣은 파일의 기록이 손상되었습니다. 옮겨 두고 다시 적용하세요.",
     "settings.doctor.putBack": "{name}: Studio가 넣은 파일이 없거나 손상되었습니다({count}). 적용하면 되돌아옵니다.",
     "settings.doctor.projectUnknown": "등록되지 않은 프로젝트의 작업이 있습니다: {name}",

@@ -180,6 +180,28 @@ test("ACTUAL ST-403: every request is counted, also a repeated one and a summary
   }
 });
 
+test("ACTUAL ST-605, O02: without a way to the model a run ends and says so, keeps what it had, and is tried again once there is one", { timeout: 120_000 }, async (t) => {
+  const { place, root, studioRoot, store, ready, claim, reconcile, gone, read, ledger } = await attemptSetting(t);
+  const { requests, begin, ended } = await withModel(t, place, studioRoot, () => ({ text: "done" }));
+  process.env.STUDIO_TEST_NO_SUCH_KEY = "synthetic";
+  t.after(() => { delete process.env.STUDIO_TEST_NO_SUCH_KEY; });
+  const before = bytesOf(root, isOfAttempts);
+  const id = await ready(LIMITS);
+  // Nobody answers at its address.
+  for (const [model, outcome, reason, state] of [["bare/one", "failed", "model", "ready"], ["stub/one", "finished", null, "review"]]) {
+    const { attempt } = await claim(id);
+    await begin(store, attempt, model);
+    const { run } = await ended(attempt.attemptId);
+    assert.deepEqual([run.outcome, run.reason], [outcome, reason], JSON.stringify(run.events));
+    assert.ok(run.requests.sent > 0 && existsSync(run.session.path));
+    await gone(attempt.attemptId);
+    assert.equal((await reconcile()).attempts[0]?.action, "closed");
+    assert.deepEqual([(await read(id)).state, ledger().leases, existsSync(attempt.path)], [state, 0, true]);
+  }
+  assert.equal(requests.length, 1, "the first one reached nobody");
+  assert.deepEqual(bytesOf(root, isOfAttempts), before);
+});
+
 test("ACTUAL ST-403, RT02: the command line shows, starts and stops a run, whose session is Pi's own", { timeout: 120_000 }, async (t) => {
   const { place, studioRoot, ready, claim, read, ledger } = await attemptSetting(t);
   const { requests, agentDir, look } = await withModel(t, place, studioRoot, (_, number) => (number === 1 ? { calls: [["write", { path: "src/new.txt", content: "new\n" }]] } : { hang: true }));

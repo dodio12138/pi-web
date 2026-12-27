@@ -151,6 +151,7 @@ export const arLocale: LocalePlugin = {
     "settings.doctor.lockAnew": "الملف project.lock.yaml في {name} تالف. بدونه تُختار الإصدارات من جديد.",
     "settings.doctor.interrupted": "توقف تغيير ملفات {name} في منتصفه.",
     "settings.doctor.leftBehind": "تتعذر قراءة ما تركه تغيير متوقف في {name}. انقله جانبًا وقارن ثم طبّق من جديد.",
+    "settings.doctor.strangeLock": "في ‎.studio‎ لدى {name} ملف قفل لم ينشئه Studio، لذلك لا يتغير شيء هناك. اطلع على الملفات ثم انقلها جانبًا.",
     "settings.doctor.records": "سجل ملفات Studio في {name} تالف. انقله جانبًا ثم طبّق من جديد.",
     "settings.doctor.putBack": "ملفات وضعها Studio في {name} مفقودة أو تالفة: {count}. التطبيق يعيدها.",
     "settings.doctor.projectUnknown": "توجد مهام لمشروع غير مسجل: {name}",

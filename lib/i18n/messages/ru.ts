@@ -151,6 +151,7 @@ export const ruLocale: LocalePlugin = {
     "settings.doctor.lockAnew": "project.lock.yaml в {name} повреждён. Без него версии выбираются заново.",
     "settings.doctor.interrupted": "Изменение файлов прервано: {name}.",
     "settings.doctor.leftBehind": "То, что осталось от прерванного изменения {name}, не читается. Уберите это, сравните и примените снова.",
+    "settings.doctor.strangeLock": "{name}: в .studio лежит файл блокировки, созданный не Studio, поэтому там ничего не меняется. Посмотрите эти файлы и уберите их.",
     "settings.doctor.records": "Записи Studio о своих файлах в {name} повреждены. Уберите их и примените снова.",
     "settings.doctor.putBack": "Файлы Studio в {name} пропали или повреждены: {count}. Применение вернёт их.",
     "settings.doctor.projectUnknown": "Есть задачи незарегистрированного проекта: {name}",

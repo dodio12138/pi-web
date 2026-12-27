@@ -5,6 +5,7 @@ on:
     # main follows upstream; this fork works on the others.
     branches: [main, custom, "feat/**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -40,7 +41,7 @@ jobs:
   # `npm test` skips the tests that need the Rust solver; here none may be skipped.
   solver:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -51,6 +52,16 @@ jobs:
       - run: rustup default 1.100.1
       - run: npm ci
       - run: npm run test:solver
+        working-directory: packages/studio-core
+      # The demonstration of the specification, from an empty folder to the end.
+      - run: npm run demo
+        if: ${{ !cancelled() }}
+        working-directory: packages/studio-core
+      # How long a person waits in a large Studio. A record, which fails nothing.
+      - run: npm run --silent measure | tee -a "$GITHUB_STEP_SUMMARY"
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 20
         working-directory: packages/studio-core
 
   e2e:
@@ -90,5 +101,48 @@ jobs:
         if: failure()
         with:
           name: e2e-failure
+          path: test-results/e2e/
+          retention-days: 7
+
+  # A Mac, for this fork's own branches and by hand: nothing of upstream waits for it.
+  macos:
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/feat/') }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    # As above: one upstream test is known to fail on Node 25, so read the log.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 25.8.2
+          cache: npm
+      - run: npm ci
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+      - run: rustup default 1.100.1
+      # The solver first, so that the whole suite skips none of its tests.
+      - run: npm run test:solver
+        working-directory: packages/studio-core
+      - run: npm test
+        if: ${{ !cancelled() }}
+      - run: npm run demo
+        if: ${{ !cancelled() }}
+        working-directory: packages/studio-core
+      - run: npx playwright install chromium
+        if: ${{ !cancelled() }}
+      - run: npm run build
+        if: ${{ !cancelled() }}
+      - run: node e2e/studio.mjs
+        if: ${{ !cancelled() }}
+        env:
+          E2E_SERVER_MODE: start
+      - run: node e2e/studio-walk.mjs
+        if: ${{ !cancelled() }}
+        env:
+          E2E_SERVER_MODE: start
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-failure-macos
           path: test-results/e2e/
           retention-days: 7

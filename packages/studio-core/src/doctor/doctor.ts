@@ -9,7 +9,7 @@
 
 import { constants } from "node:fs";
 import { access, realpath, stat, statfs } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { StudioError } from "#protocol/errors.ts";
 import type { BackupRecord } from "#backup/record.ts";
@@ -24,7 +24,7 @@ import { probeStorage } from "#storage/index.ts";
 import { type Finding, assertRefused, finding, inOrder, isDamage, isNewer, keyOf } from "#doctor/findings.ts";
 import { type Tasks, lookAtAttempts, lookAtDatabases, lookAtIndex } from "#doctor/databases.ts";
 import { type LostRelease, type Records, lookAtLibrary, lookAtRecords } from "#doctor/library.ts";
-import { lookAtProject } from "#doctor/projects.ts";
+import { lookAtLock, lookAtProject } from "#doctor/projects.ts";
 import { Remedies, remediesFor } from "#doctor/remedies.ts";
 
 /** Less than this is no room to work in: a database alone asks for more when it is opened. */
@@ -128,6 +128,7 @@ export async function examineStudio({ studioRoot, verify = false, solver, signal
     });
     const { projects, sources } = records!;
     await look(() => lookAtItself(ways));
+    await look(() => lookAtLock(ways, root, basename(root)));
     // Whether a folder is a project of this Studio is only said by both of them.
     const isKnown = found.every(({ rule, name }) => !rule.startsWith("studio.") && name !== STUDIO_FILE);
     await look(async () => {

@@ -151,6 +151,7 @@ export const zhCNLocale: LocalePlugin = {
     "settings.doctor.lockAnew": "{name} 的 project.lock.yaml 已损坏。没有它，就重新选版本。",
     "settings.doctor.interrupted": "{name} 的文件改到一半停下了。",
     "settings.doctor.leftBehind": "{name} 改到一半留下的东西读不出来。移走它，和项目比较，再应用一次。",
+    "settings.doctor.strangeLock": "{name} 的 .studio 里有不是 Studio 建的锁文件，所以那里什么都不改。看过以后移走它们。",
     "settings.doctor.records": "Studio 在 {name} 里放过什么的记录已损坏。移走它，再应用一次。",
     "settings.doctor.putBack": "Studio 放进 {name} 的文件缺了或已损坏，共 {count} 项。应用一次就补上。",
     "settings.doctor.projectUnknown": "有些任务属于没有登记的项目：{name}",

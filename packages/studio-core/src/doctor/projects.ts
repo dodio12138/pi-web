@@ -10,7 +10,7 @@ import { look, pendingChanges, placeOf } from "#project/change-journal.ts";
 import { LOCK_FILE, readLockFile, readManifestFile } from "#project/files.ts";
 import { type Generation, type Projection, generationFile, projectionFile } from "#project/records.ts";
 import { type DirectoryState, directoryState } from "#project/resource-directories.ts";
-import { isLocked } from "#project/write-lock.ts";
+import { isLocked, strangeLock } from "#project/write-lock.ts";
 import type { ContentStore } from "#registry/content-store.ts";
 import { PROJECT_FILE, type Project } from "#registry/projects.ts";
 import { openRelease } from "#registry/release-reader.ts";
@@ -41,6 +41,14 @@ function placeIn(error: unknown): { at?: Finding["at"] } {
   return { at: { ...(issue.line === undefined ? {} : { line: issue.line, column: issue.column }), ...(issue.pointer === "" ? {} : { pointer: issue.pointer }) } };
 }
 
+/** What stands in the place of the lock of a project, or of the Studio itself, and is not Studio's. It may be somebody's, so it is moved and not removed. */
+export async function lookAtLock(ways: Remedies, root: string, name: string): Promise<Finding[]> {
+  const strange = await strangeLock(root);
+  if (strange.length === 0) return [];
+  const aside = ways.free(`${root}-lock`);
+  return [finding("lock.strange", { name, commands: [["mkdir", aside], ["mv", ...strange, aside]] })];
+}
+
 export async function lookAtProject({ ways, store, project, verify, signal }: ProjectOptions): Promise<Finding[]> {
   const { root: studioRoot } = ways;
   const { projectId, root } = project;
@@ -61,7 +69,7 @@ export async function lookAtProject({ ways, store, project, verify, signal }: Pr
     return [finding("path.unreadable", { name: join(root, PROJECT_FILE) })];
   }
 
-  const findings: Finding[] = [];
+  const findings: Finding[] = await lookAtLock(ways, root, name);
   const again = (hasLock: boolean) => ["studio", "resolve", projectId, "--preview", ...(hasLock ? ["--mode", "frozen"] : []), "--studio", studioRoot];
   let lock: ProjectLock | null = null;
   try {

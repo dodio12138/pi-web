@@ -151,6 +151,7 @@ export const enMessages = {
   "settings.doctor.lockAnew": "project.lock.yaml of {name} is damaged. Without it, versions are chosen anew.",
   "settings.doctor.interrupted": "A change of the files of {name} was interrupted.",
   "settings.doctor.leftBehind": "What an interrupted change of {name} left cannot be read. Move it away, compare, and apply again.",
+  "settings.doctor.strangeLock": "In .studio of {name} is a lock that Studio did not make, so nothing is changed there. Look at the files, then move them away.",
   "settings.doctor.records": "What Studio remembers of its files in {name} is damaged. Move it away and apply again.",
   "settings.doctor.putBack": "Files that Studio put into {name} are gone or damaged: {count}. Applying puts them back.",
   "settings.doctor.projectUnknown": "There are tasks of a project that is not registered: {name}",

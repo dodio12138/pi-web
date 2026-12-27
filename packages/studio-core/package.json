@@ -32,7 +32,9 @@
     "generate": "node --experimental-strip-types scripts/generate-schema.mjs",
     "test": "node --experimental-strip-types --test \"test/*.test.mjs\"",
     "studio": "node --no-warnings --experimental-strip-types scripts/studio.mjs",
-    "test:solver": "node scripts/test-solver.mjs"
+    "test:solver": "node scripts/test-solver.mjs",
+    "demo": "node --no-warnings --experimental-strip-types scripts/demo.mjs",
+    "measure": "node --no-warnings --experimental-strip-types scripts/measure.mjs"
   },
   "dependencies": {
     "js-yaml": "^5.2.3",

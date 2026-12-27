@@ -20,7 +20,7 @@ export const FINDINGS = {
   "records.lost": "broken", "records.other": "broken", "resource.damaged": "broken", "release.lost": "broken", "release.nameless": "note", "release.content": "broken", "release.stranger": "broken", "release.unmarked": "look",
   "database.damaged": "broken", "database.missing": "look", "database.older": "look", "database.behind": "look", "index.damaged": "look",
   "project.gone": "look", "project.damaged": "broken", "project.lock": "broken", "project.interrupted": "look", "project.leftBehind": "broken", "project.records": "broken", "project.resources": "look", "project.files": "look", "project.changed": "note",
-  "project.unknown": "broken", "project.repository": "look",
+  "lock.strange": "broken", "project.unknown": "broken", "project.repository": "look",
   "attempt.over": "look", "attempt.unsure": "look", "attempt.undone": "look", "attempt.elsewhere": "broken", "tree.unknown": "look", "tree.gone": "note",
   "node.unfit": "broken", "git.missing": "look", "solver.missing": "look", "solver.broken": "look",
   "files.unknown": "note", "files.left": "note",
@@ -65,7 +65,7 @@ function stageOf({ rule, severity, commands }: Finding): number {
   if (severity === "note") return 9;
   if (rule.startsWith("disk.") || rule.startsWith("studio.") || rule === "path.unreadable") return 0;
   if (commands.some((words) => words.includes("--to") && words[1] === "restore")) return 8;
-  const stage = ["records.lost", "records.damaged", "deletions.", "database.", "release.stranger", "resource.", "release.", "index.", "backups.", "project.damaged", "project."].findIndex((begin) => rule.startsWith(begin));
+  const stage = ["records.lost", "records.damaged", "deletions.", "database.", "release.stranger", "resource.", "release.", "index.", "backups.", "lock.", "project.damaged", "project."].findIndex((begin) => rule.startsWith(begin));
   return stage < 0 ? 7.5 : 1 + stage / 10;
 }
 const WEIGHT = { broken: 0, look: 1, note: 2 };

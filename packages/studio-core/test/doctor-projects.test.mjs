@@ -16,6 +16,8 @@ const DAMAGES = {
   "what Studio remembers of them": { do: ({ root }) => writeFileSync(join(root, ".studio/projection.json"), "{}"), finds: "project.records a" },
   "what an interrupted change left": { do: ({ root }) => { const place = join(root, ".studio/staging/op_11111111-1111-4111-8111-111111111111"); mkdirSync(place, { recursive: true }); writeFileSync(join(place, "journal.json"), "{"); }, finds: "project.leftBehind a" },
 };
+/** As somebody else's project can bring them: a lock that holds something, or an empty one with a journal beside it. */
+const STRANGE = { "a lock that is a database": { "": "SQLite format 3\0" }, "a journal beside the lock": { "": "", "-journal": "x" }, "only what lies beside it": { "-wal": "x", "-shm": "x" } };
 const open = (folder) => { for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) if (entry.isDirectory()) chmodSync(join(entry.parentPath, entry.name), 0o755); chmodSync(folder, 0o755); };
 
 solverTest("ST-602, M03: each damage in a project's folder is found and put right by what stands there", { timeout: 120_000 }, async (t) => {
@@ -41,6 +43,21 @@ solverTest("ST-602, M03: each damage in a project's folder is found and put righ
     assert.deepEqual((await examine(studioRoot, { verify: true })).findings, []);
     const now = contentOf(root);
     for (const path of Object.keys(sound)) if (!path.startsWith(".studio") || path.startsWith(".studio/resources")) assert.equal(now[path], sound[path], path);
+  });
+
+  // Of the project, and of the Studio itself. Nothing is applied until these are away, and none of them is lost.
+  for (const [folder, name] of [[root, "a"], [studioRoot, "studio"]]) for (const [what, files] of Object.entries(STRANGE)) await t.test(`${what}, in ${name}`, async () => {
+    plain.restore();
+    const lock = join(folder, ".studio/write-lock.sqlite");
+    rmSync(lock, { force: true });
+    for (const [suffix, text] of Object.entries(files)) writeFileSync(`${lock}${suffix}`, text);
+    const { findings } = await examine(studioRoot);
+    assert.deepEqual(brief({ findings }), [`lock.strange ${name}`]);
+    if (folder === root) assert.equal((await s.run(["project", "recover", projects.a, "--json"], 3)).error.code, "INTEGRITY_FAILED");
+    await follow(findings[0]);
+    assert.deepEqual((await examine(studioRoot, { verify: true })).findings, []);
+    assert.deepEqual(Object.fromEntries(readdirSync(`${folder}-lock`).map((file) => [file.replace("write-lock.sqlite", ""), readFileSync(join(`${folder}-lock`, file), "utf8")])), files);
+    if (folder === root) await s.run(["project", "recover", projects.a]);
   });
 
   plain.restore();

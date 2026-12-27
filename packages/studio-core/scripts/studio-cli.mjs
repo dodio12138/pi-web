@@ -1444,6 +1444,7 @@ export const FOUND = {
   "project.lock": ({ name, at, commands }) => `project.lock.yaml of ${oneLine(name)} cannot be read${whereIn(at)}, so nothing can be applied. ${commands[0]?.[0] === "mv" ? "Without it the versions are chosen anew." : "Git has it as it was committed last; what stands there now is kept beside it."}`,
   "project.interrupted": ({ name }) => `A change of the files of ${oneLine(name)} was interrupted. This takes it back, or finishes it.`,
   "project.leftBehind": ({ name }) => `A change of the files of ${oneLine(name)} was interrupted, and what it left cannot be read. Move that away, compare it with the project, and apply again.`,
+  "lock.strange": ({ name }) => `In .studio of ${oneLine(name)} is a lock that Studio did not make, or something lies beside it, so nothing is opened or changed there. Look at these files; this moves them away.`,
   "project.records": ({ name }) => `What Studio remembers of its files in ${oneLine(name)} is damaged. Without it, files that are as the lock says are taken over again.`,
   "project.resources": ({ name, count: number }) => `${count(number, "resource")} for agents in ${oneLine(name)} ${number === 1 ? "is" : "are"} missing or not as published. Applying puts them back.`,
   "project.files": ({ name, count: number }) => `${count(number, "file")} that Studio has put into ${oneLine(name)} ${number === 1 ? "is" : "are"} gone. Applying puts them back.`,

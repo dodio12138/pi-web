@@ -49,19 +49,22 @@ export class ProjectWriter {
 }
 
 /**
- * Whether Studio cannot have made this. Its lock is an empty file with nothing
+ * What stands there, when Studio cannot have made it, and nothing otherwise. Its lock is an empty file with nothing
  * beside it, and stays so. SQLite would do what others say: roll back a journal
  * that lies there, which can name any file of the disk as one to be removed.
  */
-async function isForeign(path: string): Promise<boolean> {
-  const [stat, ...beside] = await disk(Promise.all(["", ...SIDECARS].map((suffix) => statOrNull(`${path}${suffix}`))));
-  return beside.some(Boolean) || (stat?.isFile() === true && Number(stat.size) > 0);
+async function strangersAt(path: string): Promise<string[]> {
+  const places = ["", ...SIDECARS].map((suffix) => `${path}${suffix}`);
+  const [stat, ...beside] = await disk(Promise.all(places.map((place) => statOrNull(place))));
+  return beside.some(Boolean) || (stat?.isFile() === true && Number(stat.size) > 0) ? places.filter((_, index) => [stat, ...beside][index]) : [];
 }
+/** The same for the lock of a project, or of a Studio. With any of these, nobody can change anything there. */
+export const strangeLock = (root: string): Promise<string[]> => strangersAt(join(root, STUDIO_DIRECTORY, LOCK_FILE));
 const foreign = () => new StudioError("INTEGRITY_FAILED", { reason: "corruptRecord" }, { message: `Studio did not make the ${LOCK_FILE} in ${STUDIO_DIRECTORY}, or what lies beside it, so nothing was opened or changed. Look at these files, and move them away.` });
 
 /** Null when somebody else still holds it after the wait. */
 async function acquire(path: string, waitMs: number): Promise<SqlConnection | null> {
-  if (await isForeign(path)) throw foreign();
+  if ((await strangersAt(path)).length > 0) throw foreign();
   // SQLite itself must not wait: it would stop this whole process, and with it a holder in the same one.
   const connection = nodeSqliteDriver.open(path, { readOnly: false, busyTimeoutMs: 0 });
   for (const start = performance.now(); ; await delay(POLL_MS)) {
@@ -115,7 +118,7 @@ export async function withProjectLock<T>(root: string, work: (writer: ProjectWri
 /** Whether somebody holds the lock of a project, or of a Studio, right now. Makes nothing and takes nothing. One that Studio did not make is held by nobody. */
 export async function isLocked(root: string): Promise<boolean> {
   const { type, absolutePath } = await resolveInsideRoot(root, `${STUDIO_DIRECTORY}/${LOCK_FILE}`);
-  if (type !== "file" || await isForeign(absolutePath)) return false;
+  if (type !== "file" || (await strangersAt(absolutePath)).length > 0) return false;
   const connection = nodeSqliteDriver.open(absolutePath, { readOnly: true, busyTimeoutMs: 0 });
   try {
     connection.get("SELECT count(*) AS count FROM sqlite_schema");
