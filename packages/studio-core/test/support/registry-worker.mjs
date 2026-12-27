@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { main } from "../../scripts/studio-cli.mjs";
 import { StudioError } from "../../src/index.ts";
-import { approveSource, changeLifecycle, createDraft, openDiskStore, openRelease, publishDraft, rebuildRegistryIndex, searchRegistry, withdrawSource } from "../../src/registry/index.ts";
+import { approveSource, changeLifecycle, createDraft, openDiskStore, openRelease, publishDraft, publishFiles, rebuildRegistryIndex, searchRegistry, withdrawSource } from "../../src/registry/index.ts";
 import { unbindResource, withProjectLock } from "../../src/project/index.ts";
 import { onDiskSteps } from "./disk-steps.mjs";
 import { memoryStore } from "./memory-store.mjs";
@@ -43,6 +43,7 @@ const calls = {
     const { status, record } = await publishDraft({ ...options, store });
     return { status, record };
   },
+  keep: (options) => publishFiles({ ...options, store: openDiskStore(studioRoot) }),
   rebuild: (options) => rebuildRegistryIndex({ ...options, store: openDiskStore(studioRoot) }),
   change: ({ studioRoot: root, ...options }) => change(root, options),
   /** Holds a project's lock until it is killed. */

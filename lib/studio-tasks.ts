@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import type { PublicError } from "@/packages/studio-core/src/protocol/errors";
+import type { KeepRequest } from "./studio-keep";
 import type { TaskRequest } from "./studio-tasks-child";
 import { StudioRequestError, studioErrorStatus } from "./studio-http";
 
@@ -72,14 +73,18 @@ function rest(running: Running): void {
   running.idle.unref();
 }
 
-/** Does one request, and gives the answer as the JSON it is. */
-export function askStudioTasks(request: TaskRequest, file = program()): Promise<string> {
+/**
+ * Does one request, and gives the answer as the JSON it is. What reads
+ * whole folders takes as long as it takes, and stops when `signal` says that
+ * nobody waits any more.
+ */
+export function askStudioTasks(request: TaskRequest | KeepRequest, file = program(), signal?: AbortSignal): Promise<string> {
   if (!kept.running?.child.connected || kept.running.file !== file) kept.running = start(file);
   const { running } = kept;
   const id = kept.count += 1;
   return new Promise<string>((resolve, reject) => {
     // What a person has decided takes as long as it takes. A question that has no answer by then never gets one.
-    const timer = "request" in request ? null : setTimeout(() => {
+    const timer = "request" in request || "keep" in request ? null : setTimeout(() => {
       running!.waiting.delete(id);
       reject(new StudioRequestError(503, "CANCELLED", "Studio took too long.", { reason: "timeout" }));
       if (running!.waiting.size === 0 && running!.working === 0) running!.child.kill("SIGKILL");
@@ -87,6 +92,7 @@ export function askStudioTasks(request: TaskRequest, file = program()): Promise<
     const done = <T>(settle: (value: T) => void) => (value: T) => { if (timer) clearTimeout(timer); settle(value); };
     if (running!.idle) clearTimeout(running!.idle);
     running!.waiting.set(id, { resolve: done(resolve), reject: done(reject) });
+    signal?.addEventListener("abort", () => { if (running!.waiting.has(id) && running!.child.connected) running!.child.send({ cancel: id }, () => {}); }, { once: true });
     running!.child.send({ id, request }, (error) => {
       if (!error) return;
       // It has just ended, and nobody has heard of that yet: the next one starts another.

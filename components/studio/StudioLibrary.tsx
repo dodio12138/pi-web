@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton } from "../SettingsUi";
-import { CheckIcon, CloseIcon, PlusIcon, SearchIcon } from "../SidebarIcons";
+import { CheckIcon, CloseIcon, PencilIcon, PlusIcon, SearchIcon, SpinnerIcon } from "../SidebarIcons";
 import type { OpenedResource } from "./StudioPanel";
 import { Batches, Busy, ErrorText, KindIcon, kindLabel, LineForm, Notice, Scroller, StateMessage } from "./StudioParts";
 import { StudioResource } from "./StudioResource";
-import { asClientError, studioApi, type BindingOverview, type ClientError, type FoundResource, type SearchReport } from "./studio-client";
+import { asClientError, studioApi, type BindingOverview, type ClientError, type FoundResource, type SearchReport, type StudioRelease } from "./studio-client";
 import { keyOf, suggestedFolder, typedFolder } from "./studio-view";
 
 // The person's own collection, as this project may see it.
@@ -18,13 +18,22 @@ interface Props {
   bindings: readonly BindingOverview[];
   names: ReadonlyMap<string, string>;
   opened: OpenedResource | null;
+  /** Another number asks again: something has come in. */
+  turn: number;
+  /** What is not in it yet. */
+  drafts: readonly { id: string; name: string; isSent: boolean }[];
+  onDraft: (id: string) => void;
+  onNew: () => void;
+  onNewVersion: (key: string, release: StudioRelease) => void;
+  /** Whether there is anything at all. */
+  onEmpty: (isEmpty: boolean) => void;
   onOpen: (resource: OpenedResource | null) => void;
   onChanged: () => Promise<void>;
   onLearn: (names: Iterable<readonly [string, string]>) => void;
   onAnnounce: (text: string) => void;
 }
 
-export function StudioLibrary({ cwd, isShown, bindings, names, opened, onOpen, onChanged, onLearn, onAnnounce }: Props) {
+export function StudioLibrary({ cwd, isShown, bindings, names, opened, turn, drafts, onDraft, onNew, onNewVersion, onEmpty, onOpen, onChanged, onLearn, onAnnounce }: Props) {
   const { t } = useI18n();
   const [text, setText] = useState("");
   const [kind, setKind] = useState<string | null>(null);
@@ -44,12 +53,13 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, onOpen, o
       if (turn !== latest.current) return;
       setReport(found);
       setError(null);
+      if (!wanted) onEmpty(found.resources.length === 0);
       if (!wanted) setKinds([...new Set(found.resources.map((resource) => resource.kind))].sort());
       onLearn(found.resources.map((resource) => [keyOf(resource), resource.name]));
     } catch (cause) {
       if (turn === latest.current) setError(asClientError(cause));
     }
-  }, [cwd, wanted, onLearn]);
+  }, [cwd, wanted, onLearn, onEmpty]);
   // As one types, and again on coming back to it.
   useEffect(() => {
     if (!isShown) return;
@@ -60,7 +70,7 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, onOpen, o
       clearTimeout(timer);
       window.removeEventListener("focus", onReturn);
     };
-  }, [isShown, wanted, search]);
+  }, [isShown, wanted, search, turn]);
 
   const isListShown = isShown && opened === null;
   // On opening, but not over a row that one comes back to; and not on a touch screen, where a keyboard would cover the list.
@@ -110,7 +120,15 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, onOpen, o
           {!report && !error && <Busy label={t("studio.loading")} />}
           {report && resources.length === 0 && (wanted || kind ? (
             <StateMessage action={<ConfigButton onClick={clear}>{t("studio.clearSearch")}</ConfigButton>}>{t("studio.nothingFound")}</StateMessage>
-          ) : <StateMessage>{t("studio.libraryEmpty")}</StateMessage>)}
+          ) : drafts.length === 0 && <StateMessage action={<ConfigButton variant="primary" data-studio-focus="put-new" onClick={onNew}>{t("studio.put.new")}</ConfigButton>}>{t("studio.libraryEmpty")}</StateMessage>)}
+          {!wanted && !kind && drafts.length > 0 && (
+            <ul className="studio-list studio-put-drafts">{drafts.map(({ id, name, isSent }) => (
+              <li key={id}><button type="button" className="studio-row-main" data-studio-focus={`put:${id}`} onClick={() => onDraft(id)}>
+                <span className="studio-moment">{isSent ? <SpinnerIcon size={15} className="sidebar-spin" /> : <PencilIcon size={15} />}</span>
+                <span className="studio-row-text"><span className="studio-name" dir="auto">{name}</span><span className="studio-meta">{t(isSent ? "studio.goesOn" : "studio.put.unfinished")}</span></span>
+              </button></li>
+            ))}</ul>
+          )}
           {/* A new search starts at the first batch again. */}
           <ul key={`${wanted}:${kind ?? ""}`} className="studio-list">
             <Batches items={resources}>{(resource) => (
@@ -123,7 +141,7 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, onOpen, o
         <Scroller isShown={isShown}>
           <StudioResource
             key={opened.key} cwd={cwd} resource={opened} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.key)}
-            onBack={() => onOpen(null)} onChanged={onChanged} onLearn={onLearn} onAnnounce={onAnnounce}
+            onNewVersion={onNewVersion} onBack={() => onOpen(null)} onChanged={onChanged} onLearn={onLearn} onAnnounce={onAnnounce}
           />
         </Scroller>
       )}
@@ -202,7 +220,7 @@ export function AddResource({ cwd, resourceKey, name, kind, slug, isBound, isCom
             {isInProject ? <CheckIcon size={15} /> : <PlusIcon size={15} />}
           </button>
         ) : (
-          <ConfigButton ref={buttonRef} variant={isInProject ? "ghost" : isAsking ? "secondary" : "primary"} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={kind === "asset" && !isInProject ? isAsking : undefined} onClick={press}>
+          <ConfigButton ref={buttonRef} data-studio-focus="add" variant={isInProject ? "ghost" : isAsking ? "secondary" : "primary"} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={kind === "asset" && !isInProject ? isAsking : undefined} onClick={press}>
             {isInProject ? <CheckIcon /> : <PlusIcon />}{t(isInProject ? "studio.inProject" : "studio.add")}
           </ConfigButton>
         )}

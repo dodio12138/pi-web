@@ -153,6 +153,25 @@ export async function approveSource({ studioRoot, sourceId, libraryId, projectId
   });
 }
 
+/** What may publish to a library that all projects share, the oldest first. */
+export const ownSources = (sources: readonly Source[]) => sources.filter(({ type, allow }) => type === "local" && allow.includes("publish")).sort((a, b) => compareCodeUnits(a.changedAt, b.changedAt) || compareCodeUnits(a.sourceId, b.sourceId));
+
+/**
+ * The person's own library, which is made when there is none: one that all
+ * projects share, with a source on this machine (M5-ADR-0070). Two that ask at
+ * the same time get the same. Not when every approval was withdrawn: whoever
+ * did that did not want anything published.
+ */
+export async function ownSource(studioRoot: string): Promise<Source> {
+  const { entries } = await sourceLog.change(studioRoot, SOURCES, (before) => {
+    const sources = sourcesOf(before);
+    if (ownSources(sources).length > 0) return null;
+    if (sources.some(({ type, status }) => type === "local" && status === "withdrawn")) throw denied("The approval to publish to the shared library was withdrawn. Approve a source again: studio source approve");
+    return { change: { eventId: createId("event"), recordedAt: new Date().toISOString(), action: "approve", sourceId: createId("source"), libraryId: createId("library"), type: "local", allow: ["lifecycle", "publish"] } };
+  });
+  return ownSources(sourcesOf(entries))[0];
+}
+
 /** A source whose releases an export holds (M2-ADR-0033). */
 export interface ImportedSource {
   sourceId: StudioId<"source">;

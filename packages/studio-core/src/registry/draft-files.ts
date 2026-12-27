@@ -10,11 +10,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { compareCodeUnits } from "#protocol/canonical.ts";
 import { StudioError } from "#protocol/errors.ts";
 import { assertSupportedPlatform, withFileInsideRoot } from "#protocol/fs-path.ts";
-import { exclusionRule, holdsPrivateKey, isSecretName } from "#protocol/file-names.ts";
+import { exclusionRule, isSecretName } from "#protocol/file-names.ts";
 import type { TreeEntry } from "#protocol/manifest.ts";
 import { pathSetIssues, relativePathProblem, type PathEntry } from "#protocol/path.ts";
 import type { BlobDigest } from "#protocol/schema/common.ts";
-import { fileError } from "#storage/files.ts";
+import { type Mark, type OwnWords, REFUSED_TEXT, textScan } from "#registry/text-scan.ts";
+import { codeOf, fileError } from "#storage/files.ts";
 
 export const DRAFT_MANIFEST = "resource.yaml";
 
@@ -52,14 +53,31 @@ export interface DraftFiles {
   paths: { files: ReadonlySet<string>; directories: ReadonlySet<string> } | null;
   /** The bytes of resource.yaml, or null when it is missing or refused. */
   manifest: Uint8Array | null;
+  /** What could be read, also when something keeps it from being a tree. */
+  read: readonly TreeEntry[];
   problems: Finding[];
+  /** For a person to look at. */
+  remarks: Finding[];
   exclusions: Finding[];
 }
 
-const CHUNK_BYTES = 256 * 1024;
+/** How to read a directory that is no draft of its own (M5-ADR-0070). */
+export interface Picking {
+  /** Only these files and folders; "" is all of it. The directory's own path has no link in it then. */
+  paths: readonly string[];
+  /** What Git ignores, in the same form as `paths`: left out, unless it was picked itself. */
+  ignored?: ReadonlySet<string>;
+  /** Also says where these words stand. */
+  own?: OwnWords;
+}
+export interface ReadingOptions {
+  /** A directory made of a release's tree, which has no resource.yaml. */
+  isPublished?: boolean;
+  pick?: Picking;
+  signal?: AbortSignal;
+}
 
-/** Longer than any header above, so one cut by a chunk border is still seen. */
-const PRIVATE_KEY_OVERLAP = 128;
+const CHUNK_BYTES = 256 * 1024;
 
 /** The draft changed while it was being read: neither its old nor its new state. */
 export const draftChanged = (cause?: unknown) =>
@@ -112,7 +130,11 @@ async function namesIn(absolute: string, limit: number): Promise<{ name: string;
   return names.sort((a, b) => compareCodeUnits(a.name, b.name));
 }
 
-async function listDraft(root: string, limits: DraftLimits): Promise<Listing> {
+/** Without those that stand below another one. */
+const topmost = (paths: readonly string[]) => [...new Set(paths)].sort(compareCodeUnits).filter((path) => !paths.some((other) => path.startsWith(`${other}/`)));
+const assertGoesOn = (signal?: AbortSignal) => { if (signal?.aborted) throw new StudioError("CANCELLED", { reason: "requested" }); };
+
+async function listDraft(root: string, limits: DraftLimits, { pick, signal }: ReadingOptions = {}): Promise<Listing> {
   const listing: Listing = { files: new Map(), directories: new Map(), emptyDirectories: [], problems: [], exclusions: [], complete: true };
   let count = 0;
 
@@ -131,7 +153,27 @@ async function listDraft(root: string, limits: DraftLimits): Promise<Listing> {
     return path !== DRAFT_MANIFEST && stat.size > limits.maxFileBytes ? "file.tooLarge" : null;
   };
 
+  /** One entry with all below it. False when nothing of it will be in the package. */
+  const take = async (path: string, name: string, isUtf8: boolean): Promise<boolean> => {
+    const excluded = exclusionRule(name) ?? (pick?.ignored?.has(path) && !pick.paths.includes(path) ? "exclude.gitIgnored" : null);
+    if (excluded) {
+      listing.exclusions.push({ path, rule: excluded });
+      return false;
+    }
+    const stat = await statInDraft(join(root, path));
+    const rule = stat ? refusal(path, name, isUtf8, stat) : "file.unreadable";
+    if (!stat || rule) listing.problems.push({ path, rule: rule ?? "file.unreadable" });
+    else if (stat.isDirectory()) await visit(path);
+    else {
+      listing.files.set(path, stat);
+      if (path === DRAFT_MANIFEST) listing.exclusions.push({ path, rule: "exclude.manifestSource" });
+      return path !== DRAFT_MANIFEST;
+    }
+    return true;
+  };
+
   const visit = async (directory: string): Promise<void> => {
+    assertGoesOn(signal);
     const absolute = join(root, directory);
     const before = await statInDraft(absolute);
     let names;
@@ -154,30 +196,35 @@ async function listDraft(root: string, limits: DraftLimits): Promise<Listing> {
     listing.directories.set(directory, after);
     let kept = 0;
     for (const { name, isUtf8 } of names) {
-      const path = directory === "" ? name : `${directory}/${name}`;
-      const excluded = exclusionRule(name);
-      if (excluded) {
-        listing.exclusions.push({ path, rule: excluded });
-        continue;
-      }
-      const stat = await statInDraft(join(root, path));
-      const rule = stat ? refusal(path, name, isUtf8, stat) : "file.unreadable";
-      if (!stat || rule) {
-        kept += 1;
-        listing.problems.push({ path, rule: rule ?? "file.unreadable" });
-      } else if (stat.isDirectory()) {
-        kept += 1;
-        await visit(path);
-        if (!listing.complete) return;
-      } else {
-        listing.files.set(path, stat);
-        if (path === DRAFT_MANIFEST) listing.exclusions.push({ path, rule: "exclude.manifestSource" });
-        else kept += 1;
-      }
+      if (await take(directory === "" ? name : `${directory}/${name}`, name, isUtf8)) kept += 1;
+      if (!listing.complete) return;
     }
     if (kept === 0 && directory !== "") listing.emptyDirectories.push(directory);
   };
-  await visit("");
+  /** The folders on the way to it count like those that are walked through. */
+  const takePicked = async (path: string): Promise<void> => {
+    const unsafe = relativePathProblem(path);
+    if (unsafe) return void listing.problems.push({ path, rule: unsafe });
+    const names = path.split("/");
+    for (let depth = 0; depth < names.length; depth += 1) {
+      const folder = names.slice(0, depth).join("/");
+      if (listing.directories.has(folder)) continue;
+      const name = names[depth - 1] ?? "";
+      const stat = await lstat(join(root, folder), { bigint: true }).catch((error: unknown) => { if (codeOf(error) !== "ENOENT") throw lostEntry(error); return null; });
+      const rule = !stat ? "file.missing" : depth === 0 ? null : exclusionRule(name) ?? refusal(folder, name, true, stat) ?? (stat.isDirectory() ? null : "file.missing");
+      if (rule) return void listing.problems.push({ path, rule });
+      listing.directories.set(folder, stat!);
+    }
+    if (await lstat(join(root, path)).then(() => false, (error: unknown) => codeOf(error) === "ENOENT")) return void listing.problems.push({ path, rule: "file.missing" });
+    if (count >= limits.maxEntries) {
+      listing.complete = false;
+      return void listing.problems.push({ path: "", rule: "draft.tooManyEntries" });
+    }
+    count += 1;
+    await take(path, names.at(-1)!, true);
+  };
+  if (!pick || pick.paths.includes("")) await visit("");
+  else for (const path of topmost(pick.paths)) await takePicked(path);
   return listing;
 }
 
@@ -198,12 +245,12 @@ function isSameState(a: Listing, b: Listing): boolean {
 const CLOCK_TICK_MS = 20;
 
 /** A listing in which any later change to a file is certain to show as a new ctime. */
-async function settledListing(root: string, limits: DraftLimits): Promise<Listing> {
-  const listing = await listDraft(root, limits);
+async function settledListing(root: string, limits: DraftLimits, options: ReadingOptions): Promise<Listing> {
+  const listing = await listDraft(root, limits, options);
   const recent = BigInt(Date.now() - CLOCK_TICK_MS) * BigInt(1_000_000);
   if (![...listing.files.values()].some((stat) => stat.ctimeNs > recent)) return listing;
   await delay(CLOCK_TICK_MS);
-  return listDraft(root, limits);
+  return listDraft(root, limits, options);
 }
 
 /** The bytes of an open file from its start, in chunks the receiver may keep. Reads one byte past the expected size, to notice growth. */
@@ -241,30 +288,13 @@ async function readListed(root: string, path: string, listed: BigIntStats, onChu
   }
 }
 
-/** Finds a private key's header in a stream of chunks. */
-function privateKeyScan() {
-  let tail: Uint8Array = new Uint8Array();
-  let found = false;
-  return {
-    add(chunk: Uint8Array) {
-      if (found) return;
-      const window = Buffer.concat([tail, chunk]);
-      found = holdsPrivateKey(window);
-      tail = window.subarray(-PRIVATE_KEY_OVERLAP);
-    },
-    get found() {
-      return found;
-    },
-  };
-}
-
 /**
  * Lists and hashes a draft. Every file is stated before and after the whole
  * read, and nothing may differ, so all of it existed together at one moment.
  * Throws PLAN_STALE otherwise; problems of the draft itself are returned.
- * `isPublished`: a directory made of a release's tree, which has no resource.yaml.
  */
-export async function readDraftFiles(directory: string, limits: DraftLimits, { isPublished = false } = {}): Promise<DraftFiles> {
+export async function readDraftFiles(directory: string, limits: DraftLimits, options: ReadingOptions = {}): Promise<DraftFiles> {
+  const { isPublished = false, pick, signal } = options;
   assertSupportedPlatform();
   let root: string;
   try {
@@ -274,18 +304,29 @@ export async function readDraftFiles(directory: string, limits: DraftLimits, { i
   } catch (error) {
     throw error instanceof StudioError ? error : new StudioError("NOT_FOUND_OR_DENIED", {}, { cause: error });
   }
+  // A folder of a project was looked at before, and has become a link since.
+  if (pick && root !== directory) throw draftChanged();
 
-  const listing = await settledListing(root, limits);
+  const listing = await settledListing(root, limits, options);
   const { exclusions, emptyDirectories } = listing;
   const problems = [...listing.problems];
+  const remarks: Finding[] = [];
+  const read: TreeEntry[] = emptyDirectories.map((path) => ({ type: "directory", path }));
+  /** One that was published once stays readable, whatever is refused by now. */
+  const note = (path: string, marks: Mark[]) => {
+    for (const mark of marks) {
+      if (!REFUSED_TEXT.has(mark.rule)) remarks.push({ path, ...mark });
+      else if (!isPublished || mark.rule === "secret.privateKey") problems.push({ path, ...mark });
+    }
+  };
   const files = new Set([...listing.files.keys()].filter((path) => path !== DRAFT_MANIFEST));
-  const result = (entries: TreeEntry[] | null, manifest: Uint8Array | null): DraftFiles => {
-    const byPath = (a: Finding, b: Finding) => compareCodeUnits(a.path, b.path) || compareCodeUnits(a.rule, b.rule);
+  const result = (isWhole: boolean, manifest: Uint8Array | null): DraftFiles => {
+    const byPath = (a: Finding, b: Finding) => compareCodeUnits(a.path, b.path) || compareCodeUnits(a.rule, b.rule) || (a.line ?? 0) - (b.line ?? 0);
     const paths = listing.complete ? { files, directories: new Set(listing.directories.keys()) } : null;
-    return { entries, paths, manifest, problems: problems.sort(byPath), exclusions: exclusions.sort(byPath) };
+    return { entries: isWhole ? read : null, read, paths, manifest, remarks: remarks.sort(byPath), problems: problems.sort(byPath), exclusions: exclusions.sort(byPath) };
   };
   // The rest of the draft is unknown, so nothing more can be said about it.
-  if (!listing.complete) return result(null, null);
+  if (!listing.complete) return result(false, null);
 
   const source = listing.files.get(DRAFT_MANIFEST);
   const content = [...listing.files].filter(([path]) => files.has(path));
@@ -293,12 +334,12 @@ export async function readDraftFiles(directory: string, limits: DraftLimits, { i
   if (source && source.size > limits.maxManifestBytes) problems.push({ path: DRAFT_MANIFEST, rule: "input.tooLarge" });
   else if (source) {
     const chunks: Uint8Array[] = [];
-    const keys = privateKeyScan();
-    if (await readListed(root, DRAFT_MANIFEST, source, (chunk) => { chunks.push(chunk); keys.add(chunk); })) manifest = Buffer.concat(chunks);
+    const scan = textScan(pick?.own);
+    if (await readListed(root, DRAFT_MANIFEST, source, (chunk) => { chunks.push(chunk); scan.add(chunk); })) manifest = Buffer.concat(chunks);
     else problems.push({ path: DRAFT_MANIFEST, rule: "file.unreadable" });
     // What it says is published too, in the manifest.
-    if (keys.found) problems.push({ path: DRAFT_MANIFEST, rule: "secret.privateKey" });
-  } else if (!isPublished && !problems.some((problem) => problem.path === DRAFT_MANIFEST)) problems.push({ path: DRAFT_MANIFEST, rule: "draft.manifestMissing" });
+    note(DRAFT_MANIFEST, scan.marks());
+  } else if (!isPublished && !pick && !problems.some((problem) => problem.path === DRAFT_MANIFEST)) problems.push({ path: DRAFT_MANIFEST, rule: "draft.manifestMissing" });
 
   const paths: PathEntry[] = [
     ...content.map(([path]) => ({ path, type: "file" as const })),
@@ -309,23 +350,22 @@ export async function readDraftFiles(directory: string, limits: DraftLimits, { i
   const total = content.reduce((sum, [, stat]) => sum + Number(stat.size), 0);
   if (total > limits.maxTotalBytes) {
     problems.push({ path: "", rule: "draft.tooLarge" });
-    return result(null, manifest);
+    return result(false, manifest);
   }
 
-  const entries: TreeEntry[] = emptyDirectories.map((path) => ({ type: "directory", path }));
   for (const [path, stat] of content) {
     const hash = createHash("sha256");
-    const keys = privateKeyScan();
-    if (!await readListed(root, path, stat, (chunk) => { hash.update(chunk); keys.add(chunk); })) {
+    const scan = textScan(pick?.own);
+    if (!await readListed(root, path, stat, (chunk) => { assertGoesOn(signal); hash.update(chunk); scan.add(chunk); })) {
       problems.push({ path, rule: "file.unreadable" });
       continue;
     }
-    if (keys.found) problems.push({ path, rule: "secret.privateKey" });
-    entries.push({
+    note(path, scan.marks());
+    read.push({
       type: "file", path, blobDigest: `sha256:${hash.digest("hex")}` as BlobDigest, sizeBytes: Number(stat.size), executable: (Number(stat.mode) & 0o100) !== 0,
     });
   }
 
-  if (!isSameState(listing, await listDraft(root, limits))) throw draftChanged();
-  return result(problems.length === 0 ? entries : null, manifest);
+  if (!isSameState(listing, await listDraft(root, limits, options))) throw draftChanged();
+  return result(problems.length === 0, manifest);
 }

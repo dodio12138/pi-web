@@ -28,7 +28,7 @@ const FrontMatterSchema = Type.Object({
   description: Type.Optional(withRule(ResourceManifestSchema.properties.metadata.properties.description, "text.blank", isNotBlank)),
   license: Type.Optional(withRule(LabelSchema, "text.blank", isNotBlank)),
 });
-type FrontMatter = Static<typeof FrontMatterSchema>;
+export type FrontMatter = Static<typeof FrontMatterSchema>;
 const frontMatterValidator = Compile(FrontMatterSchema);
 
 /** The data between the `---` lines, which are where Pi's reader finds them: it is what will load the Skill. */
@@ -49,24 +49,64 @@ function decodeFrontMatter(bytes: Uint8Array): unknown {
   }
 }
 
-/** What SKILL.md says about itself, and why the rest of it counts as not said. */
-async function readSkill(root: string): Promise<{ said: FrontMatter; problems: Finding[] }> {
+type Read = { said: FrontMatter; problems: Finding[] };
+/** What a SKILL.md says about itself, and why the rest of it counts as not said. */
+export function skillWords(bytes: Uint8Array): Read {
   const problemsOf = (issues: Omit<Finding, "path">[]) => issues.map((issue) => ({ path: SKILL_FILE, ...issue }));
   try {
-    const fields = decodeFrontMatter(await readFileInsideRoot(root, SKILL_FILE, DEFAULT_DECODE_LIMITS.maxBytes, { refuseHardLinks: true }));
+    const fields = decodeFrontMatter(bytes);
     if (frontMatterValidator.Check(fields)) return { said: fields as FrontMatter, problems: [] };
     const issues = schemaIssues(frontMatterValidator.Errors(fields));
     const isSaid = ([field]: [string, unknown]) => !issues.some(({ pointer }) => pointer === "" || pointer === `/${field}`);
     return { said: Object.fromEntries(Object.entries(fields ?? {}).filter(isSaid)), problems: problemsOf(issues) };
   } catch (error) {
+    if (!(error instanceof StudioError) || error.code !== "INVALID_SCHEMA") throw error;
+    return { said: {}, problems: problemsOf((error as StudioError<"INVALID_SCHEMA">).details.issues) };
+  }
+}
+async function readSkill(root: string): Promise<Read> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await readFileInsideRoot(root, SKILL_FILE, DEFAULT_DECODE_LIMITS.maxBytes, { refuseHardLinks: true });
+  } catch (error) {
     if (!(error instanceof StudioError)) throw error;
-    if (error.code === "INVALID_SCHEMA") return { said: {}, problems: problemsOf((error as StudioError<"INVALID_SCHEMA">).details.issues) };
+    if (error.code === "INVALID_SCHEMA") return { said: {}, problems: (error as StudioError<"INVALID_SCHEMA">).details.issues.map((issue) => ({ path: SKILL_FILE, ...issue })) };
     throw isReplaced(error) && !error.retryable ? new StudioError(error.code, error.details, { message: "SKILL.md cannot be read: it is a link, has another name elsewhere, or access to it is not allowed.", cause: error }) : error;
   }
+  return skillWords(bytes);
 }
 
 /** Empty when nothing of the text can be in a slug. A letter with an accent stays, without it. */
 const slugOf = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-/, "").slice(0, 64).replace(/-$/, "");
+
+interface Described {
+  kind?: ResourceKind;
+  entry?: string;
+  name: string;
+  /** Empty when nothing gives one. */
+  slug: string;
+  description?: string;
+  license: Pick<ResourceManifest["license"], "expression" | "file">;
+  /** The words of SKILL.md alone. */
+  said: FrontMatter;
+  /** Why something in SKILL.md counts as not said. */
+  problems: Finding[];
+}
+/** What a directory says about itself. `files`: the names of those in it that count. `folder`: its name. */
+export async function describeFiles(root: string, files: readonly string[], folder: string, given: Partial<Pick<Described, "kind" | "entry" | "name" | "slug" | "description">> = {}): Promise<Described> {
+  const { said, problems } = files.includes(SKILL_FILE) ? await readSkill(root) : { said: {} as FrontMatter, problems: [] };
+  const kinds = RESOURCE_KINDS.filter((candidate) => files.some((file) => file === MAIN_ENTRY[candidate]));
+  const kind = given.kind ?? (kinds.length === 1 ? kinds[0] : undefined);
+  const name = given.name ?? said.name ?? folder;
+  const licenseFiles = files.filter((file) => LICENSE_FILE.test(file));
+  return {
+    kind, name, said, problems,
+    entry: given.entry ?? (kind && MAIN_ENTRY[kind]) ?? (kind === "knowledge" && files.includes("index.md") ? "index.md" : undefined),
+    slug: given.slug ?? (slugOf(name) || slugOf(folder)),
+    description: given.description ?? said.description,
+    license: { ...(said.license === undefined ? {} : { expression: said.license }), ...(licenseFiles.length === 1 ? { file: licenseFiles[0] } : {}) },
+  };
+}
 
 export interface NewDraftOptions {
   /** An existing directory. Only resource.yaml is added to it. */
@@ -111,21 +151,13 @@ export async function createDraft({ directory, libraryId, ...given }: NewDraftOp
   // Whatever it is, even a link or damaged: its identity may be in use.
   if (await lstat(join(root, DRAFT_MANIFEST)).catch(() => null)) throw alreadyThere(DRAFT_MANIFEST);
 
-  const { said, problems } = files.includes(SKILL_FILE) ? await readSkill(root) : { said: {} as FrontMatter, problems: [] };
-  const kinds = RESOURCE_KINDS.filter((candidate) => files.some((file) => file === MAIN_ENTRY[candidate]));
-  const kind = given.kind ?? (kinds.length === 1 ? kinds[0] : undefined);
-  const entry = given.entry ?? (kind && MAIN_ENTRY[kind]) ?? (kind === "knowledge" && files.includes("index.md") ? "index.md" : undefined);
-  const name = given.name ?? said.name ?? basename(root);
-  const slug = given.slug ?? (slugOf(name) || slugOf(basename(root)));
-  const description = given.description ?? said.description;
+  const { kind, entry, name, slug, description, license: terms, problems } = await describeFiles(root, files, basename(root), given);
   if (!kind || !entry || !slug || !description) {
     // Without a kind nobody can tell whether it needs an entry.
     const missing = [!kind && "kind", kind && !entry && "entry", !slug && "slug", !description && "description"] as const;
     return { created: false, missing: missing.filter((option) => typeof option === "string"), problems };
   }
 
-  const licenseFiles = files.filter((file) => LICENSE_FILE.test(file));
-  const terms = { ...(said.license === undefined ? {} : { expression: said.license }), ...(licenseFiles.length === 1 ? { file: licenseFiles[0] } : {}) };
   const manifest: Omit<ResourceManifest, "treeDigest"> = {
     schemaVersion: 1,
     identity: { libraryId, resourceId: createId("resource"), slug },

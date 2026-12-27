@@ -33,6 +33,7 @@ const ATTEMPT_READERS = {
   readAttempt: (of) => execution.readAttempt(of), giveUpAttempt: (of) => execution.giveUpAttempt(of), "giveUpAttempt, a preview": (of) => execution.giveUpAttempt({ ...of, apply: false }), "giveUpAttempt, by its word": (of) => execution.giveUpAttempt({ ...of, processesGone: true }),
   readRun: (of) => execution.readRun(of), previewRun: (of) => execution.previewRun({ ...of, host: fakeHost([]), model: "one" }), startRun: (of) => execution.startRun({ ...of, host: fakeHost([]), model: "one", runner: "/none" }), stopAttempt: (of) => execution.stopAttempt(of), "stopAttempt, a preview": (of) => execution.stopAttempt({ ...of, apply: false }),
   collectResult: (of) => execution.collectResult(of), "collectResult, a preview": (of) => execution.collectResult({ ...of, apply: false }), readChanges: (of) => execution.readChanges(of), "readChanges, one file": (of) => execution.readChanges({ ...of, path: "project.yaml" }),
+  listResultFolder: (of) => execution.listResultFolder(of, ""), withResultFiles: (of) => execution.withResultFiles({ ...of, folder: "a", paths: ["src"] }, () => assert.fail("given to somebody else")),
   readReview: (of) => execution.readReview(of), previewMerge: (of) => execution.previewMerge(of), checkResult: (of) => execution.checkResult({ ...of, digest: "x" }), "checkResult, a preview": (of) => execution.checkResult({ ...of, digest: "x", apply: false }),
   judgeCriterion: (of) => execution.judgeCriterion({ ...of, digest: "x", criterionId: "tests", isPassed: true }), acceptResult: (of) => execution.acceptResult({ ...of, digest: "x", revision: 1 }), "acceptResult, a preview": (of) => execution.acceptResult({ ...of, digest: "x", revision: 1, apply: false }),
   sendBack: (of) => execution.sendBack({ ...of, digest: "x", revision: 1, note: "n", goesOn: true }), takeUpResult: (of) => execution.takeUpResult({ ...of, digest: "x", revision: 1 }),
@@ -60,7 +61,7 @@ const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree
 /** Of a whole project, or of no Studio at all. */
 const OTHERS = ["createTask", "doOnce", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "orderTasks", "readOverview", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];
 /** Know nothing of any Studio. */
-const PURE = ["marksOf", "shownText", "textOf", "waitsForPerson", "wordsOf"];
+const PURE = ["listProjectFolder", "marksOf", "patchBetween", "projectPlace", "shownText", "textOf", "waitsForPerson", "wordsOf"];
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
 
 test("ST-401: no function and no command is missing from the table", async () => {

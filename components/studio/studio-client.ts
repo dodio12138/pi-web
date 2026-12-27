@@ -3,13 +3,14 @@ import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from 
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
 import type { TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
+import type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, KeepQuery } from "@/lib/studio-keep";
 import type { ContextAnswer, ContextEntry, NoteAnswer, NoteFarewell, NoteRequest, Trial, ViewOf } from "@/lib/studio-context-child";
 import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 
 // Every request of the Studio tab and its settings (docs/agents/studio.md).
 // Types only from studio-core: its code belongs to the server.
 
-export type { ViewOf };
+export type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, ViewOf };
 export type { TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
 export type TaskContent = TaskDetail["content"];
 export type { BindingOverview, FileOperation, FoundResource, ProjectOverview, ProjectPlan, SearchReport };
@@ -155,6 +156,15 @@ export const taskApi = {
   plan: (cwd: string, plan: { task: string; revision: number; model: string }, signal: AbortSignal) => tasks<TaskPlan>(cwd, { action: "plan", ...plan }, signal),
   upgrade: (cwd: string) => tasks<TaskUpgrade>(cwd, { action: "upgrade", apply: true }),
   order: (cwd: string, order: TaskOrder) => post<TaskDone>("tasks", { cwd, ...order }),
+};
+
+const library = <T>(cwd: string, body: KeepQuery | KeepOrder, signal?: AbortSignal) => post<T>("library", { cwd, ...body }, signal);
+/** From the project into the library. `attempt`: of its accepted result, instead of the folder. */
+export const keepApi = {
+  folder: (cwd: string, attempt: string | undefined, folder: string, signal: AbortSignal) => library<KeepFolder>(cwd, { action: "folder", attempt, folder }, signal),
+  look: (cwd: string, query: Omit<Extract<KeepQuery, { action: "look" }>, "action">, signal: AbortSignal) => library<KeepLook>(cwd, { action: "look", ...query }, signal),
+  file: (cwd: string, query: Omit<Extract<KeepQuery, { action: "file" }>, "action">) => library<KeepFile>(cwd, { action: "file", ...query }),
+  publish: (cwd: string, order: KeepOrder) => library<KeepDone>(cwd, order),
 };
 
 const choicesBody = (choices: Choices): { choices?: ConflictChoices } => {

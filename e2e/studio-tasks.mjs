@@ -129,6 +129,22 @@ export async function tasksPath({ page, base, folder, requests, tabTo, browser }
   await said("Merged into main");
   assert.equal(await page.getByRole("button", { name: "Studio", exact: true }).count(), 1, "nothing waits any more");
 
+  // Something of it for the library: as it was accepted, whatever the folder holds by now.
+  writeFileSync(join(folder, "hello.txt"), "Later.\n");
+  await press(button("Keep something of this…"));
+  await panel.getByRole("checkbox", { name: "hello.txt", exact: true, checked: true }).waitFor();
+  await press(button("Next"));
+  await press(button("Knowledge"));
+  await press(panel.getByLabel("What it is for"), "g");
+  await page.keyboard.type("reets in the morning");
+  await press(button("Put in the library").and(page.locator('[aria-busy="false"], :not([aria-busy])')));
+  await button("Add to project").waitFor();
+  await panel.getByRole("button", { name: /^hello\.txt/ }).click();
+  await panel.locator(".studio-code", { hasText: "Good morning!" }).waitFor();
+  assert.equal(readFileSync(join(folder, "hello.txt"), "utf8"), "Later.\n");
+  git("checkout", "--quiet", "hello.txt");
+  await button("Back").click();
+
   // The same on a phone, in the pixel skin and in Chinese, by touch.
   const context = await browser.newContext({ viewport: { width: 360, height: 740 }, locale: "zh-CN", hasTouch: true, isMobile: true, reducedMotion: "reduce" });
   await context.addInitScript(() => { localStorage.setItem("pi-skin", "pixel"); localStorage.setItem("pi-theme", "starward"); });

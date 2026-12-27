@@ -38,8 +38,8 @@ function useDetail(cwd: string, row: TaskRow) {
   return { detail, error, load };
 }
 
-export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, onEdit, onStart, onFocus }: {
-  cwd: string; row: TaskRow; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; onFocus: (name: string) => void;
+export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, onEdit, onStart, onKeep, onFocus }: {
+  cwd: string; row: TaskRow; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; /** Something of what was accepted goes into the library. */ onKeep: (attempt: string) => void; onFocus: (name: string) => void;
 }) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -91,7 +91,9 @@ export function StudioTaskPage({ cwd, row: known, questions, isShown, onBack, on
           : <TaskWords content={detail.content} hasHeading />)}
       </Scroller>
       {open === "sendBack" && review ? <SendBack cwd={cwd} row={row} review={review} orders={orders} onClose={() => { setAsked(null); onFocus("send-back"); }} onSent={() => { setAsked(null); onFocus("back"); }} />
-        : !isOver && detail && <TaskFooter row={row} detail={detail} orders={orders} canSendBack={canSendBack} attempt={attempt} onEdit={onEdit} onStart={onStart} onSendBack={() => setAsked("sendBack")} onFocus={onFocus} />}
+        : moment === "accepted" && review?.digest ? (
+          <footer className="studio-footer"><div className="studio-width"><div className="studio-footer-buttons"><ConfigButton data-studio-focus="put-task" onClick={() => onKeep(review.attempt)}>{t("studio.put.keepOf")}</ConfigButton></div></div></footer>
+        ) : !isOver && detail && <TaskFooter row={row} detail={detail} orders={orders} canSendBack={canSendBack} attempt={attempt} onEdit={onEdit} onStart={onStart} onSendBack={() => setAsked("sendBack")} onFocus={onFocus} />}
       <SidebarMenu open={menu !== null} anchor={menu?.anchor ?? null} sheet={isMobile} ariaLabel={t("sidebar.moreActions")} title={row.title} items={items} cancelLabel={t("sidebar.cancel")} onClose={() => setMenu(null)} returnFocusTo={menu?.opener ?? null} width={220} />
     </div>
   );

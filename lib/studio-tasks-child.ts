@@ -1,7 +1,7 @@
-// Studio's tasks, in a process of its own beside the server (fork only,
-// M4-ADR-0068). lib/studio-tasks.ts starts it and talks to it over Node's
-// channel: { id, request } comes in, { id, code, text } goes out, where 0 is an
-// answer and 3 Studio's public error. It ends when the channel does.
+// Studio's tasks, and what goes from a project into the library (M5-ADR-0070), in
+// a process of its own beside the server (fork only, M4-ADR-0068). lib/studio-tasks.ts starts it and talks to it over Node's
+// channel: { id, request } comes in, or { cancel: id } for one that nobody waits
+// for any more, and { id, code, text } goes out, where 0 is an answer and 3 Studio's public error. It ends when the channel does.
 //
 // It runs as it stands while developing, by Node's own type stripping, and as
 // .next/server/studio-tasks.js in a build. So it imports relative files with
@@ -22,6 +22,10 @@ import {
 import { openDiskStore } from "../packages/studio-core/src/registry/index.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { logOf } from "./studio-child-log.ts";
+// @ts-expect-error TS5097: Node needs the extension.
+import { type KeepRequest, isKeepRequest, keepWork } from "./studio-keep.ts";
+// @ts-expect-error TS5097: Node needs the extension.
+import { seen, seenName } from "./studio-seen.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { type Moment, isMoving, isWaiting, momentOf } from "./studio-task-moments.ts";
 
@@ -158,9 +162,6 @@ export interface TaskMerge extends Pick<MergePreview, "status" | "conflicts" | "
 export type TaskDone = { /** It was done before, or somebody is at it: see `view`. */ isRepeated: boolean; view: TasksView; revision?: number; driving?: Driving["status"]; status?: string };
 export interface TaskUpgrade { status: "changed" | "unchanged"; from: number; to: number; backup: string | null }
 
-/** As `studio` shows names and contents: whatever cannot be seen gets its number. */
-const seen = (text: string) => text.replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}]/gu, (character) => (character === "\n" || character === "\t" ? character : `⟦U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`));
-const seenName = (name: string) => seen(name).replaceAll("\n", "⟦U+000A⟧").replaceAll("\t", "⟦U+0009⟧");
 const mergeOf = (commit: string) => `git merge --no-ff ${commit}`;
 const hidden = () => new StudioError("NOT_FOUND_OR_DENIED", {});
 
@@ -371,7 +372,8 @@ async function upgrade({ studioRoot }: At, apply: boolean): Promise<TaskUpgrade>
   return { status, from, to: latest, backup: backup && `${BACKUPS}/${basename(backup)}` };
 }
 
-async function work(request: TaskRequest): Promise<object> {
+async function work(request: TaskRequest | KeepRequest, signal: AbortSignal): Promise<object> {
+  if (isKeepRequest(request)) return keepWork(request, signal);
   if ("request" in request) return order(request);
   switch (request.action) {
     case "list": return list(request);
@@ -386,16 +388,22 @@ async function work(request: TaskRequest): Promise<object> {
 
 let pending = 0;
 const leave = () => { if (!process.connected && pending === 0 && working === 0) process.exit(0); };
-process.on("message", ({ id, request }: { id: number; request: TaskRequest }) => {
+/** What somebody still waits for, by its number. */
+const asked = new Map<number, AbortController>();
+process.on("message", (message: { id: number; request: TaskRequest | KeepRequest } | { cancel: number }) => {
+  if ("cancel" in message) return asked.get(message.cancel)?.abort();
+  const { id, request } = message;
+  const own = new AbortController();
+  asked.set(id, own);
   pending += 1;
-  void work(request).then(
+  void work(request, own.signal).then(
     (answer) => say({ id, code: 0, text: JSON.stringify(answer) }),
     (error: unknown) => {
       const known = toStudioError(error);
       if (known.code === "UNKNOWN" || known.code === "INTEGRITY_FAILED") logOf(error);
       say({ id, code: 3, text: JSON.stringify(known.toPublic()) });
     },
-  ).finally(() => { pending -= 1; leave(); });
+  ).finally(() => { asked.delete(id); pending -= 1; leave(); });
 });
 /** What a person has decided is still brought to its end, and a check is stopped. */
 const LAST_WORDS_MS = 120_000;

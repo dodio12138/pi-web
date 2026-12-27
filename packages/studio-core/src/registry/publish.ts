@@ -5,10 +5,11 @@ import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { createId, isId, type StudioId } from "#protocol/ids.ts";
 import type { ReleaseRecord } from "#protocol/manifest.ts";
+import { assertOutsideAttempt } from "#protocol/person.ts";
 import { CATALOG_PATH, releaseLog, releasesOf, resourcesWithSlug } from "#registry/catalog.ts";
 import { storeDraft, type ContentStore } from "#registry/content-store.ts";
 import type { DraftLimits, Finding } from "#registry/draft-files.ts";
-import { validateDraft, type DraftReport, type ValidatedDraft } from "#registry/draft.ts";
+import { validateDraft, type DraftReport, type GivenDraft, type ValidatedDraft } from "#registry/draft.ts";
 import { readResource, type ResourceHistory } from "#registry/lifecycle.ts";
 import { assertSourceMay } from "#registry/sources.ts";
 import type { Lifecycle } from "#resolver/types.ts";
@@ -37,6 +38,8 @@ export interface PublishPreview {
 export interface PublishOptions extends PreviewOptions {
   sourceId: StudioId<"source">;
   store: ContentStore;
+  /** For a directory that is no draft of its own. */
+  given?: GivenDraft;
 }
 export interface PublishResult {
   status: "published" | "identical";
@@ -111,9 +114,10 @@ export async function previewPublish({ draft: directory, studioRoot, sourceId, l
  * when only the record's last step is left. One withdrawn within that step
  * comes too late (M1-ADR-0024).
  */
-export async function publishDraft({ draft: directory, studioRoot, sourceId, store, limits }: PublishOptions): Promise<PublishResult> {
+export async function publishDraft({ draft: directory, studioRoot, sourceId, store, limits, given }: PublishOptions): Promise<PublishResult> {
+  assertOutsideAttempt();
   assertSourceId(sourceId);
-  const report = await validateDraft(directory, limits);
+  const report = await validateDraft(directory, limits, given);
   if (!report.ok) throw report.error;
   const { draft, exclusions, warnings } = report;
   const { manifest, revisionDigest } = draft;

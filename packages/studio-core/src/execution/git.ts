@@ -91,10 +91,10 @@ export async function withoutFilters(folder: string, env: Record<string, string>
 }
 export const withSettings = (settings: readonly (readonly [string, string])[]): Record<string, string> =>
   Object.fromEntries([["GIT_CONFIG_COUNT", String(settings.length)], ...settings.flatMap(([name, value], at) => [[`GIT_CONFIG_KEY_${at}`, name], [`GIT_CONFIG_VALUE_${at}`, value]])]);
-/** Every file by its name. `all`: those below an ignored folder, too, instead of the folder. Git would ask a Git of its own about what is changed inside of a submodule, with the filters that are named there, so that is not looked at. */
-export async function changesIn(folder: string, all = false, env: Record<string, string> = {}): Promise<Changes> {
+/** Every file by its name. `all`: those below an ignored folder, too, instead of the folder. `below`: only there, from the top of the work tree. Git would ask a Git of its own about what is changed inside of a submodule, with the filters that are named there, so that is not looked at. */
+export async function changesIn(folder: string, all = false, env: Record<string, string> = {}, below: readonly string[] = []): Promise<Changes> {
   const found: Changes = { changed: [], untracked: [], ignored: [] };
-  for (const entry of inParts(await git(folder, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", `--ignored=${all ? "traditional" : "matching"}`], undefined, undefined, { ...env, ...await withoutFilters(folder, env) }))) {
+  for (const entry of inParts(await git(folder, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", `--ignored=${all ? "traditional" : "matching"}`, ...(below.length > 0 ? ["--", ...below.map((path) => `:(top,literal)${path}`)] : [])], undefined, undefined, { ...env, ...await withoutFilters(folder, env) }))) {
     const kind = entry.startsWith("??") ? "untracked" : entry.startsWith("!!") ? "ignored" : "changed";
     found[kind].push(entry.slice(3));
   }

@@ -24,8 +24,8 @@ export const TASK_LIST: TaskPlace = { task: null, page: "task" };
 /** Asks for a new one, which then gets an ID of its own. */
 export const NEW_TASK: TaskPlace = { task: "new", page: "edit" };
 
-export function StudioTasks({ cwd, place, isShown, onPlace, onFocus, onAnnounce }: {
-  cwd: string; place: TaskPlace; isShown: boolean; onPlace: (place: TaskPlace) => void; onFocus: (name: string | null) => void; onAnnounce: (text: string) => void;
+export function StudioTasks({ cwd, place, isShown, onPlace, onKeep, onFocus, onAnnounce }: {
+  cwd: string; place: TaskPlace; isShown: boolean; onPlace: (place: TaskPlace) => void; onKeep: (attempt: string, title: string) => void; onFocus: (name: string | null) => void; onAnnounce: (text: string) => void;
 }) {
   const { t } = useI18n();
   const { view, error } = useTasks(cwd);
@@ -155,7 +155,7 @@ export function StudioTasks({ cwd, place, isShown, onPlace, onFocus, onAnnounce 
       ) : <Scroller isShown={isShown}>{editError ? <Notice tone="error"><ErrorText error={editError} /></Notice> : <Busy label={t("studio.loading")} />}</Scroller>)}
       {!isListShown && !isEditing && row && (page === "start" && row.moment === "ready"
         ? <StudioTaskStart key={`${row.id} ${row.revision}`} cwd={cwd} row={row} orders={orders} isShown={isShown} onBack={back} onBegun={() => go({ task: row.id, page: "task" }, "back")} />
-        : <StudioTaskPage key={row.id} cwd={cwd} row={row} questions={view.questions.filter(({ task }) => task === row.id)} isShown={isShown} onBack={back} onFocus={onFocus} onEdit={() => go({ task: row.id, page: "edit" }, "write")} onStart={() => go({ task: row.id, page: "start" }, "start")} />)}
+        : <StudioTaskPage key={row.id} cwd={cwd} row={row} questions={view.questions.filter(({ task }) => task === row.id)} isShown={isShown} onBack={back} onKeep={(attempt) => onKeep(attempt, row.title)} onFocus={onFocus} onEdit={() => go({ task: row.id, page: "edit" }, "write")} onStart={() => go({ task: row.id, page: "start" }, "start")} />)}
     </div>
   );
 }

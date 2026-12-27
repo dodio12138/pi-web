@@ -10,6 +10,7 @@ import { FileManageError, resolveManagedDirectory } from "./file-manage";
 import { readSessionHeader, resolveSessionPath } from "./session-reader";
 import { runContext } from "./studio-context";
 import { askStudioTasks, endStudioTasks } from "./studio-tasks";
+import type { KeepOrder, KeepQuery } from "./studio-keep";
 import type { TaskOrder, TaskQuery } from "./studio-tasks-child";
 import { StudioRequestError, studioErrorStatus, type StudioAnswer } from "./studio-http";
 import { isStudioSolverFound, readStudioSettings, studioSolver, writeStudioSettings, type StudioSettings } from "./studio-settings";
@@ -78,6 +79,16 @@ const Said = Type.Optional(Type.String({ minLength: 1, maxLength: 4000 }));
 const task = <Action extends TaskQuery["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, action: Type.Literal(action), ...properties });
 /** What a person decides about a task. `request` is an ID for just this, so that sending it again does it once. */
 const order = <Action extends TaskOrder["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, request: Type.String({ pattern: "^[\\w-]{16,64}$" }), action: Type.Literal(action), ...properties });
+const Picked = Type.Array(Text, { minItems: 1, maxItems: 1000 });
+const FROM = { cwd: Text, attempt: Type.Optional(Id) };
+/** What a release can say is Studio's to check. */
+const KEEP_WORDS = strict({
+  kind: Type.Union([Type.Literal("skill"), Type.Literal("knowledge"), Type.Literal("asset")]), name: Type.String({ maxLength: 256 }), slug: Type.String({ maxLength: 64 }), description: Type.String({ maxLength: 4096 }), version: Type.String({ maxLength: 256 }),
+  entry: Type.String({ maxLength: 1024 }), license: Type.String({ maxLength: 256 }), licenseFile: Type.Union([Text, Type.Null()]),
+});
+const Entries = Type.Unsafe<KeepOrder["entries"]>(Type.Array(Type.Union([
+  strict({ type: Type.Literal("file"), path: Text, blobDigest: Digest, sizeBytes: Type.Integer({ minimum: 0 }), executable: Type.Boolean() }), strict({ type: Type.Literal("directory"), path: Text }),
+]), { minItems: 1, maxItems: 20_000 }));
 const REQUESTS = {
   settings: Compile(strict({
     enabled: Type.Optional(Type.Boolean()),
@@ -107,6 +118,12 @@ const REQUESTS = {
     strict({ cwd: Text, session: HostId, action: Type.Literal("deleteNote"), ...NOTE, expected: Expected }),
   ])),
   apply: Compile(strict({ ...PLAN, digest: Digest })),
+  library: Compile(Type.Union([
+    strict({ ...FROM, action: Type.Literal("folder"), folder: Type.String({ maxLength: 4096 }) }),
+    strict({ ...FROM, action: Type.Literal("look"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Type.Optional(Type.Union([Key, Type.Null()])) }),
+    strict({ ...FROM, action: Type.Literal("file"), path: Text, last: Type.Optional(strict({ resource: Key, version: Type.String({ minLength: 1, maxLength: 256 }), path: Text })) }),
+    strict({ ...FROM, action: Type.Literal("publish"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Id, library: Type.Union([Id, Type.Null()]), isNew: Type.Boolean(), words: KEEP_WORDS, entries: Entries, basis: Digest }),
+  ])),
   tasks: Compile(Type.Union([
     task("list", {}), task("task", { task: Id }), task("changes", { attempt: Id, path: Type.Optional(Text) }), task("output", { attempt: Id, criterion: Id }), task("merge", { attempt: Id }),
     task("plan", { task: Id, revision: Expected, model: Text }), task("upgrade", { apply: Type.Boolean() }),
@@ -372,6 +389,8 @@ export async function studioSession(settings: StudioSettings, body: unknown, sig
 
 // Tasks
 
+const elsewhere = () => new StudioRequestError(409, "DIRTY_CONFLICT", "The tasks of this project belong to the folder in which it is registered.", { issues: [{ pointer: "", rule: "project.elsewhere" }] });
+
 /**
  * The tasks of the project in this folder, and what a person decides about
  * them. All of it is done in a process of its own (`lib/studio-tasks.ts`).
@@ -380,8 +399,22 @@ export async function studioTasks(settings: StudioSettings, body: unknown): Prom
   const { cwd, ...request } = parse(REQUESTS.tasks, body);
   const { state, place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
   // An attempt begins from the folder where the project is registered, and nobody may have allowed that one here.
-  if (state === "elsewhere") throw new StudioRequestError(409, "DIRTY_CONFLICT", "The tasks of this project belong to the folder in which it is registered.", { issues: [{ pointer: "", rule: "project.elsewhere" }] });
+  if (state === "elsewhere") throw elsewhere();
   return { body: await askStudioTasks({ ...request, studioRoot, projectId, root: at }) };
+}
+
+// From a project into the library
+
+/**
+ * Files of the project in this folder, or of a result of it that a person has
+ * accepted, and publishing them (M5-ADR-0070). It is done beside the server.
+ * Looking ends with the request; publishing goes on, and may be sent again.
+ */
+export async function studioKeep(settings: StudioSettings, body: unknown, signal: AbortSignal): Promise<StudioAnswer> {
+  const { cwd, ...keep } = parse(REQUESTS.library, body) as (KeepQuery | KeepOrder) & { cwd: string };
+  const { state, place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
+  if (keep.attempt !== undefined && state === "elsewhere") throw elsewhere();
+  return { body: await askStudioTasks({ keep, studioRoot, projectId, root: at }, undefined, keep.action === "publish" ? undefined : signal) };
 }
 
 // Skills

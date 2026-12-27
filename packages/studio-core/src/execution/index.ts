@@ -19,6 +19,7 @@ export { type ReconcileAction, type Reconciled, type Reconciliation, reconcileAt
 export { CHANGE_MARKS, type ChangeMark, type MarkedChange } from "#execution/change-rules.ts";
 export { type CheckOptions, type Checking, type JudgeOptions, type NoCheck, checkResult, judgeCriterion } from "#execution/checks.ts";
 export { type Content, MAX_FILE_BYTES, type Problem, type ProblemRule } from "#execution/content.ts";
+export { type FilesPlace, type ListedEntry, MAX_COMPARED_BYTES, listProjectFolder, listResultFolder, patchBetween, projectPlace, withResultFiles } from "#execution/kept-files.ts";
 export { type MergePreview, previewMerge } from "#execution/merging.ts";
 export { type CriterionStanding, type Receipt, type ReceiptState } from "#execution/receipts.ts";
 export { type Change, type Decision, type KeptCommit, type RecordedResult } from "#execution/result-records.ts";

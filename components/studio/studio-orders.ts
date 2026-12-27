@@ -36,28 +36,34 @@ export const isUnanswered = (cause: unknown): boolean => {
   return code === "NETWORK" || code === "CANCELLED" || (code === "HTTP" && cause instanceof StudioCallError && cause.status >= 502);
 };
 
-async function send(cwd: string, order: TaskOrder, api: typeof taskApi.order, wait: () => Promise<void>): Promise<TaskDone> {
-  own.add(order.request);
-  remember(order.request, { cwd, order });
+const pause = () => new Promise<void>((resolve) => setTimeout(resolve, AGAIN_MS));
+/** Asks again as long as there is no answer: for what is done once, however often it is asked for. */
+export async function untilAnswered<T>(ask: () => Promise<T>, wait: () => Promise<void> = pause): Promise<T> {
   for (let tries = 1; ; tries += 1) {
     try {
-      const done = await api(cwd, order);
-      remember(order.request, null);
-      acceptTasks(cwd, done.view);
-      return done;
+      return await ask();
     } catch (cause) {
-      if (isUnanswered(cause) && tries < MAX_TRIES) {
-        await wait();
-        continue;
-      }
-      // Refused, or nobody knows. Either way what is on the screen may be old.
-      remember(order.request, null);
-      void refreshTasks(cwd);
-      throw cause;
+      if (!isUnanswered(cause) || tries >= MAX_TRIES) throw cause;
+      await wait();
     }
   }
 }
-const pause = () => new Promise<void>((resolve) => setTimeout(resolve, AGAIN_MS));
+
+async function send(cwd: string, order: TaskOrder, api: typeof taskApi.order, wait: () => Promise<void>): Promise<TaskDone> {
+  own.add(order.request);
+  remember(order.request, { cwd, order });
+  try {
+    const done = await untilAnswered(() => api(cwd, order), wait);
+    remember(order.request, null);
+    acceptTasks(cwd, done.view);
+    return done;
+  } catch (cause) {
+    // Refused, or nobody knows. Either way what is on the screen may be old.
+    remember(order.request, null);
+    void refreshTasks(cwd);
+    throw cause;
+  }
+}
 
 /** Sends one decision of the person's. It goes on whatever becomes of the tab. */
 export const sendOrder = (cwd: string, order: NewOrder, { api = taskApi.order, wait = pause } = {}): Promise<TaskDone> => send(cwd, { ...order, request: newId() } as TaskOrder, api, wait);

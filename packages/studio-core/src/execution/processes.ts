@@ -9,11 +9,11 @@ import { readFile, readdir, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Type, type Static } from "typebox";
 import { StudioError } from "#protocol/errors.ts";
+import { ATTEMPT_VARIABLE } from "#protocol/person.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { run } from "#execution/programs.ts";
 
-/** Whoever works on an attempt gives this variable, with the attempt's ID, to every process it starts. */
-export const ATTEMPT_VARIABLE = "STUDIO_ATTEMPT";
+export { ATTEMPT_VARIABLE };
 
 export const ProcessIdentitySchema = strictObject({
   /** Another one after each start of the system. */

@@ -18,13 +18,14 @@ interface Props {
   names: ReadonlyMap<string, string>;
   /** What the project has of it. */
   binding: BindingOverview | undefined;
+  onNewVersion: (key: string, release: StudioRelease) => void;
   onBack: () => void;
   onChanged: () => Promise<void>;
   onLearn: (names: Iterable<readonly [string, string]>) => void;
   onAnnounce: (text: string) => void;
 }
 
-export function StudioResource({ cwd, resource: { key, version }, names, binding, onBack, onChanged, onLearn, onAnnounce }: Props) {
+export function StudioResource({ cwd, resource: { key, version }, names, binding, onNewVersion, onBack, onChanged, onLearn, onAnnounce }: Props) {
   const { t } = useI18n();
   const [release, setRelease] = useState<StudioRelease | null>(null);
   const [error, setError] = useState<ClientError | null>(null);
@@ -52,13 +53,14 @@ export function StudioResource({ cwd, resource: { key, version }, names, binding
       <BackRow title={title} onBack={onBack} />
       {error && <StateMessage action={<ConfigButton onClick={() => void load()}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></StateMessage>}
       {!release && !error && <Busy label={t("studio.loading")} />}
-      {release && <Release cwd={cwd} resourceKey={key} release={release} names={names} binding={binding} onChanged={onChanged} onAnnounce={onAnnounce} />}
+      {release && <Release cwd={cwd} resourceKey={key} release={release} names={names} binding={binding} onNewVersion={onNewVersion} onChanged={onChanged} onAnnounce={onAnnounce} />}
     </>
   );
 }
 
-function Release({ cwd, resourceKey, release: { manifest, tree }, names, binding, onChanged, onAnnounce }: Pick<Props, "cwd" | "names" | "binding" | "onChanged" | "onAnnounce"> & { resourceKey: string; release: StudioRelease }) {
+function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onChanged, onAnnounce }: Pick<Props, "cwd" | "names" | "binding" | "onNewVersion" | "onChanged" | "onAnnounce"> & { resourceKey: string; release: StudioRelease }) {
   const { t } = useI18n();
+  const { manifest, tree } = release;
   const { kind, version, license, permissionsRequested, dependencies, metadata: { name, description }, identity: { slug } } = manifest;
   const nodes = useMemo(() => treeOf(tree), [tree]);
   const count = tree.entries.filter(({ type }) => type === "file").length;
@@ -67,6 +69,7 @@ function Release({ cwd, resourceKey, release: { manifest, tree }, names, binding
     <div className="studio-release">
       <div className="studio-release-head">
         <span className="studio-meta"><KindIcon kind={kind} /><span aria-hidden="true">{t(kindLabel(kind))}</span><span dir="ltr">{version}</span></span>
+        {["skill", "knowledge", "asset"].includes(kind) && <ConfigButton variant="ghost" className="studio-back-end" onClick={() => onNewVersion(resourceKey, release)}>{t("studio.put.newVersion")}</ConfigButton>}
         <AddResource cwd={cwd} resourceKey={resourceKey} name={name} kind={kind} slug={slug} isBound={binding !== undefined} onChanged={onChanged} onAnnounce={onAnnounce} />
       </div>
       {description && <p className="studio-text" dir="auto">{description}</p>}

@@ -1,14 +1,16 @@
 // A draft directory as a complete, immutable manifest with its tree, or as the
 // list of everything that keeps it from being one.
 
+import { canonicalBytes } from "#protocol/canonical.ts";
 import { DEFAULT_DECODE_LIMITS, decodeYaml } from "#protocol/decode.ts";
 import { createTreeManifest, revisionDigest, revisionDigestInput, treeDigest } from "#protocol/digest.ts";
 import { parseDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { refusedNameRule } from "#protocol/file-names.ts";
 import type { ResourceKind, ResourceManifest, TreeManifest } from "#protocol/manifest.ts";
-import type { RevisionDigest } from "#protocol/schema/common.ts";
-import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, readDraftFiles, type DraftLimits, type Finding } from "#registry/draft-files.ts";
+import type { RevisionDigest, TreeDigest } from "#protocol/schema/common.ts";
+import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, draftChanged, readDraftFiles, type DraftLimits, type Finding } from "#registry/draft-files.ts";
+import { textScan } from "#registry/text-scan.ts";
 
 /** What publishing would make immutable. */
 export interface ValidatedDraft {
@@ -27,6 +29,16 @@ export type DraftReport = {
 } & ({ ok: true; draft: ValidatedDraft } | { ok: false; error: StudioError });
 
 const inManifest = (rule: string, pointer = ""): Finding => ({ path: DRAFT_MANIFEST, rule, pointer });
+
+/** Files that stand in a directory without a manifest of their own (M5-ADR-0070). */
+export interface GivenDraft {
+  /** In the place of resource.yaml, which is not used then. */
+  manifest: Omit<ResourceManifest, "treeDigest">;
+  /** Exactly these files and empty folders. */
+  paths: readonly string[];
+  /** Of what a person has seen of them. Anything else is PLAN_STALE. */
+  treeDigest: TreeDigest;
+}
 
 /** The main entry the spec's table (section 7.1) names for a kind; the others have no fixed file name. */
 export const MAIN_ENTRY: Partial<Record<ResourceKind, string>> = {
@@ -88,10 +100,17 @@ export function parseDraftManifest(source: string | Uint8Array, maxBytes: number
  * Throws only when no answer about the draft is possible: it is not there, or it
  * changed while it was read.
  */
-export async function validateDraft(directory: string, limits: Partial<DraftLimits> = {}): Promise<DraftReport> {
+export async function validateDraft(directory: string, limits: Partial<DraftLimits> = {}, given?: GivenDraft): Promise<DraftReport> {
   const allLimits = { ...DEFAULT_DRAFT_LIMITS, ...limits };
-  const { entries, paths, manifest: source, problems, exclusions } = await readDraftFiles(directory, allLimits);
+  const { entries, paths, manifest: written, problems, exclusions } = await readDraftFiles(directory, allLimits, given && { pick: { paths: given.paths } });
+  const source = given ? canonicalBytes(given.manifest) : written;
   const warnings: Finding[] = [];
+  if (given) {
+    // What it says is published, too.
+    const scan = textScan();
+    scan.add(source!);
+    problems.push(...scan.marks().map(({ rule }) => inManifest(rule)));
+  }
 
   let parsed: ReturnType<typeof parseDraftManifest> | null = null;
   let refused: StudioError | null = null;
@@ -116,6 +135,7 @@ export async function validateDraft(directory: string, limits: Partial<DraftLimi
     warnings.push(...entries.filter((entry) => entry.type === "directory").map(({ path }) => ({ path, rule: "tree.emptyDirectory" })));
     const tree = createTreeManifest(entries);
     const digest = treeDigest(tree);
+    if (given && given.treeDigest !== digest) throw draftChanged();
     if (parsed?.statesDigest && parsed.manifest.treeDigest !== digest) problems.push(inManifest("draft.treeDigestMismatch", "/treeDigest"));
     if (parsed && problems.length === 0) {
       const manifest = revisionDigestInput({ ...parsed.manifest, treeDigest: digest });

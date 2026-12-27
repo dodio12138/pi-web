@@ -390,10 +390,47 @@ textarea.studio-input.is-tall { min-height: 92px; }
 .studio-merge { display: flex; flex-direction: column; gap: 10px; margin-bottom: 24px; }
 .studio-merge > p { margin: 0; }
 
+/* Into the library (M5-ADR-0072): a tree with a box before each name. */
+.studio-tick { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: var(--studio-target); height: var(--studio-target); margin-inline-start: -6px; cursor: pointer; }
+.studio-tick input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: inherit; }
+.studio-tick input[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.studio-tree-row { display: flex; align-items: center; min-height: var(--studio-target); }
+.studio-tree-row > .studio-file { flex: 1; width: auto; min-width: 0; padding-inline-start: 4px; }
+.studio-tree-row .studio-chevron { flex-shrink: 0; color: var(--text-dim); transition: rotate 120ms ease-out; }
+.studio-tree-row [aria-expanded="true"] > .studio-chevron { rotate: 90deg; }
+.studio-tree-row .studio-kind { display: inline-flex; }
+.studio-tree-row .studio-fold-note { margin-inline-start: auto; }
+.studio-tree-space { flex-shrink: 0; width: 12px; }
+.studio-tree-inside { padding-inline-start: 18px; }
+.studio-tree-wait { min-height: var(--studio-target); padding-inline-start: 26px; }
+.studio-tree-row:is(.is-dim, .is-out, .is-gone) .studio-path { color: var(--text-dim); }
+.studio-tree-row:is(.is-out, .is-gone) .studio-path { text-decoration: line-through; }
+.studio-tree-row.is-gone { gap: 6px; padding-inline-start: 38px; }
+.studio-tree .studio-patch { margin-inline-start: 22px; }
+.studio-field > .studio-input:not(.is-wide) { flex: none; width: 240px; max-width: 100%; }
+.studio-put-remark { display: flex; align-items: baseline; gap: 6px; margin: 0 0 6px; padding-inline-start: 42px; color: var(--warning); font-size: 12px; line-height: 1.5; }
+.studio-put-remark > svg { flex-shrink: 0; translate: 0 1px; }
+.studio-put-drafts { margin-bottom: 16px; }
+.studio-put-stops li { align-items: center; padding: 4px 0; line-height: 1.5; }
+.studio-put-stop { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.studio-put-stop .studio-path { white-space: normal; overflow-wrap: anywhere; }
+.studio-put-why { color: var(--text-muted); font-size: 12px; }
+.studio-choices.is-wrapping { flex-shrink: 1; max-width: 100%; }
+.studio-choices.is-wrapping button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.studio-choices button:has(> .studio-kind) { display: inline-flex; align-items: center; gap: 6px; }
+.studio-put-from { gap: 2px 12px; font-size: 12px; line-height: 20px; }
+.studio-put-footer > .studio-width { flex-wrap: wrap; }
+.studio-put-go { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-inline-start: auto; }
+.studio-put-go > button { margin-inline-start: auto; }
+.studio-put-version { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 12px; }
+.studio-put-version .studio-input { flex: none; width: 84px; }
+
 @media (max-width: 640px), (pointer: coarse) {
   textarea.studio-input.is-wide { min-height: 44px; padding-block: 10px; }
   textarea.studio-input.is-tall { min-height: 116px; }
   .studio-limits .studio-input { width: 100px; }
+  .studio-tick input { width: 18px; height: 18px; }
+  .studio-put-version .studio-input { width: 96px; }
   .studio-header > .studio-width { height: 60px; }
   .studio-context-list { --studio-row: 44; }
   .studio-context-row { height: 44px; }
@@ -420,9 +457,10 @@ textarea.studio-input.is-tall { min-height: 92px; }
   .studio-changed .studio-file { flex-wrap: wrap; }
   .studio-changed .studio-path { max-width: calc(100% - 100px); }
   .studio-footer .studio-footer-status:not(:empty) { flex-basis: 100%; }
+  .studio-put-go { flex: 1; justify-content: space-between; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .studio-fold-head .studio-chevron, .studio-changed .studio-chevron { transition: none; }
+  .studio-fold-head .studio-chevron, .studio-changed .studio-chevron, .studio-tree-row .studio-chevron { transition: none; }
 }
 
 /* Pixel HUD skin (app/skin-pixel.css). Its font has one size, 12px: any other,
@@ -437,6 +475,10 @@ html[data-skin="pixel"] .studio-sign-mark.is-in { background: currentColor; }
 html[data-skin="pixel"] .studio-sign-mark.is-part { background: linear-gradient(to right, currentColor 50%, transparent 50%); }
 html[data-skin="pixel"] .studio-meter > .is-used { background: repeating-linear-gradient(to right, var(--accent) 0 3px, transparent 3px 5px); }
 html[data-skin="pixel"] .studio-meter.is-wrong > .is-used { background: repeating-linear-gradient(to right, var(--warning) 0 3px, transparent 3px 5px); }
+/* A box like the lamps. */
+html[data-skin="pixel"] .studio-tick input { display: grid; place-content: center; appearance: none; border: 1px solid var(--accent); border-radius: 0; background: none; }
+html[data-skin="pixel"] .studio-tick input:is(:checked, :indeterminate)::before { width: 7px; height: 7px; background: var(--accent); content: ""; }
+html[data-skin="pixel"] .studio-tick input:indeterminate::before { height: 3px; }
 @media (max-width: 640px), (pointer: coarse) {
   html[data-skin="pixel"] .studio-panel :is(input, textarea, select) { font-size: 16px; }
 }

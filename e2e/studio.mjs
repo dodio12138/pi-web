@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createStudio, longChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
+import { libraryFolders, libraryPath } from "./studio-library.mjs";
 import { emptyFolder, tasksModel, tasksPath } from "./studio-tasks.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -37,6 +38,7 @@ try {
   const requests = await tasksModel(place, agentDir, (work) => atEnd.push(work));
   const work = emptyFolder(place);
   writeSession(agentDir, "work", work);
+  const folders = libraryFolders(place, agentDir);
   const chatFile = writeSession(agentDir, "long", game, longChat());
   const chatBytes = readFileSync(chatFile);
   const { at, hero } = await createStudio(studioRoot);
@@ -353,6 +355,7 @@ try {
   assert.deepEqual(readFileSync(chatFile).subarray(0, chatBytes.length), chatBytes, "and Pi's file is as it was");
 
   await tasksPath({ page, base, folder: work, requests, tabTo, browser });
+  await libraryPath({ page, base, place, studioRoot, folders, tabTo, browser });
   await page.goto(`${base}/?session=long`);
   await toggle("project").click();
 
