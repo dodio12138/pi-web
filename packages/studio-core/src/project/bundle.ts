@@ -103,7 +103,9 @@ export async function tryBundle({ at, memory, selected, bundle, ...options }: Bu
     if (owner !== undefined && owner !== reader) refused.push({ resource, error: refusal("bundle.private", "It is in a library that is private to a project, and not everybody who can read the bundle could read it.") });
     if (bundle && key === formatResourceKey(bundle)) refused.push({ resource, error: refusal("bundle.inItself", "This bundle would be a part of itself.") });
   }
-  const names = { ...trial.names, ...Object.fromEntries(releases.flatMap(({ manifest: { identity, metadata } }) => (mentioned.has(formatResourceKey(identity)) ? [[formatResourceKey(identity), metadata.name]] : []))) };
+  // Also what the bundle had and is not among them any more.
+  const named = new Set<string>([...mentioned.keys(), ...(last ? partsOf(last).map(({ resource }) => formatResourceKey(resource)) : [])]);
+  const names = { ...trial.names, ...Object.fromEntries(releases.flatMap(({ manifest: { identity, metadata } }) => (named.has(formatResourceKey(identity)) ? [[formatResourceKey(identity), metadata.name]] : []))) };
 
   const ranges = new RangeCache();
   const before = new Map(last ? partsOf(last).map(({ resource, range }) => [formatResourceKey(resource), range]) : []);

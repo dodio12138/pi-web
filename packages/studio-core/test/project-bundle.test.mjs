@@ -133,6 +133,7 @@ solverTest("ST-606, A01: a bundle is published once, and only as it was shown", 
   await add("shared", { ...called("One"), resourceId: one.resourceId, version: "2.0.0" });
   assert.equal(partNames(await look([one, two], { bundle })).One, "^2.0.0");
   const less = await look([two], { bundle });
+  assert.equal(less.names[formatResourceKey(one)], "One", "what was taken out still has its name");
   await assertCodeAsync(publishBundle(requestOf([two], less, { bundle, words: { version: "0.9.0" } })), "INVALID_SCHEMA", "version.notHigher");
   const { record: second } = await publishBundle(requestOf([two], less, { bundle, words: { version: "1.1.0" } }));
   assert.deepEqual(await log(second), ["1.0.0", "1.1.0"]);

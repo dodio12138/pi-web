@@ -103,7 +103,7 @@ GitHub 上第一次（`0d2edab8`，运行 52073574123）：两个 Node 的全量
 
 NOT RUN：真实的 U 盘、网络盘、云盘；断电；Windows；真实的 Studio。没有人试用过。
 
-## ST-606 组合包和模板的画面（待审计，2026-12-27）
+## ST-606 组合包和模板的画面（审计完成，等 GitHub 复测，2026-12-27）
 
 决定见 [ADR-0078](adr/0078-bundles-and-templates-on-the-screen.md)。数据库、发布、锁和收据的格式、扩展接口都没有改。
 
@@ -114,7 +114,7 @@ NOT RUN：真实的 U 盘、网络盘、云盘；断电；Windows；真实的 St
 | S01、S05 | `packages/studio-core/test/project-bundle.test.mjs`：能一起用的版本、功能带来的、放不到一起、包含自己、私有库；`registry-keep.test.mjs`：模板的内容和新版本 |
 | M01 | `project-plan.test.mjs`、`project-bundle.test.mjs`：组合包里的素材和模板放进项目、更新、克隆、拿走；与项目自己的并存；撞在一起时事先说 |
 | R01、P03 | 相同内容不发布；密钥和 `project.yaml` 不进模板 |
-| U02 | `components/studio/bundle-form.test.mjs`、`app/api/studio/bundle.test.mjs`；浏览器：`e2e/studio-bundles.mjs`，**还没有运行** |
+| U02 | `components/studio/bundle-form.test.mjs`、`app/api/studio/bundle.test.mjs`；浏览器：`e2e/studio-bundles.mjs` |
 
 与规范或已有决定不同的：
 
@@ -124,4 +124,12 @@ NOT RUN：真实的 U 盘、网络盘、云盘；断电；Windows；真实的 St
 | C-163 | M5-ADR-0073 第 6 条：项目已有的不能勾 | 能勾，用来存成组合包；勾上以后才加进项目的仍自动取消 |
 | C-164 | 规范第 7.1 节：模板有参数校验 | 没有参数；`template.yaml` 只有版本号，不读出更多 |
 
-NOT RUN：构建、浏览器、全量、截图，都等 GitHub；真实的 Studio。没有人试用过。
+**审计**（主管读了引擎和服务器的代码，用自己的脚本试，看了像素皮肤和手机的截图）发现并改正：
+
+1. 更改组合包时，被拿走的那一样显示成一串编号。现在显示名字。
+
+通过的：21 组随机的加入、拿走、换版本和人的改动、新建、删除，应用 532 次，人写的内容一次也没有丢，模板的文件第一次以后没有被改过；其中 260 次另外查了应用以后再看是不是“已就位”，都是；带密钥的文件、`project.yaml` 进不了模板；编造的文件夹（`../`、绝对路径、别的文件夹）都拒绝；用模板建项目时已有的同名文件是冲突，不覆盖；没有的和别的项目私有的模板，回答一样，文件夹里什么也没留下。
+
+GitHub 上第一次（`4fd828fc`，运行 52079488544）：浏览器测试停在上面第 1 处；`e2e/studio-walk.mjs` 通过。结果见下一次运行。
+
+NOT RUN：真实的 Studio。没有人试用过。

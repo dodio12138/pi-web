@@ -1,6 +1,6 @@
 # M6-ADR-0078 组合包和模板的画面
 
-- 状态：Proposed
+- 状态：Accepted
 - 日期：2026-12-27
 - 适用版本：Studio V1.0 / M6，ST-606；schemaVersion 1，发布、锁和记录的格式都没有变
 
