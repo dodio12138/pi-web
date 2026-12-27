@@ -22,11 +22,11 @@
 | M3 Runtime/Context | PASS | ST-301 至 ST-305 都已通过主管审计，用户已接受；工具审批移到 M4；见 [m3/acceptance.md](m3/acceptance.md)、[m3/status.md](m3/status.md)；工具审批移到 M4 |
 | M4 Task/Workflow/Verification | PASS | ST-401 至 ST-407 都已通过主管审计，用户已接受；见 [m4/acceptance.md](m4/acceptance.md)、[m4/status.md](m4/status.md)；另含从 M2 移来的写租约和快照（W01、W02），从 M3 移来的工具审批、取消与崩溃（RT03，RT02、RT04 的一部分） |
 | M5 Workbench | PASS | 五项都已通过主管审计和 Linux CI，用户 2026-12-27 已接受，没有试用；见 [m5/acceptance.md](m5/acceptance.md)、[m5/status.md](m5/status.md) |
-| M6 集成/稳定性 | 等用户验收 | ST-601 至 ST-607 都已通过主管审计：44 项里 32 项满足、12 项有写明的限制，见 [m6/items.md](m6/items.md)、[m6/acceptance.md](m6/acceptance.md)、[m6/status.md](m6/status.md) |
+| M6 集成/稳定性 | ACCEPTED | ST-601 至 ST-607 都已通过主管审计：44 项里 32 项满足、12 项有写明的限制，见 [m6/items.md](m6/items.md)、[m6/acceptance.md](m6/acceptance.md)、[m6/status.md](m6/status.md) |
 
 M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。M0 和 M1 的 Linux CI 都已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：等用户决定是否接受 M6（[m6/acceptance.md](m6/acceptance.md)）。每次恢复先核查实际 git 状态。
+**下一动作**：M0 至 M6 都已接受。没有排好的下一阶段；还没决定的见 [m6/acceptance.md](m6/acceptance.md) 的最后。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 
