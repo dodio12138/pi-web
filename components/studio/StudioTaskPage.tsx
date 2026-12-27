@@ -14,7 +14,7 @@ import { FirstTasks, FromPassage, FromWorkflow, RunChats, lacksChat, type OpenCh
 import { TaskWords } from "./StudioTaskWords";
 import { asClientError, taskApi, type ClientError, type TaskDetail, type TaskMerge, type TaskQuestion, type TaskRow } from "./studio-client";
 import { keepWritten, writtenFor } from "./task-form";
-import { amountsText, changeKey, commandFor, endText, hasWork, momentText, obstacleText, timeText, tokenText, toneOf } from "./task-view";
+import { amountsText, changeKey, endText, hasWork, momentText, obstacleText, timeText, tokenText, toneOf } from "./task-view";
 
 // One task: how it stands and what there is to do about it first, then what was
 // made, and what was agreed to at the end (M4-ADR-0067).
@@ -119,11 +119,11 @@ export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBa
 }
 
 /** How it stands: the first thing on the page. */
-function Now({ row, detail, orders, isAsked, onStop, children }: { row: TaskRow; detail: TaskDetail | null; orders: Orders; isAsked: boolean; onStop: (isOn: boolean) => void; children: ReactNode }) {
+export function Now({ row, detail, orders, isAsked, onStop, children }: { row: TaskRow; detail: TaskDetail | null; orders: Orders; isAsked: boolean; onStop: (isOn: boolean) => void; children: ReactNode }) {
   const { t, locale } = useI18n();
   const { moment, attempt, workflow } = row;
   const isRunning = ["working", "checking", "asking"].includes(moment);
-  const command = commandFor(row);
+  const command = moment === "stuck" ? detail?.command : null;
   // Since when Pi waits stands with its question.
   const began = moment === "working" || moment === "stopping" ? attempt?.since ?? null : null;
   const last = moment === "ready" && attempt?.end ? endText(attempt.end, t) : null;

@@ -30,7 +30,7 @@ export function allowFolders(...roots) {
   globalThis.__piAllowedRootsCache = { roots: new Set(roots), expiresAt: Date.now() + 600_000 };
 }
 
-/** Sends a request and returns its status and JSON. Nothing but the settings, the backups, the look at the whole Studio, and opening one project, may say where anything is on this machine. */
+/** Sends a request and returns its status and JSON. Nothing but the settings, the backups, the look at the whole Studio, opening one project, and the command for a task that is stuck, may say where anything is on this machine. */
 export async function send(name, { method = "GET", query = {}, body, params, headers = {} } = {}) {
   const url = `http://localhost/api/studio/${name}?${new URLSearchParams(query)}`;
   const request = new Request(url, {
@@ -39,7 +39,8 @@ export async function send(name, { method = "GET", query = {}, body, params, hea
   });
   const response = await ROUTES[name][method](request, { params: Promise.resolve(params ?? {}) });
   const text = await response.text();
-  if (!["settings", "backup", "doctor"].includes(name) && !(name === "projects" && body.action === "open")) for (const place of [base, realpathSync(tmpdir()), tmpdir(), homedir(), process.cwd()]) assert.ok(!text.includes(place), `${name} names a place: ${text}`);
+  const told = name === "tasks" && body.action === "task" && response.status === 200 ? JSON.stringify({ ...JSON.parse(text), command: null }) : text;
+  if (!["settings", "backup", "doctor"].includes(name) && !(name === "projects" && body.action === "open")) for (const place of [base, realpathSync(tmpdir()), tmpdir(), homedir(), process.cwd()]) assert.ok(!told.includes(place), `${name} names a place: ${text}`);
   assert.equal(response.headers.get("cache-control"), "no-store");
   return { status: response.status, body: JSON.parse(text) };
 }

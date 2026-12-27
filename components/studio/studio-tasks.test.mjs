@@ -14,7 +14,7 @@ const { isUnanswered, resumeOrders, sendOrder } = await jiti.import("./studio-or
 const { acceptTasks, pauseAfter, refreshTasks } = await jiti.import("./studio-watch.ts");
 const { StudioQuestion } = await jiti.import("./StudioTaskQuestion.tsx");
 const { Checks } = await jiti.import("./StudioTaskResult.tsx");
-const { StudioTaskPage } = await jiti.import("./StudioTaskPage.tsx");
+const { Now, StudioTaskPage } = await jiti.import("./StudioTaskPage.tsx");
 const { StudioTasks, TASK_LIST } = await jiti.import("./StudioTasks.tsx");
 const view = await jiti.import("./task-view.ts");
 const { errorText } = await jiti.import("./studio-view.ts");
@@ -93,7 +93,6 @@ test("ST-407: every moment and every reason has words, and what went wrong does 
   assert.deepEqual([result("passed", []), result("failed"), result("couldNotRun"), result("passed", ["outside"])].map((one) => [view.momentText(one, t), view.toneOf(one)]),
     [["Changed files to look at: 2", "waiting"], ["A check has failed", "wrong"], ["A check could not run", "wrong"], ["It changed files it may not", "wrong"]]);
   assert.deepEqual([view.toneOf(row("asking")), view.toneOf(row("again", { why: "ended" })), view.toneOf(row("working"))], ["waiting", "wrong", "quiet"]);
-  assert.deepEqual([view.commandFor(row("stuck", { why: "unknownTree" })), view.commandFor(row("stuck", { why: "model" })), view.commandFor(row("result"))], ["studio task reconcile", null, null]);
 
   const { open, over } = view.groupsOf([row("ready", { id: "a" }), row("accepted", { id: "b" }), row("asking", { id: "c" }), row("working", { id: "d" }), row("givenUp", { id: "e" })]);
   assert.deepEqual([open.map((group) => group.map(({ id }) => id)), over.map(({ id }) => id)], [[["c"], ["d"], ["a"]], ["e", "b"]]);
@@ -141,6 +140,10 @@ test("ST-407: at work it says since when and how much is used, and that not all 
   assert.match(page(known), /Pi is at work .*12 min of 60 min Tokens 42k of 3\.0M/);
   assert.match(page({ ...known, attempt: { ...known.attempt, use: { ...known.attempt.use, unknown: 1 } } }), /42k \+ \? of 3\.0M/);
   assert.match(page(row("stopUnknown", { waits: true })), /Not known whether it has stopped/);
-  assert.match(page(row("stuck", { why: "unknownTree", waits: true })), /This needs the command line: studio task reconcile/);
+  // The line comes whole from the server, and stands there only as long as the task is stuck.
+  const now = (one, command) => text(render(h(Now, { row: one, detail: { command, content: { dependencies: [] } }, orders, isAsked: false, onStop: noop })));
+  const stuck = row("stuck", { why: "unknownTree", waits: true });
+  assert.match(now(stuck, "npm --prefix '/a b' run x"), /This needs the command line: npm --prefix '\/a b' run x/);
+  assert.doesNotMatch(now(stuck, null) + now(row("working"), "npm x"), /command line/);
   assert.match(text(render(h(StudioTasks, { cwd: "/none", place: TASK_LIST, isShown: true, onPlace: noop, onFocus: noop, onAnnounce: noop }))), /Reading|Loading/);
 });

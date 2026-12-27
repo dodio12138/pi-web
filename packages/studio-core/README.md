@@ -626,110 +626,32 @@ npm run --silent studio -- resolve <项目 ID> --preview --mode frozen --studio 
 
 `resolve` 和 `apply` 要用求解程序：先在 `packages/studio-solver` 运行 `cargo build --locked --release`，或用 `STUDIO_SOLVER_PATH` 指定。没有它时只有 `--mode frozen` 可用。
 
-全部命令：
+任务，从一个文件到接受的结果。认领只建工作树；`task run` 才让 Pi 在里面工作，用付费模型会花钱。它可以直接运行验收条件里的命令，别的命令等人回答（[ADR-0047](../../docs/architecture/m4/adr/0047-tasks.md)、[ADR-0049](../../docs/architecture/m4/adr/0049-claims-and-limits.md)、[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)）。每一步不加 `--apply` 都先列出会怎样，摘要和 ID 由前一步打印：
 
 ```bash
-npm run --silent studio -- init --name <名称> --path <目录>
-npm run --silent studio -- project create --root <已有目录> --name <名称> --studio <根目录>     # 打印项目的 ID
-npm run --silent studio -- project register --root <目录> --studio <根目录>                    # 已有 project.yaml，例如刚克隆的
-npm run --silent studio -- project list --studio <根目录>                                      # 项目、名字、在不在，和授权
-npm run --silent studio -- project grant <读者的项目 ID> --reads <对方的项目 ID> [--expires 2030-01-31T00:00:00Z] --studio <根目录>
-npm run --silent studio -- project revoke <授权 ID> --studio <根目录>
-npm run --silent studio -- project bind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--range <范围>] [--pin | --no-pin] [--feature <名称>]… [--mount <路径>] [--apply]
-npm run --silent studio -- project select <项目 ID> <库 ID>/<资源 ID>… --studio <根目录> [--into <库 ID>/<资源 ID>=<目录>]… [--feature <库 ID>/<资源 ID>=<名称>]… [--digest <摘要> --apply]   # 几个一起选：带上什么、哪里不合；加 --apply 一次全部绑定
-npm run --silent studio -- project unbind <项目 ID> <库 ID>/<资源 ID> --studio <根目录> [--apply]
-npm run --silent studio -- project recover <项目 ID> --studio <根目录>                          # 撤回或收尾被中断的改动
-npm run --silent studio -- project register --root <目录> --adopt --studio <根目录> [--apply]    # 别的 Studio 的项目
-npm run --silent studio -- project export <项目 ID> --to <新目录> --studio <根目录> [--include <库 ID>/<资源 ID>]… [--preview]
-npm run --silent studio -- project import <目录> --studio <根目录> [--preview]
-npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]… [--keep <路径>]… [--replace <路径>]… [--beside <路径>]…   # --target 只用于 update，必须有
-npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录> [--mode …] [--target …]… [--keep …]… [--replace …]… [--beside …]…   # 选项与预览时相同
-npm run --silent studio -- resource keep <路径>… --project <项目 ID> --studio <根目录> [--at <目录>] [--attempt <尝试 ID>] [--new | --target <库 ID>/<资源 ID>] [--kind skill|knowledge|asset|template] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>] [--license <许可>] [--version <版本>] [--also <路径>]… [--leave-out <路径>]… [--keep-folder | --drop-folder] [--digest <摘要> --apply]
-npm run --silent studio -- resource bundle <库 ID>/<资源 ID>… --project <项目 ID> --studio <根目录> [--at <目录>] [--target <库 ID>/<资源 ID>] [--name <名称>] [--description <说明>] [--version <版本>] [--feature <库 ID>/<资源 ID>=<名称>]… [--digest <摘要> --apply]   # 几样存成一个组合包；--target：它的新版本
-npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
-npm run --silent studio -- resource validate <目录>
-npm run --silent studio -- source approve <库 ID，新库写 new> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印来源和库的 ID
-npm run --silent studio -- source list --studio <根目录>
-npm run --silent studio -- source withdraw <来源 ID> --studio <根目录>
-npm run --silent studio -- resource publish <目录> --studio <根目录> --source <来源 ID>         # 加 --preview 只看结果
-npm run --silent studio -- resource lifecycle <库 ID>/<资源 ID>@<版本> yanked --studio <根目录> --source <来源 ID> [--reason <文字>]
-npm run --silent studio -- registry search [<文字>] --studio <根目录> [--kind <类型>] [--library <库 ID>] [--project <项目 ID>] [--all]
-npm run --silent studio -- registry show <库 ID>/<资源 ID>@<版本> --studio <根目录> [--project <项目 ID>]
-npm run --silent studio -- registry rebuild [--verify] --studio <根目录>
-npm run --silent studio -- session assign <会话文件> --project <项目 ID> --studio <根目录> [--restart] [--apply]   # 打印会话的 ID；移动过的文件和换项目也用它
-npm run --silent studio -- session record <会话 ID> --studio <根目录> [--apply]                     # 只记录新的
-npm run --silent studio -- session list --studio <根目录> [--project <项目 ID>]
-npm run --silent studio -- session show <会话 ID> --studio <根目录> [--project <项目 ID>] [--branch <分支 ID>]
-npm run --silent studio -- session text <会话 ID> <条目 ID> --studio <根目录> [--project <项目 ID>]
-npm run --silent studio -- session remove <会话 ID> --studio <根目录> [--apply]
-npm run --silent studio -- session delete <会话 ID> --studio <根目录> [--apply]                     # 永久删除记录
-npm run --silent studio -- session graph <会话> --branch <分支> --studio <根目录>             # 节点和它们的 ID
-npm run --silent studio -- session note <会话> --node <节点> --text <文字> --follow-up --studio <根目录> --apply
-npm run --silent studio -- session notes <会话> --studio <根目录>
-npm run --silent studio -- session plan <会话> --branch <分支> --budget <Token 数> --studio <根目录> [--lock <节点>] [--exclude <节点>]   # 只看，不发送
-npm run --silent studio -- session search <文字> --project <项目 ID> --studio <根目录>
-npm run --silent studio -- backup --to <文件夹> --studio <根目录>          # 整个 Studio
-npm run --silent studio -- restore <备份> [--studio <现在用的>] [--to <新文件夹>] [--partly] [--apply]
-npm run --silent studio -- restore <备份> --lost --studio <根目录> [--digest <摘要>] [--apply]      # 只放回丢了的、坏了的内容和记录
-npm run --silent studio -- doctor --studio <根目录> [--verify]             # 整个 Studio 好不好、怎么办；只读。退出码 0 好的，1 有要做的，3 有看不了的
-npm run --silent studio -- session backup --to <新文件> --studio <根目录>
-npm run --silent studio -- session restore <备份> --replaced <新文件> --studio <根目录> [--apply]   # --replaced：放被换下来的数据库
-npm run --silent studio -- session upgrade --to <目录> --studio <根目录> [--apply]
-npm run --silent studio -- session new-log --studio <根目录> [--apply]                             # 只在 .studio/local/sessions 丢失时用
+npm run --silent studio -- task create --from <文件> --project <项目 ID> --studio <根目录> --apply
+npm run --silent studio -- task ready <任务 ID> --revision <看到的版本> --studio <根目录> --apply
+npm run --silent studio -- task claim <任务 ID> --revision <看到的版本> --studio <根目录> --apply
+npm run --silent studio -- task run <尝试 ID> --model <提供方>/<模型> --studio <根目录> --apply
+npm run --silent studio -- task approvals --studio <根目录>                                     # Pi 有没有在等回答
+npm run --silent studio -- task answer <操作 ID> --digest <摘要> --yes --studio <根目录> --apply
+npm run --silent studio -- task collect <尝试 ID> --studio <根目录> --apply                      # 把做好的固定成一份结果
+npm run --silent studio -- task check <尝试 ID> --digest <摘要> --studio <根目录> --apply
+npm run --silent studio -- task judge <尝试 ID> --digest <摘要> --criterion <短名> --passed --studio <根目录> --apply
+npm run --silent studio -- task accept <尝试 ID> --revision <看到的版本> --digest <摘要> --studio <根目录> --apply
+npm run --silent studio -- task merge-preview <尝试 ID> --studio <根目录>                        # 给你自己运行的 Git 命令
 ```
 
-任务和尝试。认领只建工作树；`task run` 才让 Pi 在里面工作，用付费模型会花钱。它可以直接运行验收条件里的命令，别的命令等人回答（[ADR-0047](../../docs/architecture/m4/adr/0047-tasks.md)、[ADR-0049](../../docs/architecture/m4/adr/0049-claims-and-limits.md)、[ADR-0052](../../docs/architecture/m4/adr/0052-runs.md)）：
+不满意时用 `task send-back`，再认领一次。崩溃、重启或恢复旧备份之后先 `task reconcile`。
 
-```bash
-npm run --silent studio -- task create --from <文件> --project <项目 ID> --studio <根目录> [--apply]   # 列出全部内容，包括每个命令；打印任务的 ID
-npm run --silent studio -- task show <任务 ID> --studio <根目录> [--project <项目 ID>] [--yaml]        # --yaml：现在这一版的文件，改完交给 revise
-npm run --silent studio -- task revise <任务 ID> --from <文件> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--apply]
-npm run --silent studio -- task ready <任务 ID> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--apply]    # 放行
-npm run --silent studio -- task cancel <任务 ID> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--apply]
-npm run --silent studio -- task delete <任务 ID> --revision <看到的版本> --studio <根目录> [--apply]   # 永久删除
-npm run --silent studio -- task list --studio <根目录> [--project <项目 ID>]
-npm run --silent studio -- task order --project <项目 ID> --studio <根目录>                          # 现在能开始的，和各自在等什么
-npm run --silent studio -- task claim --project <项目 ID> --studio <根目录> [--commit <提交>] [--unmerged] [--apply]   # 下一件；先列出没有带过去的文件
-npm run --silent studio -- task claim <任务 ID> --revision <看到的版本> --studio <根目录> [--project <项目 ID>] [--commit <提交>] [--unmerged] [--apply]
-npm run --silent studio -- task attempts --studio <根目录> [--project <项目 ID>]                       # 正在进行的和以前的，工作树在哪里
-npm run --silent studio -- task attempt <尝试 ID> --studio <根目录> [--project <项目 ID>]              # 从什么开始，什么没有记录
-npm run --silent studio -- task run <尝试 ID> --model <提供方>/<模型> --studio <根目录> [--project <项目 ID>] [--apply]   # 先列出会告诉 Pi 的全部文字；加 --apply 才开始，命令结束后它继续
-npm run --silent studio -- task show-run <尝试 ID> --studio <根目录> [--project <项目 ID>]             # 发生了什么，用了多少，会话在哪里
-npm run --silent studio -- task approvals --studio <根目录> [--project <项目 ID>]                       # 哪些命令在等回答
-npm run --silent studio -- task approval <操作 ID> --studio <根目录> [--project <项目 ID>]              # 一条命令的全部，和怎样回答
-npm run --silent studio -- task answer <操作 ID> --digest <摘要> (--yes | --yes-for-run | --no) --studio <根目录> [--note <给 Pi 的一句话>] [--project <项目 ID>] [--apply]
-npm run --silent studio -- task take-back <操作 ID> --studio <根目录> [--project <项目 ID>] [--apply]    # 收回 --yes-for-run
-npm run --silent studio -- task stop <尝试 ID> --studio <根目录> [--project <项目 ID>] [--apply]
-npm run --silent studio -- task collect <尝试 ID> --studio <根目录> [--project <项目 ID>] [--apply]      # 把做好的固定成一份结果，打印它的摘要
-npm run --silent studio -- task changes <尝试 ID> --studio <根目录> [--project <项目 ID>] [--file <路径>]
-npm run --silent studio -- task check <尝试 ID> --digest <摘要> --studio <根目录> [--criterion <短名>]... [--project <项目 ID>] [--apply]   # 先列出命令；加 --apply 才运行
-npm run --silent studio -- task judge <尝试 ID> --digest <摘要> --criterion <短名> (--passed | --failed) --studio <根目录> [--note <文字>] [--project <项目 ID>] [--apply]
-npm run --silent studio -- task review <尝试 ID> --studio <根目录> [--criterion <短名>] [--project <项目 ID>]   # 还差什么；--criterion：这一条的每张收据和输出
-npm run --silent studio -- task accept <尝试 ID> --revision <看到的版本> --digest <摘要> --studio <根目录> [--project <项目 ID>] [--apply]
-npm run --silent studio -- task send-back <尝试 ID> --revision <看到的版本> --note <要改什么> --studio <根目录> [--digest <摘要>] [--go-on] [--project <项目 ID>] [--apply]
-npm run --silent studio -- task take-up <尝试 ID> --revision <看到的版本> --digest <摘要> --studio <根目录> [--project <项目 ID>] [--apply]
-npm run --silent studio -- task merge-preview <尝试 ID> --studio <根目录> [--project <项目 ID>]          # 合得上吗，和给你运行的 Git 命令
-npm run --silent studio -- task give-up <尝试 ID> --studio <根目录> [--project <项目 ID>] [--processes-gone] [--apply]
-npm run --silent studio -- task reconcile --studio <根目录> [--apply]                                  # 崩溃、重启或恢复旧备份之后
-npm run --silent studio -- task remove-tree <尝试 ID> --studio <根目录> [--discard] [--apply]
-npm run --silent studio -- task backup --to <新文件> --studio <根目录>
-npm run --silent studio -- task restore <备份> --replaced <新文件> --studio <根目录> [--apply]
-npm run --silent studio -- task upgrade --to <目录> --studio <根目录> [--apply]
-npm run --silent studio -- task new-log --studio <根目录> [--apply]                                 # 只在 .studio/local/tasks 丢失时用
-```
-
-都可以加 `--json`。`project bind`、`select`、`unbind`、`recover`、`export`、`resolve` 和 `apply` 都可以加 `--at <目录>`，用那个目录里的项目文件，而不是登记的位置。相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`，`--all` 看全部状态。`revoked` 不能恢复，必须另加 `--irreversible`；别的状态不能加。改变已有来源的许可，用 `source approve` 加 `--source`。
-
-`source approve` 加 `--project`，库就是这个项目私有的，否则所有项目共享，以后不能改。`registry search` 和 `registry show` 加 `--project`，看到的就是这个项目能看到的；不加时看到全部。
-
-`project bind` 不写 `--range` 时，用 `^` 加上现在会选的最好版本。`asset` 必须有 `--mount`，也就是它在项目中的目录；`template` 可以有；其他类型不能有。
+相对路径从本目录算起。`--studio` 必须是用 `init` 建好的目录，也就是里面有 `studio.yaml`。检索默认只看 `published` 和 `deprecated`。改变已有来源的许可，用 `source approve` 加 `--source`；库归一个项目还是所有项目，批准以后不能改。`asset` 绑定时必须有 `--mount`，`template` 可以有，其他类型不能有。
 
 | 退出码 | 含义 |
 |---|---|
 | 0 | 完成，或本来就是这样；草稿有效，发布会成功；解析成功，而且可以应用 |
 | 1 | 草稿无效，目录里的信息不够生成草稿，或与已有的内容冲突，例如内容不同、发布已撤销、已经是 Studio 或项目、已有 `resource.yaml`；已证明解析不了，或锁与项目不符；`project.yaml` 不能由命令修改；项目的文件有冲突，对冲突的选择不合适，或 `mount` 放不下；导出的目标已经存在，或 `--include` 不合适；会话文件接不上已经记录的内容；任务的文件无效，还不能放行，依赖成环，这一步不允许，或已经有了新的一版；现在不能认领，仓库不能有工作树，尝试不能放弃或运行，或工作树里还有别处没有的东西；`task check` 有没通过的，`task collect` 做不成结果，`task accept` 不能接受，`task merge-preview` 有冲突 |
 | 2 | 命令写错 |
-| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3。导出的目录损坏或不合规则也是 3；不完整的导出是 0。`task reconcile` 还有要人决定、没做完或看不了的，也是 3；`task run` 没有开始，`task stop` 不能确认已经停下，或 `task check` 没有全部运行完，也是 3 |
+| 3 | 没有许可，或得不到完整的结论；输出说明原因，例如目录不存在、记录损坏、功能不支持。检索和重建时有内容读不到也是 3，读到的照常打印。来源不完整、没有求解程序时，能不能解析还不知道，也是 3。`apply` 发现与预览不同，或项目有没结束的改动，也是 3。导出的目录损坏或不合规则也是 3；不完整的导出是 0。`task reconcile` 还有要人决定、没做完或看不了的，也是 3；`doctor` 有看不了的是 3，有要做的是 1；`task run` 没有开始，`task stop` 不能确认已经停下，或 `task check` 没有全部运行完，也是 3 |
 
 ## 开发
 

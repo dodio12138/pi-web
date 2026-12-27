@@ -7,6 +7,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { createId } from "../../../packages/studio-core/src/index.ts";
+import { startWorkflow } from "../../../packages/studio-core/src/execution/index.ts";
+import { fakeHost } from "../../../packages/studio-core/test/support/fake-host.mjs";
 import { until } from "../../../packages/studio-core/test/support/workflows.mjs";
 import { allowFolders, send } from "./__fixtures__/studio-routes.mjs";
 import { LIMITS, content, endStudioTasks, ruleOf, setting } from "./__fixtures__/studio-tasks.mjs";
@@ -170,6 +172,20 @@ test("ST-407, RT03: only the page may ask, and nothing that is not said is taken
   const refused = await order("write", { task: id, revision: null, content: { title: "MARKED", objective: "MARKED", allowedChanges: ["../MARKED"] } }, 422);
   assert.ok(!JSON.stringify(refused).includes("MARKED"));
   await ask("list", {}, 200, other);
+});
+
+test("ST-604: a task that is stuck comes with the whole command for it, and the list without one", async (t) => {
+  const { ask, order, claim, studioRoot, store, projects } = await setting(t);
+  const id = createId("task");
+  await order("write", { task: id, revision: null, content: content({ criteria: [{ criterionId: "nice", kind: "manual", description: "d" }] }) });
+  assert.equal((await ask("task", { task: id })).command, null);
+  const starting = { studioRoot, store, projectId: projects.a, by: "human", host: fakeHost([]), model: "stub/one", driver: join(process.cwd(), "packages/studio-core/test/support/no-driver.mjs"), tasks: [{ taskId: id }], release: true };
+  await startWorkflow({ ...starting, digest: (await startWorkflow(starting)).digest, apply: true });
+  const { attempt: { attemptId } } = await claim(id);
+  const { command } = await ask("task", { task: id });
+  assert.equal(command, `npm --prefix ${join(process.cwd(), "packages/studio-core")} run --silent studio -- task run ${attemptId} --model stub/one --studio ${studioRoot}`);
+  const list = await ask("list");
+  assert.deepEqual([list.rows[0].moment, list.rows[0].why, "command" in list.rows[0]], ["stuck", "byHand", false]);
 });
 
 test("ACTUAL ST-407, A01: tasks of an older Studio are upgraded by the person only, with a backup, and tasks of a folder that is not the registered one stay shut", async (t) => {

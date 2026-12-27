@@ -26,6 +26,8 @@ import { type BackupRequest, backupWork, isBackupRequest } from "./studio-backup
 // @ts-expect-error TS5097: Node needs the extension.
 import { logOf } from "./studio-child-log.ts";
 // @ts-expect-error TS5097: Node needs the extension.
+import { commandFor } from "./studio-commands.ts";
+// @ts-expect-error TS5097: Node needs the extension.
 import { type DoctorRequest, doctorWork, isDoctorRequest } from "./studio-doctor.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { type KeepRequest, isKeepRequest, keepWork } from "./studio-keep.ts";
@@ -73,12 +75,12 @@ export type TaskOrder = { request: string } & (
   | { action: "pause" | "cancel"; workflow: string }
   | { action: "giveUp"; task: string; revision: number }
 );
-export type TaskRequest = (TaskQuery | TaskOrder) & { studioRoot: string; projectId: StudioId<"project">; /** The project's folder. */ root: string };
+export type TaskRequest = (TaskQuery | TaskOrder) & { studioRoot: string; projectId: StudioId<"project">; /** The project's folder. */ root: string; /** For `task`: where the command line of Studio is. */ home?: string };
 
 /** How many things wait in each project of the Studio. Only the person's own page may ask. */
 export interface CountRequest { counts: true; studioRoot: string }
 
-// What it gets. No path of this machine is in any of it, but for what the person or the agent wrote.
+// What it gets. No path of this machine is in any of it, but for what the person or the agent wrote, and `TaskDetail.command`.
 
 /** Text whose every character can be told (`shownText`). */
 export interface Shown { lines: string[]; unusual: number }
@@ -177,6 +179,8 @@ export interface TaskDetail {
   lastNote: string | null;
   /** The process that drives it has ended without a word, which the view cannot know. */
   isGone: boolean;
+  /** What leads on where it is stuck and the page has no button for that, to be pasted. */
+  command: string | null;
   origin: Passage | null;
   /** The workflow of the library that it was made from, as it was called then. */
   source: null | { resource: string; version: string; name: string };
@@ -298,13 +302,16 @@ function checkOf({ criterion: { criterionId: id, kind, description }, state, rec
   return { ...check, exitCode, seconds: milliseconds / 1000, hasOutput: output !== "", end: endedBy !== "itself" ? endedBy : signal ? "signal" : isAltered ? "altered" : null, altered: isAltered ? (changed?.names ?? []).slice(0, 20).map(seenName) : [] };
 }
 
-async function detail({ studioRoot, projectId }: At, taskId: string): Promise<TaskDetail> {
-  const flow = (await readOverview({ studioRoot, projectId })).tasks.find(({ task }) => task.taskId === taskId)?.workflow;
+async function detail({ studioRoot, projectId, home }: At & Pick<TaskRequest, "home">, taskId: string): Promise<TaskDetail> {
+  const overview = await readOverview({ studioRoot, projectId });
+  const index = overview.tasks.findIndex(({ task }) => task.taskId === taskId);
+  const flow = overview.tasks[index]?.workflow;
+  const row = rowsOf(overview)[index];
   const isGone = flow?.state === "running" && (await readWorkflow({ studioRoot, projectId, workflowId: flow.workflowId })).driver === null;
   const { taskId: id, title, revision, state, content, worked, origin, sessions } = await readTask({ studioRoot, projectId, taskId: taskId as StudioId<"task"> });
   const review = worked && await readReview({ studioRoot, projectId, attemptId: worked });
   return {
-    id, title, revision, state, content, isGone, origin: origin && !isFromSet(origin) ? { session: origin.sessionId, entry: origin.entryId } : null, source: isFromSet(origin) ? { resource: `${origin.libraryId}/${origin.resourceId}`, version: origin.version, name: origin.name } : null, chats: sessions.map(({ attemptId, number, sessionId }) => ({ attempt: attemptId, number, session: sessionId })), commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
+    id, title, revision, state, content, isGone, command: row?.moment === "stuck" && home !== undefined ? commandFor(row.why, overview.tasks[index], { studioRoot, home }) : null, origin: origin && !isFromSet(origin) ? { session: origin.sessionId, entry: origin.entryId } : null, source: isFromSet(origin) ? { resource: `${origin.libraryId}/${origin.resourceId}`, version: origin.version, name: origin.name } : null, chats: sessions.map(({ attemptId, number, sessionId }) => ({ attempt: attemptId, number, session: sessionId })), commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
     review: review ? { attempt: worked, digest: review.result?.digest ?? null, commit: review.result?.commit.slice(0, 8) ?? null, checks: review.standings.map(checkOf), hasRoom: review.hasRoom } : null,
   };
 }

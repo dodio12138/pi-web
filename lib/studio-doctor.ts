@@ -3,11 +3,13 @@
 // see `runStudioJob()` in lib/studio-tasks.ts.
 
 // @ts-expect-error TS5097: Node needs the extension.
-import { commandLine, examineStudio, shellWord, type Finding } from "../packages/studio-core/src/doctor/index.ts";
+import { examineStudio, type Finding } from "../packages/studio-core/src/doctor/index.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { processSolver } from "../packages/studio-core/src/resolver/index.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { atTimes } from "./studio-backup.ts";
+// @ts-expect-error TS5097: Node needs the extension.
+import { pasteable } from "./studio-commands.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { seenName } from "./studio-seen.ts";
 
@@ -25,8 +27,7 @@ export const isDoctorRequest = (request: object): request is DoctorRequest => "j
 export async function doctorWork({ studioRoot, solverPath, verify, home }: DoctorRequest, signal: AbortSignal, say: (progress: { done: number; total: number }) => void): Promise<DoctorAnswer> {
   const onProgress = atTimes(say);
   const { findings } = await examineStudio({ studioRoot, verify, solver: { port: processSolver({ command: solverPath }), build: [] }, signal, onProgress: (part) => onProgress(part, 1) });
-  const studio = `npm --prefix ${shellWord(home)} run --silent studio --`;
   // What harms nothing is for the command line, and that the solver is not built the settings say already.
   const own = findings.filter(({ rule, severity }) => (severity !== "note" || rule === "studio.empty") && rule !== "solver.missing");
-  return { count: own.length, findings: own.slice(0, MAX_SHOWN).map((one) => ({ ...one, name: one.name === null ? null : seenName(one.name), ...(one.names ? { names: one.names.map(seenName) } : {}), ...(one.at?.pointer ? { at: { ...one.at, pointer: seenName(one.at.pointer) } } : {}), commands: one.commands.map((words) => commandLine(words, studio)) })) };
+  return { count: own.length, findings: own.slice(0, MAX_SHOWN).map((one) => ({ ...one, name: one.name === null ? null : seenName(one.name), ...(one.names ? { names: one.names.map(seenName) } : {}), ...(one.at?.pointer ? { at: { ...one.at, pointer: seenName(one.at.pointer) } } : {}), commands: one.commands.map((words) => pasteable(words, home)) })) };
 }

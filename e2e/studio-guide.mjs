@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { fitsPhone, pickFolder, studioOf, writeSession } from "./studio-fixtures.mjs";
 
 const SKILL = "---\nname: lamp-lighter\ndescription: 点灯，先看灯芯。\n---\n\n# 点灯\n";
+/** Another text in the same files is 1.0.1. Another file would make it 1.1.0. */
+const CHANGED = `${SKILL}\n雾里点两次。\n`;
 const guide = readFileSync(new URL("../docs/studio.md", import.meta.url), "utf8");
 /** Each name once more than before, further down in the guide: lib/studio-guide.test.mjs asks the same without a browser. */
 function reader() {
@@ -33,7 +35,7 @@ async function firstHour({ page, base, library, first, second, press, tick, isTo
   const isQuiet = () => page.waitForFunction(() => !document.querySelector('.studio-panel [aria-busy="true"]'));
   const fits = async () => { if (isTouch) await fitsPhone(panel); };
   const lockOf = (folder) => readFileSync(join(folder, "project.lock.yaml"), "utf8");
-  const hasNew = (folder) => readdirSync(join(folder, ".studio/resources"), { recursive: true }).some((name) => /(^|\/)lamp-lighter-[^/]+\/more\.md$/.test(name));
+  const hasNew = (folder) => readdirSync(join(folder, ".studio/resources"), { recursive: true }).some((name) => /(^|\/)lamp-lighter-[^/]+\/SKILL\.md$/.test(name) && readFileSync(join(folder, ".studio/resources", name), "utf8") === CHANGED);
 
   // Switched on, with a new library in an empty folder.
   await page.goto(`${base}/?session=${one}`);
@@ -81,7 +83,7 @@ async function firstHour({ page, base, library, first, second, press, tick, isTo
   const before = lockOf(second);
 
   // A new version for the one. The other stays as it is, and can be told to stay so.
-  writeFileSync(join(first, "lamp-lighter/more.md"), "雾里点两次。\n");
+  writeFileSync(join(first, "lamp-lighter/SKILL.md"), CHANGED);
   await open(one);
   assert.equal(await view("library").textContent(), named("资源库"));
   await press(view("library"));

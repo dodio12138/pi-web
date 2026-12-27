@@ -101,7 +101,9 @@ test("ST-505: a new version knows its resource by where it came from, says what 
   const { record: first } = await keep(paths, { words: { description: "My own words" } });
   assert.equal((await look(["docs"])).last, null, "another place is another resource");
 
-  writeFiles(root, { "skills/painter/SKILL.md": skill("pixel-painter", "Draws better."), "skills/painter/notes.md": "new\n" });
+  writeFiles(root, { "skills/painter/SKILL.md": skill("pixel-painter", "Draws better.") });
+  assert.equal((await look(paths)).words.version, "1.0.1", "other text in the same files");
+  writeFiles(root, { "skills/painter/notes.md": "new\n" });
   rmSync(join(root, "skills/painter/scripts"), { recursive: true });
   const seen = await look(paths);
   assert.deepEqual([seen.last.key, seen.last.isFound, seen.last.isOtherwise, seen.changes, seen.gone], [{ libraryId: first.libraryId, resourceId: first.resourceId }, true, false, { "SKILL.md": "changed", "notes.md": "added" }, ["scripts/run.sh"]]);

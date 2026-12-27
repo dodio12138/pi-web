@@ -34,12 +34,6 @@ const STUCK: Record<string, MessageKey> = {
   model: "studio.task.stuck.model", credentials: "studio.task.stuck.credentials", place: "studio.task.stuck.place", unseen: "studio.task.stuck.unseen", unknownTree: "studio.task.unknownTree",
   problems: "studio.task.stuck.problems", tooMany: "studio.task.stuck.tooMany", noTree: "studio.task.stuck.tree", otherTree: "studio.task.stuck.tree", lock: "studio.task.stuck.tree", byHand: "studio.task.stuck.byHand",
 };
-/** What only the command line can put right, and with which command. */
-const COMMANDS: Record<string, string> = {
-  place: "studio task attempts", unseen: "studio task attempts", unknownTree: "studio task reconcile", noTree: "studio task attempts", otherTree: "studio task collect", lock: "studio task review", byHand: "studio task run", damaged: "studio task attempts", problems: "studio task collect", tooMany: "studio task collect",
-};
-export const commandFor = ({ moment, why }: Pick<TaskRow, "moment" | "why">): string | null => (moment === "stuck" && why ? COMMANDS[why] ?? null : null);
-
 const LACKS: Record<string, MessageKey> = { scope: "studio.task.lacks.scope", criterion: "studio.task.lacks.criterion", limits: "studio.task.lacks.limits", room: "studio.task.lacks.room" };
 
 /** Why a result needs a closer look than any other, or null. */

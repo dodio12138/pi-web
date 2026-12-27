@@ -522,6 +522,8 @@ export async function studioSession(settings: StudioSettings, body: unknown, sig
 
 // Tasks
 
+/** The folder from which npm starts Studio's command line. */
+const commandLineHome = () => join(process.cwd(), "packages", "studio-core");
 const elsewhere = () => new StudioRequestError(409, "DIRTY_CONFLICT", "The tasks of this project belong to the folder in which it is registered.", { issues: [{ pointer: "", rule: "project.elsewhere" }] });
 
 /**
@@ -535,7 +537,7 @@ export async function studioTasks(settings: StudioSettings, body: unknown): Prom
   if (state === "elsewhere") throw elsewhere();
   // A chat of another folder is not named in a task of this one. One that is gone meanwhile is.
   if (request.action === "write" && request.origin) await sessionFile(request.origin.session, at);
-  const answer = await askStudioTasks({ ...request, studioRoot, projectId, root: at });
+  const answer = await askStudioTasks({ ...request, studioRoot, projectId, root: at, ...(request.action === "task" ? { home: commandLineHome() } : {}) });
   if (request.action !== "task") return { body: answer };
   const detail = JSON.parse(answer) as TaskDetail;
   const chats = new Set([...detail.chats.map(({ session }) => session), ...(detail.origin ? [detail.origin.session] : [])]);
@@ -608,7 +610,7 @@ export async function studioBackup(body: unknown): Promise<StudioAnswer> {
 /** Looks at all of it, when the person asks for it. */
 export function studioDoctor(settings: StudioSettings, body: unknown): StudioAnswer {
   const request = parse(REQUESTS.doctor, body);
-  if (request.action === "look") startDoctorJob({ job: "doctor", studioRoot: settings.studioRoot, solverPath: studioSolver(settings).path, verify: true, home: join(process.cwd(), "packages", "studio-core") });
+  if (request.action === "look") startDoctorJob({ job: "doctor", studioRoot: settings.studioRoot, solverPath: studioSolver(settings).path, verify: true, home: commandLineHome() });
   if (request.action === "stop") stopDoctorJob(request.job);
   if (request.action === "dismiss") dismissDoctorJob(request.job);
   // Nothing was ever written there, or all of it is gone: nobody can tell, so the settings say just that.

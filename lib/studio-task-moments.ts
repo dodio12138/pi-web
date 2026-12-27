@@ -65,8 +65,9 @@ export function momentOf({ task, attempt, workflow, review }: Seen, { isAsking =
 
   if (task.state === "active") {
     if (attempt?.isStopping) return at("stopping");
+    // Also while the attempt has not ended as far as anybody knows: whoever drove it has given up looking.
+    if (step?.state === "waiting" || step?.state === "needsLook") return at("stuck", step.why);
     if (attempt?.status === "running") return isAlone && step?.action?.kind === "look" ? at("stalled") : at("working");
-    if (step?.state === "waiting") return at("stuck", step.why);
     if (flow?.state === "paused" && isAlone) return at("paused");
     return flow && !isAlone ? at("working") : at("stalled");
   }
