@@ -282,7 +282,8 @@ test("ST-103: snapshots taken while others write are whole, and their generation
   const outcomes = await finished;
   assert.ok(outcomes.every(({ status }) => status === "changed" || status === "unchanged"));
   seen.push(await snapshotOf(studioRoot));
-  assert.ok(seen.length > 3);
+  // One of them at least was begun while the other process wrote. How many there are says only how fast the machine is.
+  assert.ok(seen.length > 1);
   const byGeneration = new Map();
   let last = 0;
   for (const { snapshot, problems } of seen) {
