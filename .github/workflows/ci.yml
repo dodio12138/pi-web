@@ -107,7 +107,8 @@ jobs:
   # A Mac, for this fork's own branches and by hand: nothing of upstream waits for it.
   macos:
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/feat/') }}
-    runs-on: macos-latest
+    # Intel, as the Mac that this is used on.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     # As above: one upstream test is known to fail on Node 25, so read the log.
     continue-on-error: true
