@@ -1,4 +1,4 @@
-// The Studio command line, as far as it exists; USAGE lists it.
+// The Studio command line. COMMANDS is all there is to say about each command.
 //
 // Exit codes: 0 it is done, or the draft is valid and publishing it would work
 // or change nothing, or the project resolves; 1 the draft is not valid, the
@@ -10,7 +10,6 @@ import { realpath, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
 import { RESOURCE_KINDS, StudioError, blobDigest, canonicalBytes, createId, createSourceSpan, formatResourceKey, isId, isUtcTimestamp, parseResourceKey, textBlockBytes, toStudioError, utf16RangeToBytes } from "../src/index.ts";
 import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, lookAtFiles, openDiskStore, openRelease, previewPublish, publishDraft, publishFiles, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
@@ -30,224 +29,8 @@ import { backupStudio, findBackups, identityByBackup, lookAtBackup, restoreLost,
 import { HIDDEN, commandLine, examineStudio, shellWord } from "../src/doctor/index.ts";
 // The package itself knows no host. Here the two are put together.
 import { piHostProfile, piSessions } from "../../studio-adapter-pi/src/index.ts";
+import { commandLineOf } from "./command-line.mjs";
 import { solverPath } from "./solver-path.mjs";
-
-const USAGE = `Usage:
-  studio init --name <name> --path <dir>
-  studio backup --to <dir> --studio <root>
-      copies the whole Studio into a new folder in this one, on any disk, while everything goes on; what was written is read back and compared
-      not in it: the projects' own files, Pi's sessions, the work trees of attempts
-  studio restore <backup> [--studio <root>] [--to <new dir>] [--partly] [--apply]
-      shows what a backup holds and what of it is damaged, and with --apply makes a Studio of it in a new folder; the one that you use now stays as it is
-      <backup>: its folder, or the one that it is in
-      --studio: the Studio that you use now: what was deleted, revoked or withdrawn in it since stays so. --partly: of a damaged backup, all that is whole
-  studio restore <backup> --lost --studio <root> [--digest <digest>] [--apply]
-      puts back only what this Studio has lost since: files of releases, and records that are gone or damaged. What was written since stays
-      --digest: needed for any backup but the last one as it was made: that you have seen what it would add. The preview prints it
-  studio doctor --studio <root> [--verify]
-      says whether the whole Studio is sound, what is not, and what to do about it. It only reads, also while everything goes on
-      --verify: reads every byte of all releases, too, instead of only looking whether all of it is there
-  studio project create --root <dir> --name <name> --studio <root> [--template <library>/<resource>]
-      --template: binds this template from the beginning; its files come when the first plan is applied
-  studio project register --root <dir> --studio <root>
-      for a directory that has the project.yaml of this Studio's project already, such as a clone
-  studio project register --root <dir> --adopt --studio <root> [--apply]
-      for a project of another Studio: shows the one line of project.yaml that would change, and with --apply changes it and registers the project
-  studio project list --studio <root>
-  studio project grant <project> --reads <project> [--expires <time>] --studio <root>
-      lets the first read the private libraries of the second; <time> is UTC, like 2030-01-31T00:00:00Z
-  studio project revoke <grant> --studio <root>
-  studio project bind <project> <library>/<resource> --studio <root> [--range <range>] [--pin | --no-pin] [--feature <name>]... [--mount <path>] [--apply]
-      shows the binding for project.yaml, and writes it with --apply; for a resource that is bound already, only what is given changes
-      <range>: without it, ^ and the best release there is; --mount: the directory in the project for an asset, which needs one, or a template
-  studio project select <project> <library>/<resource>... --studio <root> [--into <library>/<resource>=<path>]... [--feature <library>/<resource>=<name>]... [--digest <digest> --apply]
-      shows what several resources would come to in the project together: their versions, what comes along and for whom, and what does not go together
-      with --apply it binds all of them, in one change of project.yaml, if that is still as it was shown; --into: the directory for an asset, which needs one, or a template
-  studio project unbind <project> <library>/<resource> --studio <root> [--apply]
-  studio project recover <project> --studio <root>
-      takes back a change of its files that was interrupted, or finishes it
-  studio project export <project> --to <new dir> --studio <root> [--include <library>/<resource>]... [--preview]
-      writes the releases of its lock that may be passed on, for another Studio; the project's own files travel by Git
-      --include: a release whose license leaves that open goes in on your word; never one whose license forbids it
-  studio project import <dir> --studio <root> [--preview]
-      checks everything in an export and adds its releases to this Studio
-  studio resolve <project> --preview --studio <root> [--mode <mode>] [--target <library>/<resource>]... [--keep <path>]... [--replace <path>]... [--beside <path>]...
-      shows which releases the project would use, and every file that would change
-      <mode>: install, which keeps what is locked, update, which needs --target, update-all, or frozen, which takes the lock as it is
-      for a file in conflict, or with a / at the end of <path> for all below that directory:
-      --keep: it stays, and is yours from now on; --beside: the same, and the new one is written next to it as <name>.studio-new<.ext>
-      --replace: the new one takes its place, and yours goes to .studio/replaced/; also gives a file back to Studio that was kept before
-  studio apply <project> --digest <digest> --studio <root> [the other options of the preview]
-      does what the preview with the same options showed, if that is still the same; the preview prints the whole command
-  studio resource keep <path>... --project <id> --studio <root> [--at <dir>] [--attempt <id>] [--new | --target <library>/<resource>] [what it says] [--version <version>] [--also <path>]... [--leave-out <path>]... [--keep-folder | --drop-folder] [--digest <digest> --apply]
-      shows what these files and folders of the project would be in your own library, shared by all your projects, and publishes just that with --apply; nothing is written into the project
-      --attempt: the files of the result of it that you accepted, instead of those in the folder
-      without --new or --target it is a new version of what came from the same place before; --also: what Git ignores comes along all the same
-      a template begins with these files in a new project: those of a folder that was named by itself directly, and others in the folder they are in now; --keep-folder or --drop-folder says otherwise
-      what it says: [--kind skill|knowledge|asset|template] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>] [--license <text>]
-  studio resource bundle <library>/<resource>... --project <id> --studio <root> [--at <dir>] [--target <library>/<resource>] [--name <text>] [--description <text>] [--version <version>] [--feature <library>/<resource>=<name>]... [--digest <digest> --apply]
-      shows these resources as one, a bundle in your own library, in versions that go together, and publishes just that with --apply; a project that binds it gets all of them
-      --target: a new version of this bundle, made of exactly these; --feature: what this one brings is a part, too
-  studio resource create <dir> --library <id> [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>]
-      writes the directory's resource.yaml from what is there, and says which of the options it needs
-  studio resource validate <dir>
-  studio resource publish <dir> --studio <root> --source <id>
-  studio resource publish <dir> --preview --studio <root> [--source <id>]
-  studio resource lifecycle <library>/<resource>@<version> <state> --studio <root> --source <id> [--reason <text>]
-      <state>: published, deprecated, yanked, archived, or revoked, which is final and needs --irreversible
-  studio source approve <library> --allow publish,lifecycle --studio <root> [--source <id>] [--project <id> | --shared]
-      <library>: its ID, or new for a new library, whose ID is printed
-      --project: the library is private to this project; otherwise all projects share it. --shared: says so for a library that has releases already
-  studio source list --studio <root>
-  studio source withdraw <id> --studio <root>
-  studio registry rebuild [--verify] --studio <root>
-  studio registry search [<text>] --studio <root> [--kind <kind>] [--library <id>] [--project <id>] [--all]
-      <kind>: ${RESOURCE_KINDS.join(", ")}
-      --all: also releases that are yanked, archived or revoked
-  studio registry show <library>/<resource>@<version> --studio <root> [--project <id>]
-      --project: what this project sees, instead of everything
-  studio session assign <session file> --project <id> --studio <root> [--restart] [--apply]
-      shows what putting this Pi session into the project would do, and does it with --apply; also for a file that was moved, and to move a session to another project
-      --restart: the file does not go on from what was recorded; begins a new record, and closes the old one as it is
-  studio session remove <session> --studio <root> [--apply]
-      takes it out of its project, which then reads nothing of it; the record stays
-  studio session delete <session> --studio <root> [--apply]
-      deletes the record for good, also one that is still in a project; the session file stays where it is
-  studio session list --studio <root> [--project <id>]
-  studio session record <session> --studio <root> [--apply]
-      shows how much is new in the file, and records it with --apply; the text itself stays in the file
-  studio session show <session> --studio <root> [--project <id>] [--branch <id>]
-      its branches and events; --branch: only what this branch sees
-  studio session text <session> <entry> --studio <root> [--project <id>]
-      the text of a recorded entry, from the session file; <entry>: the ID that show prints
-  studio session graph <session> --branch <id> --studio <root> [--project <id>]
-      what this branch sees, as nodes: messages, headings, list items, paragraphs and tool calls, and what belongs to what; nothing is guessed and nothing stored
-  studio session plan <session> --branch <id> --budget <tokens> --studio <root> [--fixed <tokens>] [--reserve <tokens>] [--margin <tokens>] [--at <entry>] [--lock <node or note>]... [--exclude <node or note>]... [--project <id>]
-      what Studio would put into the next request, what it would leave out and why, and how that differs from what Pi sends; nothing is sent or changed
-      --budget: all that the model takes; --fixed: instructions and tools; --reserve: kept for the answer; without these two, what the file says or a quarter of the budget each
-      --at: as if the branch ended after this entry; --lock: has to be in; --exclude: must not be in, nor a summary made from it
-  studio session note <session> --node <node> --studio <root> [what it says] [--project <id>] [--apply]
-  studio session note <session> --entry <entry> --quote <text> --studio <root> [what it says] [--project <id>] [--apply]
-      shows a note of yours on a node that graph prints, or on words that occur once in the entry, and writes it with --apply
-  studio session note <note> --studio <root> [what it says] [--project <id>] [--apply]
-      changes only what is given; what the note said before stays readable
-      what it says: [--text <text>] [--kind <kind>] [--state <state>] [--follow-up | --no-follow-up] [--supersedes <note>]... [--derived-from <note>]... [--contradicts <note>]...
-      <kind>: ${NOTE_KINDS.join(", ")}, or none; <state>: ${NOTE_STATES.join(", ")}
-      --supersedes counts once the note is confirmed; <note> may be none, to take back what was given before
-  studio session notes <session> --studio <root> [--project <id>] [--branch <id>]
-  studio session delete-note <note> --studio <root> [--apply]
-      deletes the note for good, with all it ever said
-  studio session search <text> --studio <root> [--project <id>] [--session <session>] [--branch <id>] [--limit <number>] [--cursor <cursor>]
-      finds what was said, and your notes; all words must occur in one text, and symbols count as typed
-      --limit: at most this many hits, up to ${MAX_HITS}; --cursor: goes on where the search before stopped
-  studio session backup --to <new file> --studio <root>
-      writes the records of all sessions to a file outside .studio/; the session files are not in it
-  studio session restore <backup> --replaced <new file> --studio <root> [--apply]
-      <backup>: one of the sessions alone, or a backup of the whole Studio, of which only this is taken
-      shows what putting the backup in the place of the records would do, and does it with --apply; what was deleted or taken out since stays so
-      --replaced: where the records go that are there now
-  studio session upgrade --to <dir> --studio <root> [--apply]
-      for records of an older build: writes a backup into the directory, and brings them to this version
-  studio session new-log --studio <root> [--apply]
-      only when .studio/local/sessions is lost, which says what was taken out and deleted: begins it anew
-  studio task create --from <file> --project <id> --studio <root> [--apply]
-      shows the task that the file describes, with every command that it names, and writes it down as a draft with --apply; see the README of studio-core for the file
-  studio task revise <task> --from <file> --revision <number> --studio <root> [--project <id>] [--apply]
-      the file says all of the next revision, not only what is new; get the one there is with: studio task show <task> --yaml
-      --revision: the one that you have seen; if there is another one by now, nothing is changed
-  studio task ready <task> --revision <number> --studio <root> [--project <id>] [--apply]
-      releases a draft, or a failed task that may take more now: its commands run later without another question. Nothing runs yet. It is blocked while it waits for other tasks
-  studio task cancel <task> --revision <number> --studio <root> [--project <id>] [--apply]
-      gives it up for good; it stays readable
-  studio task delete <task> --revision <number> --studio <root> [--apply]
-      deletes the task for good, with all it ever said
-  studio task show <task> --studio <root> [--project <id>] [--yaml]
-      --yaml: as a file for revise
-  studio task list --studio <root> [--project <id>]
-  studio task order --project <id> --studio <root>
-      what could be started now, and what waits for what
-  studio task claim --project <id> --studio <root> [--commit <commit>] [--unmerged] [--apply]
-  studio task claim <task> --revision <number> --studio <root> [--project <id>] [--commit <commit>] [--unmerged] [--apply]
-      shows what an attempt at the first task that is ready, or at this one, would start from and which of your files it would not have; with --apply it gets a Git work tree and a branch of its own. To let an Agent work in it: studio task run
-      <commit>: without it, the result with which you wanted to go on when you sent it back, or else the one that is checked out in the project
-      --unmerged: also when that does not have accepted work that the task depends on
-  studio task run <attempt> --model <provider>/<model> --studio <root> [--project <id>] [--apply]
-      shows everything that Pi would be told, its limits and what it may do; with --apply a Pi session begins to work in the attempt's work tree, and goes on when this command ends. That costs money with a paid model
-      <model>: as Pi names it; none is taken when you name none. Pi uses its own credentials for it
-  studio task stop <attempt> --studio <root> [--project <id>] [--apply]
-      stops the run of an attempt, wherever it was started, and looks whether it has stopped
-  studio task show-run <attempt> --studio <root> [--project <id>]
-      what Pi was told, what happened, which commands it ran, and where its session is
-  studio task approvals --studio <root> [--project <id>]
-      which commands wait for your yes or no, and why you are asked
-  studio task approval <operation> --studio <root> [--project <id>]
-      one command in full: every character of it, where it runs, and what became of it
-  studio task answer <operation> --digest <digest> (--yes | --yes-for-run | --no) --studio <root> [--note <text>] [--project <id>] [--apply]
-      shows the command again, and with --apply answers. The first answer counts. It runs with all your rights
-      --yes: once; --yes-for-run: also when Pi wants to run exactly the same again in this run; --note: a sentence for Pi
-  studio task take-back <operation> --studio <root> [--project <id>] [--apply]
-      takes back a --yes-for-run. What has begun goes on; to end that: studio task stop
-  studio task collect <attempt> --studio <root> [--project <id>] [--apply]
-      after an attempt has ended: makes a commit of what stands in its work tree, which you can look at, check and accept. Your branch and files stay as they are
-  studio task changes <attempt> --studio <root> [--project <id>] [--file <path>]
-      what that changes, what you should look at first before all others; --file: all of this one
-  studio task review <attempt> --studio <root> [--project <id>] [--criterion <name>]
-      how far each criterion of the task has passed for it, and what is in the way of accepting it; --criterion: every receipt of this one, with what was printed
-  studio task check <attempt> --digest <digest> --studio <root> [--project <id>] [--criterion <name>]... [--apply]
-      shows which checks of the task Studio would run on the result, and with --apply runs them with all your rights, and waits for them
-      without --criterion, all that have not passed yet
-  studio task judge <attempt> --digest <digest> --criterion <name> (--passed | --failed) --studio <root> [--note <text>] [--project <id>] [--apply]
-      says how a criterion stands that only you can judge
-  studio task accept <attempt> --revision <number> --digest <digest> --studio <root> [--project <id>] [--apply]
-      only when every criterion has passed for this very result, and it changes nothing that the task does not allow. Merges nothing
-  studio task send-back <attempt> --revision <number> --note <text> --studio <root> [--digest <digest>] [--go-on] [--project <id>] [--apply]
-      gives the task back for another attempt, which is told what you write in the note
-      --go-on: the next attempt begins from this result; without it, from your own commit. --digest: needed when there is a result
-  studio task take-up <attempt> --revision <number> --digest <digest> --studio <root> [--project <id>] [--apply]
-      puts the result of the last attempt up for review again, for the task as it says now, instead of another attempt
-  studio task merge-preview <attempt> --studio <root> [--project <id>]
-      what merging its result into what you have checked out would give, and the Git command for it. Studio merges nothing itself
-  studio task attempts --studio <root> [--project <id>]
-      what is at work, what became of the others, and where their work trees are
-  studio task attempt <attempt> --studio <root> [--project <id>]
-      one of them, with all that it started from and what was not recorded
-  studio task give-up <attempt> --studio <root> [--project <id>] [--processes-gone] [--apply]
-      ends an attempt and gives its task back; its work tree stays
-      --processes-gone: you have looked, and nothing that it started is still running. If that is wrong, two may write at the same time
-  studio task reconcile --studio <root> [--apply]
-      after a crash, a restart or an older backup: says how every attempt stands, does what was left undone, and says what only you can decide. It starts nothing and stops nothing
-  studio task remove-tree <attempt> --studio <root> [--discard] [--apply]
-      removes the work tree of an attempt that has ended; its branch stays if it has commits of its own
-      --discard: also with work in it that is nowhere else
-  studio task backup --to <new file> --studio <root>
-  studio task restore <backup> --replaced <new file> --studio <root> [--apply]
-  studio task upgrade --to <dir> --studio <root> [--apply]
-      all tasks of the Studio, as for the sessions, also from a backup of the whole Studio
-  studio task new-log --studio <root> [--apply]
-      only when .studio/local/tasks is lost, which says what was deleted: begins it anew
-  studio workflow start --model <provider>/<model> --project <id> --studio <root> [--task <task>]... [--from <file> --task <name>=<task>...] [--retries <number>] [--digest <digest> --apply]
-      shows what would be done by itself with your released tasks, one after the other: Pi works on each, Studio makes a result and runs the checks, and then it waits for you. With --apply it begins, and goes on when you close this window
-      --task: only these, instead of all that are released. --from: the steps and their order as a file, see the README of studio-core; then --task says which task each of its names is
-      --retries: how many more attempts there may be at each task after a fault of the model or its server, at most ${MAX_RETRIES}; without it none. --digest: of what you were shown
-  studio workflow list --studio <root> [--project <id>]
-      where every workflow stands, and what waits for you
-  studio workflow show <workflow> --studio <root> [--project <id>]
-      each step, and what has to happen for it to go on
-  studio workflow continue <workflow> --studio <root> [--project <id>] [--again <task>]... [--apply]
-      lets it go on after you have done your part, after a pause, or after a crash
-      --again: one more attempt at this task, for example after you sent its work back. That costs money with a paid model
-  studio workflow pause <workflow> --studio <root> [--project <id>] [--apply]
-      nothing new begins. What runs goes on
-  studio workflow cancel <workflow> --studio <root> [--project <id>] [--apply]
-      ends it, stops what it has at work, and looks whether that has stopped. Results and tasks stay
-  studio workflow keep <task>... --project <id> --studio <root> [--new | --target <library>/<resource>] [--name <text>] [--description <text>] [--version <version>] [--partly] [--digest <digest> --apply]
-      shows these tasks and their order as a workflow in your own library, and publishes just that with --apply: what each one says, and nothing of its attempts, results or project
-      without --new or --target it is a new version of the workflow that all of them were made from; --partly: also when one waits for a task that is not among them, which is left out
-  studio workflow use <library>/<resource>@<version> --project <id> --studio <root> [--apply]
-      shows the tasks that a workflow holds, and makes drafts of them in this project with --apply. Nothing is released or begun by that, and later versions do not change them
-project bind, select, unbind, recover and export, resolve and apply also take --at <dir>:
-      another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
-Every command takes --json.`;
 
 /** Draft paths may hold characters that move the cursor or reorder text; in JSON the same escape means the same character. */
 const visible = (text) => text.replace(HIDDEN, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -330,7 +113,6 @@ async function publish(directory, { studio, source }) {
   return { code: 0, json: { report, status, record, lifecycle }, lines: [...reportLines(report), line] };
 }
 
-const KEEP_WORDS = ["kind", "entry", "name", "slug", "description", "license", "version"];
 const KEEP_NEEDED = { ...NEEDED, kind: "--kind <kind>  There is no SKILL.md, so say what it is: knowledge, asset or template." };
 const AGAINST_LAST = { added: "new", changed: "changed" };
 /** Files of a project in the person's own library (M5-ADR-0070): shown first, and then exactly that. */
@@ -642,7 +424,7 @@ function resolveOptions(projectId, { studio, at, mode = "install", target = [], 
   const type = mode === "update-all" ? "updateAll" : mode;
   return { studioRoot: studio, store: openDiskStore(studio), projectId, at, mode: type === "update" ? { type, targets: target.map(parseKey) } : { type }, solver: processSolver({ command: solverPath() }), choices: { keep, replace, beside } };
 }
-const isResolveCommand = ([project], { mode = "install", target }) => isId("project", project) && MODES.includes(mode) && (mode === "update") === (target !== undefined) && (target ?? []).every(parseKey);
+const hasFittingMode = (_, { mode, target }) => (mode === "update") === (target !== undefined);
 
 async function preview(projectId, options) {
   const { result, slugs, releases, problems, plan } = await previewApply(resolveOptions(projectId, options));
@@ -987,10 +769,7 @@ function taskChangeResult(change, done) {
 }
 const listedTaskLines = (task) => [`${taskName(task)}  ${task.state}`, ...openLines(task).map((line) => `  ${line}`)];
 const changeOptions = (taskId, { studio, project = null, revision, apply }) => ({ studioRoot: studio, projectId: project, taskId, revision: Number(revision), by: "human", apply });
-const isAttempt = ([attempt]) => isId("attempt", attempt);
-const isOperation = ([operation]) => isId("operation", operation);
 const ANSWER_OPTIONS = { yes: "once", "yes-for-run": "run", no: "no" };
-const isTaskChange = ([task], { revision }) => isId("task", task) && /^[1-9]\d{0,8}$/.test(revision);
 function taskDeletionResult(deletion) {
   const { status, isWritten, task } = deletion;
   const lines = status === "unchanged" ? ["It was deleted before. Nothing changed."] : [
@@ -1512,10 +1291,8 @@ async function useWorkflow([name], { studio, project: projectId, apply }) {
     ],
   };
 }
-const isWorkflow = ([workflow]) => isId("workflow", workflow);
 /** `<task>`, or `<name>=<task>` for a file with steps. */
 const namedTask = (text) => { const [taskId, name] = text.split("=").reverse(); return { taskId, ...(name === undefined ? {} : { name }) }; };
-const isDecision = ([attempt], { revision }) => isId("attempt", attempt) && /^[1-9]\d{0,8}$/.test(revision);
 const decisionOptions = (attemptId, { studio, project = null, revision, digest, apply }) => ({ studioRoot: studio, projectId: project, attemptId, revision: Number(revision), digest, by: "human", apply });
 /** Ends a check in an orderly way when the person stops the command. */
 async function untilStopped(work) {
@@ -1530,10 +1307,6 @@ async function untilStopped(work) {
   }
 }
 
-const STATES = ["published", "deprecated", "yanked", "archived", "revoked"];
-const ACTIONS = ["publish", "lifecycle"];
-const MODES = ["install", "update", "update-all", "frozen"];
-const isKindIfAny = (kind) => kind === undefined || RESOURCE_KINDS.includes(kind);
 
 /** `library/resource`, or null. */
 function parseKey(text) {
@@ -1716,42 +1489,73 @@ async function doctor(_, { studio, verify }) {
   };
 }
 
-/** Each: how many operands it takes, the options it needs and may have, what else must hold, and what it does. */
-const COMMANDS = {
+const NOTE_SAYS = "[--text <text>] [--kind <note kind>] [--state <note state>] [--follow-up | --no-follow-up] [--supersedes <note or none>]... [--derived-from <note or none>]... [--contradicts <note or none>]... [--project <project>] [--apply]";
+/**
+ * Each command, once: what it does in one line, how it is written (command-line.mjs
+ * reads that), what an argument or option means where WORDS does not say it, whether
+ * it writes without --apply, an example, and what else must hold. A new one needs
+ * nothing anywhere else.
+ */
+export const COMMANDS = {
   init: {
-    operands: 0, needs: ["name", "path"], may: [],
+    does: "makes a new Studio, or gives one that has lost its studio.yaml its own again",
+    forms: "--name <name> --path <dir>",
+    says: { path: "its folder; a new one is made" }, writes: true, example: 'init --name "My Studio" --path ~/Studio',
     async run(_, options) {
       const studio = await initStudio({ ...options, identity: identityByBackup });
       return { code: 0, json: { studio }, lines: [`${studio.studioId}  ${oneLine(studio.name)}`] };
     },
   },
-  backup: { operands: 0, needs: ["to", "studio"], may: [], run: backUp },
-  restore: {
-    operands: 1, needs: [], may: ["studio", "to", "partly", "lost", "digest", "apply"],
-    check: (_, { studio, to, partly, lost, digest, apply }) => (lost ? studio !== undefined && to === undefined && !partly : digest === undefined && (!apply || to !== undefined)), run: restore,
+  backup: {
+    does: "copies the whole Studio into a new folder, while everything goes on, and reads back what was written; without the projects' own files, Pi's sessions and the work trees of attempts",
+    forms: "--to <dir> --studio <root>",
+    says: { to: "gets the new folder; on any disk" }, writes: true, example: "backup --to /Volumes/Stick --studio ~/Studio",
+    run: backUp,
   },
-  doctor: { operands: 0, needs: ["studio"], may: ["verify"], isForAnyFolder: true, run: doctor },
+  restore: {
+    does: "shows what a backup holds and what of it is damaged, and makes a new Studio of it; or puts back what this one has lost",
+    forms: ["<backup> [--studio <root>] [--partly] [--to <new dir> [--apply]]", "<backup> --lost --studio <root> [--digest <digest>] [--apply]"],
+    says: {
+      "<backup>": "its folder, or the one that it is in", studio: "the Studio that you use now, which stays as it is: what was deleted, revoked or withdrawn in it since stays so", to: "becomes the new Studio", partly: "of a damaged backup, all that is whole",
+      lost: "puts back into this Studio only files of releases and records that are gone or damaged; what was written since stays", digest: "that you have seen what it would add; needed for any backup but the last one as it was made. The preview prints it",
+    },
+    example: "restore /Volumes/Stick --studio ~/Studio --to ~/Studio-restored --apply",
+    run: restore,
+  },
+  doctor: {
+    does: "says whether the whole Studio is sound, what is not, and what to do about it, also while everything goes on",
+    forms: "--studio <root> [--verify]",
+    says: { verify: "reads every byte of all releases, too, instead of only looking whether all of it is there" }, example: "doctor --studio ~/Studio",
+    isForAnyFolder: true, run: doctor,
+  },
   "project create": {
-    operands: 0, needs: ["root", "name", "studio"], may: ["template"],
-    check: (_, { template }) => template === undefined || parseKey(template) !== null,
+    does: "makes a folder a project of this Studio, and prints its ID",
+    forms: "--root <dir> --name <name> --studio <root> [--template <library>/<resource>]",
+    says: { template: "binds this template from the beginning; its files come when the first plan is applied" }, writes: true, example: 'project create --root ~/games/harbour --name "Harbour" --studio ~/Studio',
     run: async (_, { root, name, studio, template }) => projectResult(await (template ? createProjectFrom({ studioRoot: studio, store: openDiskStore(studio), root, name, template: parseKey(template) }) : createProject({ studioRoot: studio, root, name }))),
   },
   "project register": {
-    operands: 0, needs: ["root", "studio"], may: ["adopt", "apply"],
-    check: (_, { adopt, apply }) => adopt || !apply,
+    does: "makes a folder known that has a project.yaml already, such as a clone, or takes over a project of another Studio",
+    forms: ["--root <dir> --studio <root>", "--root <dir> --adopt --studio <root> [--apply]"],
+    says: { adopt: "for a project of another Studio: shows the one line of project.yaml that would change", apply: "changes that line, and registers the project" },
+    writes: "Writes at once; with --adopt only with --apply, too.", example: "project register --root ~/games/harbour --studio ~/Studio",
     run: async (_, { root, studio, adopt, apply }) => (adopt ? adoptionResult(await adoptProject({ studioRoot: studio, root, apply })) : projectResult(await registerProject({ studioRoot: studio, root }))),
   },
   "project export": {
-    operands: 1, needs: ["studio"], may: ["at", "to", "include", "preview"],
-    check: ([project], { to, include = [], preview }) => isId("project", project) && (preview || to !== undefined) && include.every(parseKey),
+    does: "writes the releases of a project's lock that may be passed on into a new folder, for another Studio; the project's own files travel by Git",
+    forms: ["<project> --to <new dir> --studio <root> [--at <dir>] [--include <library>/<resource>]... [--preview]", "<project> --preview --studio <root> [--at <dir>] [--include <library>/<resource>]..."],
+    says: { to: "gets them; must not be there yet", include: "a release whose license leaves it open goes in on your word; never one whose license forbids it" }, writes: true, example: "project export prj_… --to ~/harbour-export --studio ~/Studio --preview",
     run: ([projectId], options) => exportTo(projectId, options),
   },
   "project import": {
-    operands: 1, needs: ["studio"], may: ["preview"],
+    does: "checks everything in an export and adds its releases to this Studio",
+    forms: "<dir> --studio <root> [--preview]",
+    says: { "<dir>": "the export; only from somebody whom you trust" }, writes: true, example: "project import ~/harbour-export --studio ~/Studio --preview",
     run: ([directory], options) => importFrom(directory, options),
   },
   "project list": {
-    operands: 0, needs: ["studio"], may: [],
+    does: "lists the projects, whether their folders are there, and what may read what",
+    forms: "--studio <root>", example: "project list --studio ~/Studio",
     async run(_, { studio }) {
       const grants = await readGrants(studio);
       const found = new Map((await listProjects(studio)).map(({ projectId, name, state }) => [projectId, { name, state }]));
@@ -1761,13 +1565,15 @@ const COMMANDS = {
     },
   },
   "project grant": {
-    operands: 1, needs: ["reads", "studio"], may: ["expires"],
-    check: ([reader], { expires }) => isId("project", reader) && (expires === undefined || isUtcTimestamp(expires)),
+    does: "lets one project read the private libraries of another",
+    forms: "<project> --reads <project> --studio <root> [--expires <time>]",
+    says: { "<project>": "the ID of the one that may read", reads: "the ID of the one that is read", expires: "until then, in UTC, like 2030-01-31T00:00:00Z; without it for good" }, writes: true, example: "project grant prj_… --reads prj_… --studio ~/Studio",
     run: async ([readerId], { studio, reads, expires }) => grantResult(await grantRead({ studioRoot: studio, readerId, ownerId: reads, expiresAt: expires })),
   },
   "project revoke": {
-    operands: 1, needs: ["studio"], may: [],
-    check: ([grant]) => isId("grant", grant),
+    does: "takes back such a permission",
+    forms: "<grant> --studio <root>",
+    writes: true, example: "project revoke grant_… --studio ~/Studio",
     async run([grantId], { studio }) {
       const result = await revokeGrant({ studioRoot: studio, grantId });
       const { readerId, ownerId } = result.grant;
@@ -1776,8 +1582,9 @@ const COMMANDS = {
     },
   },
   "project bind": {
-    operands: 2, needs: ["studio"], may: ["at", "range", "pin", "no-pin", "feature", "mount", "apply"],
-    check: ([project, resource], { pin, "no-pin": unpin }) => isId("project", project) && parseKey(resource) && !(pin && unpin),
+    does: "puts a resource into project.yaml, or changes only what is given of one that is there",
+    forms: "<project> <library>/<resource> --studio <root> [--at <dir>] [--range <range>] [--pin | --no-pin] [--feature <name>]... [--mount <path>] [--apply]",
+    says: { mount: "the folder in the project for an asset, which needs one, or a template" }, example: "project bind prj_… lib_…/res_… --studio ~/Studio --mount assets/ships --apply",
     async run([projectId, resource], { studio, at, range, pin, "no-pin": unpin, feature, mount, apply }) {
       const { slug, kind, ...change } = await bindResource({
         studioRoot: studio, store: openDiskStore(studio), projectId, at, target: parseKey(resource), range, isPinned: pin ? true : unpin ? false : undefined, features: feature, mountPath: mount, apply,
@@ -1787,62 +1594,80 @@ const COMMANDS = {
     },
   },
   "project select": {
-    operands: 2, optional: 999, needs: ["studio"], may: ["at", "into", "feature", "digest", "apply"],
-    check: ([project, ...resources], { into = [], feature = [], digest, apply = false }) => isId("project", project) && resources.every(parseKey) && apply === (digest !== undefined)
-      && [...into, ...feature].every((text) => resources.includes(parseAssignment(text)?.key)),
+    does: "shows what several resources would come to in the project together: versions, what comes along and what does not go together; and binds all of them in one change",
+    forms: "<project> <library>/<resource>... --studio <root> [--at <dir>] [--into <library>/<resource>=<path>]... [--feature <library>/<resource>=<name>]... [--digest <digest> --apply]",
+    example: "project select prj_… lib_…/res_… lib_…/res_… --studio ~/Studio",
+    check: ([, ...resources], { into = [], feature = [] }) => [...into, ...feature].every((text) => resources.includes(parseAssignment(text)?.key)),
     run: select,
   },
   "project unbind": {
-    operands: 2, needs: ["studio"], may: ["at", "apply"],
-    check: ([project, resource]) => isId("project", project) && parseKey(resource),
+    does: "takes a resource out of project.yaml; its files go with the next apply",
+    forms: "<project> <library>/<resource> --studio <root> [--at <dir>] [--apply]",
+    example: "project unbind prj_… lib_…/res_… --studio ~/Studio --apply",
     // It may be one that the project can no longer read, so it has no name here.
     run: async ([projectId, resource], { studio, at, apply }) => bindingResult(resource, await unbindResource({ studioRoot: studio, projectId, at, target: parseKey(resource), apply })),
   },
   "project recover": {
-    operands: 1, needs: ["studio"], may: ["at"],
-    check: ([project]) => isId("project", project),
+    does: "takes back a change of the project's files that was interrupted, or finishes it",
+    forms: "<project> --studio <root> [--at <dir>]",
+    writes: true, example: "project recover prj_… --studio ~/Studio",
     async run([projectId], { studio, at }) {
       const { status } = await recoverProject({ studioRoot: studio, projectId, at });
       return { code: 0, json: { status }, lines: [RECOVERIES[status]] };
     },
   },
   resolve: {
-    operands: 1, needs: ["studio", "preview"], may: ["at", "mode", "target", ...CHOICES],
-    check: isResolveCommand,
+    does: "shows which releases the project would use, and every file that would change",
+    forms: "<project> --preview --studio <root> [--at <dir>] [--mode <mode>] [--target <library>/<resource>]... [--keep <path>]... [--replace <path>]... [--beside <path>]...",
+    says: { preview: "has to be said: it only shows. To do it: studio apply" }, example: "resolve prj_… --preview --studio ~/Studio --mode update --target lib_…/res_…",
+    check: hasFittingMode,
     run: ([projectId], options) => preview(projectId, options),
   },
   apply: {
-    operands: 1, needs: ["studio", "digest"], may: ["at", "mode", "target", ...CHOICES],
-    check: (operands, options) => isResolveCommand(operands, options) && /^sha256:[0-9a-f]{64}$/.test(options.digest),
+    does: "does what studio resolve with the same options has shown, if that is still the same",
+    forms: "<project> --digest <digest> --studio <root> [--at <dir>] [--mode <mode>] [--target <library>/<resource>]... [--keep <path>]... [--replace <path>]... [--beside <path>]...",
+    says: { digest: "of the plan; studio resolve prints the whole command" }, writes: true, example: "apply prj_… --digest sha256:… --studio ~/Studio",
+    check: (operands, options) => hasFittingMode(operands, options) && /^sha256:[0-9a-f]{64}$/.test(options.digest),
     run: ([projectId], options) => apply(projectId, options),
   },
   "resource keep": {
-    operands: 1, optional: 999, needs: ["project", "studio"], may: ["at", "attempt", "new", "target", ...KEEP_WORDS, "also", "leave-out", "keep-folder", "drop-folder", "digest", "apply"],
-    check: (_, { new: isNew, target, kind, attempt, at, "keep-folder": keepFolder, "drop-folder": dropFolder, digest, apply = false }) => !(isNew && target) && !(keepFolder && dropFolder) && (target === undefined || (target.length === 1 && parseKey(target[0]) !== null)) && (kind === undefined || ["skill", "knowledge", "asset", "template"].includes(kind))
-      && (attempt === undefined || (isId("attempt", attempt) && at === undefined)) && apply === (digest !== undefined),
+    does: "shows what files and folders of a project would be in your own library, and publishes just that; nothing is written into the project",
+    forms: "<path>... --project <project> --studio <root> [--at <dir> | --attempt <attempt>] [--new | --target <library>/<resource>] [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>] [--license <text>] [--version <version>] [--also <path>]... [--leave-out <path>]... [--keep-folder | --drop-folder] [--digest <digest> --apply]",
+    says: {
+      "<path>": "a file or folder of the project", attempt: "the files of the result of this attempt that you accepted, instead of those in the folder", new: "a resource of its own; without it and --target it is a new version of what came from the same place before",
+      target: "a new version of this one", kind: "skill, knowledge, asset or template", also: "what Git ignores comes along all the same", "leave-out": "this one does not come along",
+      "keep-folder": "of a template: its files keep the folder that they are in now", "drop-folder": "of a template: its files stand directly in a new project, as they do anyway when one folder was named by itself",
+    },
+    example: 'resource keep skills/painter --project prj_… --studio ~/Studio --description "Paints ships"',
+    check: (_, { kind = "skill" }) => ["skill", "knowledge", "asset", "template"].includes(kind),
     run: keep,
   },
   "resource bundle": {
-    operands: 1, optional: 999, needs: ["project", "studio"], may: ["at", "target", "name", "description", "version", "feature", "digest", "apply"],
-    check: (resources, { target, feature = [], digest, apply = false }) => resources.every(parseKey) && (target === undefined || (target.length === 1 && parseKey(target[0]) !== null)) && apply === (digest !== undefined)
-      && feature.every((text) => resources.includes(parseAssignment(text)?.key)),
+    does: "shows several resources as one, a bundle in your own library, in versions that go together, and publishes just that",
+    forms: "<library>/<resource>... --project <project> --studio <root> [--at <dir>] [--target <library>/<resource>] [--name <text>] [--description <text>] [--version <version>] [--feature <library>/<resource>=<name>]... [--digest <digest> --apply]",
+    says: { target: "a new version of this bundle, made of exactly these", feature: "what this one can bring is a part, too" }, example: 'resource bundle lib_…/res_… lib_…/res_… --project prj_… --studio ~/Studio --name "Harbour kit"',
+    check: (resources, { feature = [] }) => feature.every((text) => resources.includes(parseAssignment(text)?.key)),
     run: bundle,
   },
   "resource create": {
-    operands: 1, needs: ["library"], may: ["kind", "entry", "name", "slug", "description"],
-    check: (_, { kind }) => isKindIfAny(kind),
+    does: "writes a folder's resource.yaml from what is there, and says which of the options it needs",
+    forms: "<dir> --library <library> [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>]",
+    writes: true, example: "resource create ~/skills/painter --library lib_…",
     run: ([directory], options) => create(directory, options),
   },
   "resource validate": {
-    operands: 1, needs: [], may: [],
+    does: "says whether a folder with a resource.yaml could be published",
+    forms: "<dir>",
+    example: "resource validate ~/skills/painter",
     async run([directory]) {
       const report = await validateDraft(directory);
       return report.ok ? { code: 0, json: { report }, lines: reportLines(report) } : invalidDraft(report);
     },
   },
   "resource publish": {
-    operands: 1, needs: ["studio"], may: ["preview", "source"],
-    check: (_, { preview, source }) => preview || source !== undefined,
+    does: "publishes a folder with a resource.yaml into a library; a version that is published stays, and cannot be changed",
+    forms: ["<dir> --studio <root> --source <source>", "<dir> --preview --studio <root> [--source <source>]"],
+    writes: true, example: "resource publish ~/skills/painter --studio ~/Studio --source src_… --preview",
     async run([directory], options) {
       if (!options.preview) return publish(directory, options);
       const { report, outcome } = await previewPublish({ draft: directory, studioRoot: options.studio, sourceId: options.source });
@@ -1854,9 +1679,9 @@ const COMMANDS = {
     },
   },
   "resource lifecycle": {
-    operands: 2, needs: ["studio", "source"], may: ["reason", "irreversible"],
-    // The flag belongs to revoking alone, so that it cannot become a habit.
-    check: ([release, state], { irreversible = false }) => parseRelease(release) && STATES.includes(state) && irreversible === (state === "revoked"),
+    does: "says whether a release may still be used",
+    forms: ["<library>/<resource>@<version> <state> --studio <root> --source <source> [--reason <text>]", "<library>/<resource>@<version> revoked --irreversible --studio <root> --source <source> [--reason <text>]"],
+    says: { "<state>": "published, deprecated, yanked, archived, or revoked, which is final and needs --irreversible", irreversible: "for revoked only, which it never comes back from" }, writes: true, example: 'resource lifecycle lib_…/res_…@1.0.0 deprecated --studio ~/Studio --source src_… --reason "Use 2.0.0"',
     async run([release, state], { studio, source, reason }) {
       const { status, previous, record, event } = await changeLifecycle({ studioRoot: studio, sourceId: source, release: parseRelease(release), state, reason });
       const name = `${record.libraryId}/${record.resourceId}@${record.version}`;
@@ -1864,27 +1689,31 @@ const COMMANDS = {
     },
   },
   "source approve": {
-    operands: 1, needs: ["studio", "allow"], may: ["source", "project", "shared"],
-    // A new library has no source yet that could be changed.
-    check: ([library], { allow, source, project, shared }) => !(project && shared) && (library === "new" ? source === undefined : isId("library", library)) && allow.split(",").every((action, index, all) => ACTIONS.includes(action) && all.indexOf(action) === index),
+    does: "lets a source publish into a library, and settles for good who can read that one",
+    forms: ["new --allow <actions> --studio <root> [--project <project> | --shared]", "<library> --allow <actions> --studio <root> [--source <source>] [--project <project> | --shared]"],
+    says: { "<library>": "its ID; new makes a new library, whose ID is printed", source: "changes this one instead of adding one", project: "the library is private to this project; otherwise all projects share it" }, writes: true, example: "source approve new --allow publish,lifecycle --studio ~/Studio",
     run: async ([library], { studio, allow, project, shared, source = createId("source") }) => sourceResult(await approveSource({
       studioRoot: studio, sourceId: source, libraryId: library === "new" ? createId("library") : library, projectId: project, isShared: shared, allow: allow.split(","),
     })),
   },
   "source list": {
-    operands: 0, needs: ["studio"], may: [],
+    does: "lists which sources may do what in which library",
+    forms: "--studio <root>", example: "source list --studio ~/Studio",
     async run(_, { studio }) {
       const sources = await readSources(studio);
       return { code: 0, json: { sources }, lines: sources.length > 0 ? sources.map(sourceLine) : ["No source is approved."] };
     },
   },
   "source withdraw": {
-    operands: 1, needs: ["studio"], may: [],
-    check: ([source]) => isId("source", source),
+    does: "lets a source do nothing any more; what it has published stays",
+    forms: "<source> --studio <root>",
+    writes: true, example: "source withdraw src_… --studio ~/Studio",
     run: async ([sourceId], { studio }) => sourceResult(await withdrawSource({ studioRoot: studio, sourceId })),
   },
   "registry rebuild": {
-    operands: 0, needs: ["studio"], may: ["verify"],
+    does: "makes the index for searching anew from the library",
+    forms: "[--verify] --studio <root>",
+    says: { verify: "also reads all content of the releases, and says what is missing or damaged" }, writes: true, example: "registry rebuild --studio ~/Studio",
     async run(_, { studio, verify = false }) {
       const { resources, releases, problems, quarantined } = await rebuildRegistryIndex({ studioRoot: studio, store: openDiskStore(studio), verify });
       return {
@@ -1900,8 +1729,9 @@ const COMMANDS = {
     },
   },
   "registry search": {
-    operands: 0, optional: 1, needs: ["studio"], may: ["kind", "library", "project", "all"],
-    check: (_, { kind }) => isKindIfAny(kind),
+    does: "finds resources by their words, or lists all of them",
+    forms: "[<text>] --studio <root> [--kind <kind>] [--library <library>] [--project <project>] [--all]",
+    says: { "<text>": "words of their names and descriptions", library: "only what is in this one", all: "also releases that are yanked, archived or revoked" }, writes: "Only reads, but makes the index for searching when there is none.", example: "registry search lamp --studio ~/Studio --kind skill",
     async run([text], { studio, kind, library, project, all }) {
       const libraries = library !== undefined ? [library] : project === undefined ? await catalogLibraries(studio) : undefined;
       const { resources, problems } = await searchRegistry({ studioRoot: studio, store: openDiskStore(studio), libraries, projectId: project, text, kind, all });
@@ -1913,8 +1743,9 @@ const COMMANDS = {
     },
   },
   "registry show": {
-    operands: 1, needs: ["studio"], may: ["project"],
-    check: ([release]) => parseRelease(release),
+    does: "shows one release: what it says of itself, its state and its files",
+    forms: "<library>/<resource>@<version> --studio <root> [--project <project>]",
+    example: "registry show lib_…/res_…@1.0.0 --studio ~/Studio",
     async run([release], { studio, project = null }) {
       const opened = await openRelease({ studioRoot: studio, store: openDiskStore(studio), projectId: project, release: parseRelease(release) });
       const { record, lifecycle, source, manifest, tree } = opened;
@@ -1922,12 +1753,15 @@ const COMMANDS = {
     },
   },
   "session assign": {
-    operands: 1, needs: ["studio", "project"], may: ["restart", "apply"],
+    does: "puts a Pi session into a project; also for a file that was moved, and to move a session to another project",
+    forms: "<session file> --project <project> --studio <root> [--restart] [--apply]",
+    says: { "<session file>": "the .jsonl file of Pi", project: "the ID of the project", restart: "the file does not go on from what was recorded: begins a new record, and closes the old one as it is" }, example: "session assign ~/sessions/chat.jsonl --project prj_… --studio ~/Studio --apply",
     run: async ([path], { studio, project, restart, apply }) => assignmentResult(await assignSession({ studioRoot: studio, host: piSessions, path, projectId: project, restart, apply })),
   },
   "session remove": {
-    operands: 1, needs: ["studio"], may: ["apply"],
-    check: ([session]) => isId("session", session),
+    does: "takes a session out of its project, which then reads nothing of it; the record stays",
+    forms: "<session> --studio <root> [--apply]",
+    example: "session remove ses_… --studio ~/Studio --apply",
     async run([sessionId], { studio, apply }) {
       const removal = await removeSession({ studioRoot: studio, sessionId, apply });
       const { status, isWritten, projectId } = removal;
@@ -1935,27 +1769,36 @@ const COMMANDS = {
     },
   },
   "session delete": {
-    operands: 1, needs: ["studio"], may: ["apply"],
-    check: ([session]) => isId("session", session),
+    does: "deletes the record of a session for good, also of one in a project; the session file stays where it is",
+    forms: "<session> --studio <root> [--apply]",
+    example: "session delete ses_… --studio ~/Studio",
     run: async ([sessionId], { studio, apply }) => deletionResult(await deleteSession({ studioRoot: studio, sessionId, apply })),
   },
   "session backup": {
-    operands: 0, needs: ["to", "studio"], may: [],
+    does: "writes the records of all sessions into a file; the session files are not in it",
+    forms: "--to <new file> --studio <root>",
+    says: { to: "outside of .studio/" }, writes: true, example: "session backup --to ~/sessions.sqlite --studio ~/Studio",
     async run(_, { studio, to }) {
       const manifest = await backupContext({ studioRoot: studio, to });
       return { code: 0, json: { manifest }, lines: [`Backed up and checked: ${manifest.sizeBytes} bytes, ${manifest.digest}. Keep the file and its .manifest.json together. The session files are not in it.`] };
     },
   },
   "session restore": {
-    operands: 1, needs: ["replaced", "studio"], may: ["apply"],
+    does: "puts a backup in the place of the records of all sessions; what was deleted or taken out since stays so",
+    forms: "<backup> --replaced <new file> --studio <root> [--apply]",
+    example: "session restore /Volumes/Stick --replaced ~/sessions-before.sqlite --studio ~/Studio",
     run: ([given], { studio, replaced, apply }) => fromBackup("context", given, async (backup) => restoringResult(await restoreContext({ studioRoot: studio, backup, replaced, apply }))),
   },
   "session upgrade": {
-    operands: 0, needs: ["to", "studio"], may: ["apply"],
+    does: "brings the records of sessions of an older build to this version, after a backup of them",
+    forms: "--to <dir> --studio <root> [--apply]",
+    says: { to: "gets the backup" }, example: "session upgrade --to ~/Studio/backups --studio ~/Studio --apply",
     run: async (_, { studio, to, apply }) => upgradeResult(await upgradeContext({ studioRoot: studio, to, apply })),
   },
   "session new-log": {
-    operands: 0, needs: ["studio"], may: ["apply"],
+    does: "begins the log of what was taken out and deleted anew; only when .studio/local/sessions is lost",
+    forms: "--studio <root> [--apply]",
+    example: "session new-log --studio ~/Studio",
     async run(_, { studio, apply }) {
       const { status, isWritten } = await beginNewLog({ studioRoot: studio, apply });
       return {
@@ -1966,44 +1809,51 @@ const COMMANDS = {
     },
   },
   "session list": {
-    operands: 0, needs: ["studio"], may: ["project"],
+    does: "lists the sessions that belong to projects",
+    forms: "--studio <root> [--project <project>]",
+    example: "session list --studio ~/Studio",
     async run(_, { studio, project = null }) {
       const sessions = await listSessions({ studioRoot: studio, host: piSessions, projectId: project });
       return { code: 0, json: { sessions }, lines: sessions.length > 0 ? sessions.flatMap(sessionLines) : ["No session is assigned."] };
     },
   },
   "session record": {
-    operands: 1, needs: ["studio"], may: ["apply"],
-    check: ([session]) => isId("session", session),
+    does: "shows how much is new in the file of a session, and records it; the text itself stays in the file",
+    forms: "<session> --studio <root> [--apply]",
+    example: "session record ses_… --studio ~/Studio --apply",
     run: async ([sessionId], { studio, apply }) => recordingResult(await recordSession({ studioRoot: studio, host: piSessions, sessionId, apply })),
   },
   "session show": {
-    operands: 1, needs: ["studio"], may: ["project", "branch"],
-    check: ([session]) => isId("session", session),
+    does: "shows the branches and events of a session",
+    forms: "<session> --studio <root> [--project <project>] [--branch <branch>]",
+    example: "session show ses_… --studio ~/Studio",
     async run([sessionId], { studio, project = null, branch }) {
       const session = await readRecorded({ studioRoot: studio, projectId: project, sessionId, branchId: branch });
       return { code: 0, json: { session }, lines: [`${sessionId}  ${session.projectId}  Pi session ${session.hostSessionId}`, "Branches:", ...session.branches.map(branchLine), "Events:", ...session.events.map(eventLine)] };
     },
   },
   "session text": {
-    operands: 2, needs: ["studio"], may: ["project"],
-    check: ([session]) => isId("session", session),
+    does: "prints the text of a recorded entry, from the session file",
+    forms: "<session> <entry> --studio <root> [--project <project>]",
+    example: "session text ses_… e41 --studio ~/Studio",
     async run([sessionId, entryId], { studio, project = null }) {
       const { digest, blocks } = await readEntryText({ studioRoot: studio, host: piSessions, projectId: project, sessionId, entryId });
       return { code: 0, json: { entryId, digest, blocks }, lines: blocks.length > 0 ? blocks.map(({ text }) => text) : ["This entry holds no text."] };
     },
   },
   "session graph": {
-    operands: 1, needs: ["studio", "branch"], may: ["project"],
-    check: ([session]) => isId("session", session),
+    does: "shows what a branch sees as nodes: messages, headings, list items, paragraphs and tool calls, and what belongs to what; nothing is guessed",
+    forms: "<session> --branch <branch> --studio <root> [--project <project>]",
+    example: "session graph ses_… --branch branch_… --studio ~/Studio",
     async run([sessionId], { studio, project = null, branch }) {
       const graph = await readGraph({ studioRoot: studio, host: piSessions, projectId: project, sessionId, branchId: branch });
       return { code: 0, json: { graph }, lines: graphLines(graph) };
     },
   },
   "session plan": {
-    operands: 1, needs: ["studio", "branch", "budget"], may: ["project", "fixed", "reserve", "margin", "at", "lock", "exclude"],
-    check: ([session], { budget, fixed = "0", reserve = "0", margin = "0" }) => isId("session", session) && [budget, fixed, reserve, margin].every((tokens) => /^\d{1,12}$/.test(tokens)),
+    does: "shows what Studio would put into the next request, what it would leave out and why, and how that differs from what Pi sends; nothing is sent",
+    forms: "<session> --branch <branch> --budget <tokens> --studio <root> [--fixed <tokens>] [--reserve <tokens>] [--margin <tokens>] [--at <entry>] [--lock <node or note>]... [--exclude <node or note>]... [--project <project>]",
+    says: { at: "as if the branch ended after this entry" }, example: "session plan ses_… --branch branch_… --budget 200000 --studio ~/Studio",
     async run([sessionId], { studio, project = null, branch, budget, fixed, reserve, margin, at, lock = [], exclude = [] }) {
       const tokens = (given) => (given === undefined ? undefined : Number(given));
       return planResult(await planContext({
@@ -2013,27 +1863,26 @@ const COMMANDS = {
     },
   },
   "session note": {
-    operands: 1, needs: ["studio"], may: ["project", "node", "entry", "quote", "text", "kind", "state", "follow-up", "no-follow-up", ...Object.values(LINK_OPTIONS), "apply"],
-    check([id], { node, entry, quote, kind = "none", state = "proposed", "follow-up": later, "no-follow-up": done, ...options }) {
-      const isNew = isId("session", id);
-      const isPlaced = node !== undefined ? entry === undefined && quote === undefined : entry !== undefined && quote !== undefined;
-      const links = Object.values(LINK_OPTIONS).map((name) => options[name] ?? []);
-      return (isNew ? isPlaced : isId("note", id) && [node, entry, quote].every((one) => one === undefined)) && [...NOTE_KINDS, "none"].includes(kind) && NOTE_STATES.includes(state) && !(later && done)
-        && links.every((ids) => (ids.length === 1 && ids[0] === "none") || ids.every((one) => isId("note", one)));
-    },
+    does: "writes a note of yours on a node, or on words that occur once in an entry, or changes what is given of a note; what it said before stays readable",
+    forms: [`<session> --node <node> --studio <root> ${NOTE_SAYS}`, `<session> --entry <entry> --quote <text> --studio <root> ${NOTE_SAYS}`, `<note> --studio <root> ${NOTE_SAYS}`],
+    example: 'session note ses_… --entry e41 --quote "one harbour" --studio ~/Studio --state confirmed --apply',
+    // None takes back what was given before, so nothing can stand beside it.
+    check: (_, options) => Object.values(LINK_OPTIONS).every((name) => !options[name]?.includes("none") || options[name].length === 1),
     run: ([id], options) => writeNote(id, options),
   },
   "session notes": {
-    operands: 1, needs: ["studio"], may: ["project", "branch"],
-    check: ([session]) => isId("session", session),
+    does: "lists the notes on a session",
+    forms: "<session> --studio <root> [--project <project>] [--branch <branch>]",
+    example: "session notes ses_… --studio ~/Studio",
     async run([sessionId], { studio, project = null, branch }) {
       const notes = await readNotes({ studioRoot: studio, host: piSessions, projectId: project, sessionId, branchId: branch });
       return { code: 0, json: { notes }, lines: notes.length > 0 ? notes.flatMap(noteLines) : ["There is no note."] };
     },
   },
   "session delete-note": {
-    operands: 1, needs: ["studio"], may: ["apply"],
-    check: ([note]) => isId("note", note),
+    does: "deletes a note for good, with all it ever said",
+    forms: "<note> --studio <root> [--apply]",
+    example: "session delete-note note_… --studio ~/Studio",
     async run([noteId], { studio, apply }) {
       const deletion = await deleteNote({ studioRoot: studio, noteId, by: "human", apply });
       const { status, isWritten, note } = deletion;
@@ -2045,8 +1894,9 @@ const COMMANDS = {
     },
   },
   "session search": {
-    operands: 1, needs: ["studio"], may: ["project", "session", "branch", "limit", "cursor"],
-    check: (_, { session, branch, limit = "1" }) => (branch === undefined || session !== undefined) && /^[1-9]\d{0,8}$/.test(limit) && Number(limit) <= MAX_HITS,
+    does: "finds what was said in the sessions, and your notes; all words must occur in one text, and symbols count as typed",
+    forms: "<text> --studio <root> [--project <project>] [--session <session> [--branch <branch>]] [--limit <hits>] [--cursor <cursor>]",
+    says: { "<text>": "the words" }, example: 'session search "one harbour" --studio ~/Studio',
     async run([query], { studio, project = null, session, branch, limit, cursor }) {
       const result = await searchSessions({ studioRoot: studio, host: piSessions, projectId: project, query, sessionId: session, branchId: branch, limit: limit && Number(limit), cursor });
       const { hits, next, unsearched } = result;
@@ -2060,28 +1910,39 @@ const COMMANDS = {
     },
   },
   "task create": {
-    operands: 0, needs: ["from", "project", "studio"], may: ["apply"],
+    does: "shows the task that a file describes, with every command that it names, and writes it down as a draft",
+    forms: "--from <file> --project <project> --studio <root> [--apply]",
+    says: { project: "the ID of the project" }, example: "task create --from task.yaml --project prj_… --studio ~/Studio",
     run: async (_, { studio, project, from, apply }) => taskChangeResult(await createTask({ studioRoot: studio, projectId: project, by: "human", task: await readTaskFile(from), apply }), "Written down."),
   },
   "task revise": {
-    operands: 1, needs: ["from", "revision", "studio"], may: ["project", "apply"], check: isTaskChange,
+    does: "writes the next revision of a task; the file says all of it, not only what is new",
+    forms: "<task> --from <file> --revision <revision> --studio <root> [--project <project>] [--apply]",
+    says: { from: "get the one there is with: studio task show <task> --yaml" }, example: "task revise task_… --from task.yaml --revision 2 --studio ~/Studio",
     run: async ([taskId], options) => taskChangeResult(await reviseTask({ ...changeOptions(taskId, options), task: await readTaskFile(options.from) }), "Written down."),
   },
   "task ready": {
-    operands: 1, needs: ["revision", "studio"], may: ["project", "apply"], check: isTaskChange,
+    does: "releases a draft, or a failed task that may take more now: its commands run later without another question. Nothing runs yet",
+    forms: "<task> --revision <revision> --studio <root> [--project <project>] [--apply]",
+    example: "task ready task_… --revision 2 --studio ~/Studio --apply",
     run: async ([taskId], options) => taskChangeResult(await releaseTask(changeOptions(taskId, options)), "Released. Nothing runs yet. To begin: studio task claim"),
   },
   "task cancel": {
-    operands: 1, needs: ["revision", "studio"], may: ["project", "apply"], check: isTaskChange,
+    does: "gives a task up for good; it stays readable",
+    forms: "<task> --revision <revision> --studio <root> [--project <project>] [--apply]",
+    example: "task cancel task_… --revision 2 --studio ~/Studio",
     run: async ([taskId], options) => taskChangeResult(await cancelTask(changeOptions(taskId, options)), "Cancelled."),
   },
   "task delete": {
-    operands: 1, needs: ["revision", "studio"], may: ["apply"], check: isTaskChange,
+    does: "deletes a task for good, with all it ever said",
+    forms: "<task> --revision <revision> --studio <root> [--apply]",
+    example: "task delete task_… --revision 2 --studio ~/Studio",
     run: async ([taskId], options) => taskDeletionResult(await deleteTask(changeOptions(taskId, options))),
   },
   "task show": {
-    operands: 1, needs: ["studio"], may: ["project", "yaml"],
-    check: ([task]) => isId("task", task),
+    does: "shows a task: what it says, how it stands, and what waits for it",
+    forms: "<task> --studio <root> [--project <project>] [--yaml]",
+    says: { yaml: "as a file for studio task revise" }, example: "task show task_… --studio ~/Studio --yaml",
     async run([taskId], { studio, project = null, yaml }) {
       const task = await readTask({ studioRoot: studio, projectId: project, taskId });
       const { projectId, revision, state, content, dependents } = task;
@@ -2094,14 +1955,18 @@ const COMMANDS = {
     },
   },
   "task list": {
-    operands: 0, needs: ["studio"], may: ["project"],
+    does: "lists the tasks and how each stands",
+    forms: "--studio <root> [--project <project>]",
+    example: "task list --studio ~/Studio",
     async run(_, { studio, project = null }) {
       const tasks = await listTasks({ studioRoot: studio, projectId: project });
       return { code: 0, json: { tasks }, lines: tasks.length > 0 ? tasks.map((task) => `${taskName(task)}  ${task.state}, revision ${task.revision}${project === null ? `  ${task.projectId}` : ""}`) : ["There is no task."] };
     },
   },
   "task order": {
-    operands: 0, needs: ["project", "studio"], may: [],
+    does: "says which tasks could be started now, and what waits for what",
+    forms: "--project <project> --studio <root>",
+    says: { project: "the ID of the project" }, example: "task order --project prj_… --studio ~/Studio",
     async run(_, { studio, project }) {
       const order = await orderTasks({ studioRoot: studio, projectId: project });
       const { ready, later } = order;
@@ -2112,80 +1977,111 @@ const COMMANDS = {
     },
   },
   "task claim": {
-    operands: 0, optional: 1, needs: ["studio"], may: ["project", "revision", "commit", "unmerged", "apply"],
-    check: ([task], { project, revision }) => (task === undefined ? project !== undefined && revision === undefined : revision !== undefined && isTaskChange([task], { revision })),
+    does: "shows what an attempt at a task would start from and which of your files it would not have, and gives it a Git work tree and a branch of its own",
+    forms: ["--project <project> --studio <root> [--commit <commit>] [--unmerged] [--apply]", "<task> --revision <revision> --studio <root> [--project <project>] [--commit <commit>] [--unmerged] [--apply]"],
+    says: { "<task>": "its ID; without it the first one that is ready" }, example: "task claim task_… --revision 2 --studio ~/Studio",
     run: async ([taskId], { studio, project = null, revision, commit, unmerged, apply }) => claimResult(await claimTask({ studioRoot: studio, store: openDiskStore(studio), projectId: project, taskId, revision: revision && Number(revision), by: "human", commit, unmerged, apply })),
   },
   "task collect": {
-    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isAttempt,
+    does: "makes a commit of what stands in the work tree of an attempt that has ended, which you can look at, check and accept; your branch and files stay as they are",
+    forms: "<attempt> --studio <root> [--project <project>] [--apply]",
+    example: "task collect attempt_… --studio ~/Studio --apply",
     run: async ([attemptId], { studio, project = null, apply }) => collectingResult(await collectResult({ studioRoot: studio, projectId: project, attemptId, by: "human", apply })),
   },
   "task changes": {
-    operands: 1, needs: ["studio"], may: ["project", "file"], check: isAttempt,
+    does: "shows what a result changes, what you should look at first before all others",
+    forms: "<attempt> --studio <root> [--project <project>] [--file <path>]",
+    example: "task changes attempt_… --studio ~/Studio",
     run: async ([attemptId], { studio, project = null, file }) => changesResult(await readChanges({ studioRoot: studio, projectId: project, attemptId, path: file })),
   },
   "task review": {
-    operands: 1, needs: ["studio"], may: ["project", "criterion"], check: (operands, { criterion = [] }) => isAttempt(operands) && criterion.length <= 1,
+    does: "says how far each criterion of the task has passed for a result, and what is in the way of accepting it",
+    forms: "<attempt> --studio <root> [--project <project>] [--criterion <name>]",
+    says: { criterion: "every receipt of this one, with what was printed" }, example: "task review attempt_… --studio ~/Studio",
     run: async ([attemptId], { studio, project = null, criterion: [name] = [] }) => reviewResult(await readReview({ studioRoot: studio, projectId: project, attemptId }), attemptId, name),
   },
   "task check": {
-    operands: 1, needs: ["digest", "studio"], may: ["project", "criterion", "apply"], check: isAttempt,
+    does: "shows which checks of the task Studio would run on the result, runs them with all your rights, and waits for them",
+    forms: "<attempt> --digest <digest> --studio <root> [--project <project>] [--criterion <name>]... [--apply]",
+    says: { criterion: "only this one; without it, all that have not passed yet" }, example: "task check attempt_… --digest sha256:… --studio ~/Studio",
     run: ([attemptId], { studio, project = null, digest, criterion, apply }) => untilStopped(async (signal) => checkingResult(await checkResult({ studioRoot: studio, projectId: project, attemptId, digest, criteria: criterion, by: "human", apply, signal }))),
   },
   "task judge": {
-    operands: 1, needs: ["digest", "criterion", "studio"], may: ["project", "passed", "failed", "note", "apply"], check: (operands, { criterion, passed = false, failed = false }) => isAttempt(operands) && criterion.length === 1 && passed !== failed,
+    does: "says how a criterion stands that only you can judge",
+    forms: "<attempt> --digest <digest> --criterion <name> (--passed | --failed) --studio <root> [--note <text>] [--project <project>] [--apply]",
+    says: { criterion: "which one" }, example: "task judge attempt_… --digest sha256:… --criterion look --passed --studio ~/Studio --apply",
     async run([attemptId], { studio, project = null, digest, criterion: [criterionId], passed = false, note, apply }) {
       const judging = await judgeCriterion({ studioRoot: studio, projectId: project, attemptId, digest, criterionId, isPassed: passed, note, by: "human", apply });
       return { code: 0, json: { judging }, lines: [...resultHead(judging.result), ...judging.standings.flatMap(criterionStandingLines), judging.isWritten ? "Written down." : `You would say that ${criterionId} has ${passed ? "passed" : "failed"}. ${PREVIEWED}`] };
     },
   },
   "task accept": {
-    operands: 1, needs: ["revision", "digest", "studio"], may: ["project", "apply"], check: isDecision,
+    does: "accepts a result, only when every criterion has passed for this very one and it changes nothing that the task does not allow; merges nothing",
+    forms: "<attempt> --revision <revision> --digest <digest> --studio <root> [--project <project>] [--apply]",
+    example: "task accept attempt_… --revision 2 --digest sha256:… --studio ~/Studio --apply",
     run: async ([attemptId], options) => decidingResult(await acceptResult(decisionOptions(attemptId, options)), ({ isWritten, standings }) => [...(hasRunCheck(standings) ? [NO_NUMBERS] : []), `${isWritten ? "Accepted. " : ""}Your branch and files stay as they are. To see how it fits: studio task merge-preview ${attemptId}`]),
   },
   "task send-back": {
-    operands: 1, needs: ["revision", "note", "studio"], may: ["project", "digest", "go-on", "apply"], check: isDecision,
+    does: "gives a task back for another attempt, which is told what you write",
+    forms: "<attempt> --revision <revision> --note <text> --studio <root> [--digest <digest>] [--go-on] [--project <project>] [--apply]",
+    says: { note: "what is missing", digest: "of the result that you have seen; needed when there is one", "go-on": "the next attempt begins from this result; without it, from your own commit" }, example: 'task send-back attempt_… --revision 2 --digest sha256:… --note "Two lamps, not one" --studio ~/Studio --apply',
     run: async ([attemptId], { note, "go-on": goesOn = false, ...options }) => decidingResult(await sendBack({ ...decisionOptions(attemptId, options), note, goesOn }), sentBackLines(goesOn)),
   },
   "task take-up": {
-    operands: 1, needs: ["revision", "digest", "studio"], may: ["project", "apply"], check: isDecision,
+    does: "puts the result of the last attempt up for review again, for the task as it says now, instead of another attempt",
+    forms: "<attempt> --revision <revision> --digest <digest> --studio <root> [--project <project>] [--apply]",
+    example: "task take-up attempt_… --revision 3 --digest sha256:… --studio ~/Studio",
     run: async ([attemptId], options) => decidingResult(await takeUpResult(decisionOptions(attemptId, options)), () => ["It is up for review, for the task as it says now."]),
   },
   "task merge-preview": {
-    operands: 1, needs: ["studio"], may: ["project"], check: isAttempt,
+    does: "says what merging a result into what you have checked out would give, and the Git command for it; Studio merges nothing itself",
+    forms: "<attempt> --studio <root> [--project <project>]",
+    example: "task merge-preview attempt_… --studio ~/Studio",
     run: async ([attemptId], { studio, project = null }) => mergeResult(await previewMerge({ studioRoot: studio, projectId: project, attemptId })),
   },
   "task attempts": {
-    operands: 0, needs: ["studio"], may: ["project"],
+    does: "says what is at work, what became of the other attempts, and where their work trees are",
+    forms: "--studio <root> [--project <project>]",
+    example: "task attempts --studio ~/Studio",
     async run(_, { studio, project = null }) {
       const attempts = await listAttempts({ studioRoot: studio, projectId: project });
       return { code: 0, json: { attempts }, lines: attempts.length > 0 ? attempts.flatMap(attemptLines) : ["There was no attempt yet."] };
     },
   },
   "task attempt": {
-    operands: 1, needs: ["studio"], may: ["project"], check: isAttempt,
+    does: "shows one attempt, with all that it started from and what was not recorded",
+    forms: "<attempt> --studio <root> [--project <project>]",
+    example: "task attempt attempt_… --studio ~/Studio",
     async run([attemptId], { studio, project = null }) {
       const attempt = await readAttempt({ studioRoot: studio, projectId: project, attemptId });
       return { code: 0, json: { attempt }, lines: [...attemptLines(attempt), ...snapshotLines(attempt.snapshot)] };
     },
   },
   "task run": {
-    operands: 1, needs: ["model", "studio"], may: ["project", "apply"], check: isAttempt,
+    does: "shows everything that Pi would be told, its limits and what it may do, and lets it work in the attempt's work tree, also when this command has ended. That costs money with a paid model",
+    forms: "<attempt> --model <provider>/<model> --studio <root> [--project <project>] [--apply]",
+    example: "task run attempt_… --model anthropic/claude-sonnet-5-6 --studio ~/Studio",
     async run([attemptId], { studio, project = null, model, apply }) {
       const request = { studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", host: await piHost(), model };
       return apply ? runStartResult(await startRun({ ...request, runner: RUNNER })) : runPreviewResult(await previewRun(request), model);
     },
   },
   "task stop": {
-    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isAttempt,
+    does: "stops the run of an attempt, wherever it was started, and looks whether it has stopped",
+    forms: "<attempt> --studio <root> [--project <project>] [--apply]",
+    example: "task stop attempt_… --studio ~/Studio --apply",
     run: async ([attemptId], { studio, project = null, apply }) => stoppingResult(await stopAttempt({ studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", apply })),
   },
   "task show-run": {
-    operands: 1, needs: ["studio"], may: ["project"], check: isAttempt,
+    does: "shows what Pi was told, what happened, which commands it ran, and where its session is",
+    forms: "<attempt> --studio <root> [--project <project>]",
+    example: "task show-run attempt_… --studio ~/Studio",
     run: async ([attemptId], { studio, project = null }) => runResult(await readRun({ studioRoot: studio, projectId: project, attemptId })),
   },
   "task approvals": {
-    operands: 0, needs: ["studio"], may: ["project"],
+    does: "lists the commands that wait for your yes or no, and why you are asked",
+    forms: "--studio <root> [--project <project>]",
+    example: "task approvals --studio ~/Studio",
     async run(_, { studio, project = null }) {
       const approvals = await listApprovals({ studioRoot: studio, projectId: project });
       return {
@@ -2195,7 +2091,9 @@ const COMMANDS = {
     },
   },
   "task approval": {
-    operands: 1, needs: ["studio"], may: ["project"], check: isOperation,
+    does: "shows one command in full: every character of it, where it runs, and what became of it",
+    forms: "<operation> --studio <root> [--project <project>]",
+    example: "task approval op_… --studio ~/Studio",
     async run([operationId], { studio, project = null }) {
       const command = await readApproval({ studioRoot: studio, projectId: project, operationId });
       const answering = `  studio task answer ${operationId} --digest ${command.digest} --studio <root> --apply`;
@@ -2203,48 +2101,66 @@ const COMMANDS = {
     },
   },
   "task answer": {
-    operands: 1, needs: ["digest", "studio"], may: ["project", "yes", "yes-for-run", "no", "note", "apply"], check: (operands, options) => isOperation(operands) && Object.keys(ANSWER_OPTIONS).filter((name) => options[name]).length === 1,
+    does: "shows a command again and answers it. The first answer counts, and it runs with all your rights",
+    forms: "<operation> --digest <digest> (--yes | --yes-for-run | --no) --studio <root> [--note <text>] [--project <project>] [--apply]",
+    says: { note: "a sentence for Pi" }, example: "task answer op_… --digest sha256:… --yes --studio ~/Studio --apply",
     async run([operationId], { studio, project = null, digest, note, apply, ...options }) {
       const answer = ANSWER_OPTIONS[Object.keys(ANSWER_OPTIONS).find((name) => options[name])];
       return answeringResult(await answerApproval({ studioRoot: studio, projectId: project, operationId, digest, answer, note, by: "human", apply }), answer);
     },
   },
   "task take-back": {
-    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isOperation,
+    does: "takes back a --yes-for-run. What has begun goes on; to end that: studio task stop",
+    forms: "<operation> --studio <root> [--project <project>] [--apply]",
+    example: "task take-back op_… --studio ~/Studio --apply",
     async run([operationId], { studio, project = null, apply }) {
       const { status, isWritten, command } = await takeBackApproval({ studioRoot: studio, projectId: project, operationId, by: "human", apply });
       return { code: 0, json: { takingBack: { status, isWritten, command } }, lines: [...commandLines(command), status === "unchanged" ? "There is nothing to take back. Nothing changed." : isWritten ? "Taken back. From now on you are asked again." : PREVIEWED] };
     },
   },
   "task give-up": {
-    operands: 1, needs: ["studio"], may: ["project", "processes-gone", "apply"], check: isAttempt,
+    does: "ends an attempt and gives its task back; its work tree stays",
+    forms: "<attempt> --studio <root> [--project <project>] [--processes-gone] [--apply]",
+    example: "task give-up attempt_… --studio ~/Studio",
     run: async ([attemptId], { studio, project = null, "processes-gone": processesGone, apply }) => givingUpResult(await giveUpAttempt({ studioRoot: studio, store: openDiskStore(studio), projectId: project, attemptId, by: "human", processesGone, apply })),
   },
   "task reconcile": {
-    operands: 0, needs: ["studio"], may: ["apply"],
+    does: "says how every attempt stands, as after a crash, a restart or an older backup; does what was left undone, and says what only you can decide. It starts and stops nothing",
+    forms: "--studio <root> [--apply]",
+    example: "task reconcile --studio ~/Studio --apply",
     run: async (_, { studio, apply }) => reconcileResult(await reconcileAttempts({ studioRoot: studio, store: openDiskStore(studio), apply })),
   },
   "task remove-tree": {
-    operands: 1, needs: ["studio"], may: ["discard", "apply"], check: isAttempt,
+    does: "removes the work tree of an attempt that has ended; its branch stays if it has commits of its own",
+    forms: "<attempt> --studio <root> [--discard] [--apply]",
+    example: "task remove-tree attempt_… --studio ~/Studio",
     run: async ([attemptId], { studio, discard, apply }) => treeRemovalResult(await removeAttemptTree({ studioRoot: studio, store: openDiskStore(studio), attemptId, by: "human", discard, apply })),
   },
   "task backup": {
-    operands: 0, needs: ["to", "studio"], may: [],
+    does: "writes all tasks of the Studio into a file",
+    forms: "--to <new file> --studio <root>",
+    says: { to: "outside of .studio/" }, writes: true, example: "task backup --to ~/tasks.sqlite --studio ~/Studio",
     async run(_, { studio, to }) {
       const manifest = await backupTasks({ studioRoot: studio, to });
       return { code: 0, json: { manifest }, lines: [`Backed up and checked: ${manifest.sizeBytes} bytes, ${manifest.digest}. Keep the file and its .manifest.json together.`] };
     },
   },
   "task restore": {
-    operands: 1, needs: ["replaced", "studio"], may: ["apply"],
+    does: "puts a backup in the place of all tasks; what was deleted since stays so",
+    forms: "<backup> --replaced <new file> --studio <root> [--apply]",
+    example: "task restore /Volumes/Stick --replaced ~/tasks-before.sqlite --studio ~/Studio",
     run: ([given], { studio, replaced, apply }) => fromBackup("execution", given, async (backup) => taskRestoringResult(await restoreTasks({ studioRoot: studio, backup, replaced, apply }))),
   },
   "task upgrade": {
-    operands: 0, needs: ["to", "studio"], may: ["apply"],
+    does: "brings the tasks of an older build to this version, after a backup of them",
+    forms: "--to <dir> --studio <root> [--apply]",
+    says: { to: "gets the backup" }, example: "task upgrade --to ~/Studio/backups --studio ~/Studio --apply",
     run: async (_, { studio, to, apply }) => upgradeResult(await upgradeTasks({ studioRoot: studio, to, apply }), "tasks"),
   },
   "task new-log": {
-    operands: 0, needs: ["studio"], may: ["apply"],
+    does: "begins the log of the deleted tasks anew; only when .studio/local/tasks is lost",
+    forms: "--studio <root> [--apply]",
+    example: "task new-log --studio ~/Studio",
     async run(_, { studio, apply }) {
       const { status, isWritten } = await beginNewTaskLog({ studioRoot: studio, apply });
       return {
@@ -2255,95 +2171,126 @@ const COMMANDS = {
     },
   },
   "workflow start": {
-    operands: 0, needs: ["model", "project", "studio"], may: ["task", "from", "retries", "digest", "apply"],
-    check: (_, { task = [], from, retries = "0", digest, apply }) => /^\d$/.test(retries) && Number(retries) <= MAX_RETRIES && task.every((text) => isId("task", namedTask(text).taskId) && (namedTask(text).name === undefined) === (from === undefined)) && (!apply || digest !== undefined),
+    does: "shows what would be done by itself with your released tasks, one after the other, and begins: Pi works on each, Studio runs the checks, and then it waits for you. It goes on when you close this window, and costs money with a paid model",
+    forms: ["--model <provider>/<model> --project <project> --studio <root> [--task <task>]... [--retries <retries>] [--digest <digest> [--apply]]", "--from <file> [--task <name>=<task>]... --model <provider>/<model> --project <project> --studio <root> [--retries <retries>] [--digest <digest> [--apply]]"],
+    says: { project: "the ID of the project", task: "only this one, instead of all that are released; with --from, which task a name of the file is", from: "the steps and their order as a file; see the README of studio-core" }, example: "workflow start --model anthropic/claude-sonnet-5-6 --project prj_… --studio ~/Studio",
     async run(_, { studio, project, model, task, from, retries = "0", digest, apply }) {
       const definition = from === undefined ? undefined : await readWorkflowFile(from);
       return workflowStartResult(await startWorkflow({ studioRoot: studio, store: openDiskStore(studio), projectId: project, by: "human", host: await piHost(), model, definition, tasks: task?.map(namedTask), retries: Number(retries), driver: DRIVER, digest, apply }), model);
     },
   },
   "workflow list": {
-    operands: 0, needs: ["studio"], may: ["project"],
+    does: "says where every workflow stands, and what waits for you",
+    forms: "--studio <root> [--project <project>]",
+    example: "workflow list --studio ~/Studio",
     async run(_, { studio, project = null }) {
       const workflows = await listWorkflows({ studioRoot: studio, projectId: project });
       return { code: 0, json: { workflows }, lines: workflows.length > 0 ? workflows.flatMap((workflow) => workflowLines(workflow, ["done", "cancelled"].includes(workflow.state) ? [] : workflow.steps.filter(waitsForPerson))) : ["There is no workflow."] };
     },
   },
   "workflow show": {
-    operands: 1, needs: ["studio"], may: ["project"], check: isWorkflow,
+    does: "shows each step of a workflow, and what has to happen for it to go on",
+    forms: "<workflow> --studio <root> [--project <project>]",
+    example: "workflow show wf_… --studio ~/Studio",
     async run([workflowId], { studio, project = null }) {
       const workflow = await readWorkflow({ studioRoot: studio, projectId: project, workflowId });
       return { code: 0, json: { workflow }, lines: [...workflowLines(workflow), `Model: ${oneLine(workflow.model)}, with up to ${count(workflow.retries, "retry", "retries")} at each task after faults of the model or its server`] };
     },
   },
   "workflow continue": {
-    operands: 1, needs: ["studio"], may: ["project", "again", "apply"], check: (operands, { again = [] }) => isWorkflow(operands) && again.every((task) => isId("task", task)),
+    does: "lets a workflow go on after you have done your part, after a pause, or after a crash",
+    forms: "<workflow> --studio <root> [--project <project>] [--again <task>]... [--apply]",
+    example: "workflow continue wf_… --studio ~/Studio --apply",
     run: async ([workflowId], { studio, project = null, again, apply }) => continuingResult(await continueWorkflow({ studioRoot: studio, projectId: project, workflowId, by: "human", again, driver: DRIVER, apply })),
   },
   "workflow pause": {
-    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isWorkflow,
+    does: "lets nothing new begin in a workflow. What runs goes on",
+    forms: "<workflow> --studio <root> [--project <project>] [--apply]",
+    example: "workflow pause wf_… --studio ~/Studio --apply",
     async run([workflowId], { studio, project = null, apply }) {
       const { status, isWritten, workflow } = await pauseWorkflow({ studioRoot: studio, projectId: project, workflowId, by: "human", apply });
       return { code: 0, json: { pausing: { status, isWritten, workflow } }, lines: [...workflowLines(workflow), status === "unchanged" ? "Nothing changed." : isWritten ? "Paused. What runs goes on; to end that: studio task stop. To go on: studio workflow continue" : PREVIEWED] };
     },
   },
   "workflow cancel": {
-    operands: 1, needs: ["studio"], may: ["project", "apply"], check: isWorkflow,
+    does: "ends a workflow, stops what it has at work, and looks whether that has stopped. Results and tasks stay",
+    forms: "<workflow> --studio <root> [--project <project>] [--apply]",
+    example: "workflow cancel wf_… --studio ~/Studio",
     run: async ([workflowId], { studio, project = null, apply }) => cancellingResult(await cancelWorkflow({ studioRoot: studio, store: openDiskStore(studio), projectId: project, workflowId, by: "human", apply })),
   },
   "workflow keep": {
-    operands: 1, optional: 99, needs: ["project", "studio"], may: ["new", "target", "name", "description", "version", "partly", "digest", "apply"],
-    check: (tasks, { new: isNew, target, digest, apply = false }) => tasks.every((task) => isId("task", task)) && !(isNew && target) && (target === undefined || (target.length === 1 && parseKey(target[0]) !== null)) && apply === (digest !== undefined),
+    does: "shows tasks and their order as a workflow in your own library, and publishes just that: what each one says, and nothing of its attempts, results or project",
+    forms: "<task>... --project <project> --studio <root> [--new | --target <library>/<resource>] [--name <text>] [--description <text>] [--version <version>] [--partly] [--digest <digest> --apply]",
+    says: { new: "a workflow of its own; without it and --target it is a new version of the one that all of these tasks were made from", target: "a new version of this workflow", partly: "also when one waits for a task that is not among them, which is left out" }, example: 'workflow keep task_… task_… --project prj_… --studio ~/Studio --name "Harbour day"',
     run: keepWorkflow,
   },
-  "workflow use": { operands: 1, needs: ["project", "studio"], may: ["apply"], check: ([name]) => parseRelease(name) !== null, run: useWorkflow },
+  "workflow use": {
+    does: "shows the tasks that a workflow holds, and makes drafts of them in a project. Nothing is released or begun, and later versions do not change them",
+    forms: "<library>/<resource>@<version> --project <project> --studio <root> [--apply]",
+    says: { project: "the ID of the project" }, example: "workflow use lib_…/res_…@1.0.0 --project prj_… --studio ~/Studio",
+    run: useWorkflow,
+  },
 };
-/** The options that are IDs, and of what. */
-const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
-const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly", "lost", "shared", "keep-folder", "drop-folder"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries", "attempt", "version", "license", "template"].map((name) => [name, { type: "string" }])),
-  ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", "also", "leave-out", "into", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
+const digits = (pattern, most = Infinity) => (text) => pattern.test(text) && Number(text) <= most;
+const oneOf = (...names) => (text) => names.includes(text);
+const isKey = (text) => parseKey(text) !== null;
+const isRelease = (text) => parseRelease(text) !== null;
+const isRevision = digits(/^[1-9]\d{0,8}$/);
+/** What is accepted for a `<text>` of a form. Whatever is not here may be anything but empty. */
+export const SHAPES = {
+  ...Object.fromEntries(["project", "library", "source", "grant", "session", "branch", "note", "task", "attempt", "operation", "workflow"].map((kind) => [`<${kind}>`, (text) => isId(kind, text)])),
+  "<library>/<resource>": isKey, "<library>/<resource>@<version>": isRelease, "<name>=<task>": (text) => namedTask(text).name !== undefined && isId("task", namedTask(text).taskId), "<note or none>": (text) => text === "none" || isId("note", text),
+  "<kind>": oneOf(...RESOURCE_KINDS), "<note kind>": oneOf(...NOTE_KINDS, "none"), "<note state>": oneOf(...NOTE_STATES), "<state>": oneOf("published", "deprecated", "yanked", "archived"), "<mode>": oneOf("install", "update", "update-all", "frozen"),
+  "<actions>": (text) => text.split(",").every((action, index, all) => ["publish", "lifecycle"].includes(action) && all.indexOf(action) === index),
+  "<revision>": isRevision, "<tokens>": digits(/^\d{1,12}$/), "<hits>": (text) => isRevision(text) && Number(text) <= MAX_HITS, "<retries>": digits(/^\d$/, MAX_RETRIES), "<time>": isUtcTimestamp,
 };
-
-function readCommandLine(args) {
-  try {
-    const { values: { json = false, ...options }, positionals } = parseArgs({ args, allowPositionals: true, options: OPTIONS });
-    const words = Object.hasOwn(COMMANDS, positionals[0]) ? 1 : 2;
-    const [name, operands] = [positionals.slice(0, words).join(" "), positionals.slice(words)];
-    const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null;
-    if (!command || operands.length < command.operands || operands.length > command.operands + (command.optional ?? 0) || operands.includes("") || Object.values(options).flat().includes("")) return null;
-    if (command.needs.some((option) => options[option] === undefined) || Object.keys(options).some((option) => ![...command.needs, ...command.may].includes(option))) return null;
-    if (Object.entries(ID_OPTIONS).some(([option, kind]) => options[option] !== undefined && !isId(kind, options[option]))) return null;
-    if (command.check && !command.check(operands, options)) return null;
-    return {
-      json,
-      async run() {
-        // Everything below a mistyped path would be made as if it were a new Studio.
-        if (options.studio !== undefined && !command.isForAnyFolder) await readStudio(options.studio);
-        return command.run(operands, options);
-      },
-    };
-  } catch {
-    return null;
-  }
-}
+/** What an argument or option means, unless its command says it. */
+export const WORDS = {
+  "<project>": "the ID of the project; studio project list prints it", "<library>/<resource>": "the resource; studio registry search prints it", "<library>/<resource>@<version>": "the release; studio registry search prints what it is made of",
+  "<dir>": "the folder", "<source>": "its ID; studio source list prints it", "<grant>": "its ID; studio project list prints it", "<session>": "its ID; studio session list prints it", "<entry>": "its ID; studio session show prints it", "<note>": "its ID; studio session notes prints it",
+  "<task>": "its ID; studio task list prints it", "<attempt>": "its ID; studio task attempts prints it", "<operation>": "its ID; studio task approvals prints it", "<workflow>": "its ID; studio workflow list prints it",
+  "<backup>": "one of these alone, or a backup of the whole Studio, of which only this is taken",
+  json: "prints the answer as JSON, for a program", studio: "the folder of the Studio", apply: "does it; without it you only see what would happen", preview: "only shows it",
+  project: "the ID of a project: only what this one may see", library: "the ID of the library", source: "the ID of the source, which has to be allowed to do this", session: "only in this one", branch: "only what this branch sees; studio session show prints its ID",
+  root: "the folder of the project", at: "another folder with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it", name: "its name", digest: "of what you have seen; the preview prints it", revision: "the one that you have seen; if there is another one by now, nothing is changed",
+  range: "which versions, like ^1.2.0; without it, ^ and the best release there is", pin: "stays at the version that is locked", "no-pin": "takes part in updates again", feature: "brings this along, too, which the resource can do without",
+  into: "the folder for an asset, which needs one, or a template", mode: "install, which keeps what is locked and is meant without it; update, which needs --target; update-all; or frozen, which takes the lock as it is", target: "with --mode update: this one gets a newer version",
+  keep: "a file in conflict stays, and is yours from now on; with / at the end all below that folder", replace: "the new file takes its place, and yours goes to .studio/replaced/; also gives a file back to Studio that was kept before", beside: "as --keep, and the new one is written next to it as <name>.studio-new<.ext>",
+  kind: RESOURCE_KINDS.join(", "), entry: "the file it starts from, or the folder of an asset", slug: "a short name of a to z, 0 to 9 and -", description: "what it is for; search finds it by this", license: "its license, like MIT", version: "like 1.2.0; without it the next one", reason: "why, for whoever reads it later",
+  allow: "publish, lifecycle, or both with a comma", shared: "all projects share the library; has to be said for one that has releases already", replaced: "gets what is there now",
+  budget: "all that the model takes", fixed: "for instructions and tools; without it what the file says, or a quarter of the budget", reserve: "kept for the answer; without it what the file says, or a quarter of the budget", margin: "kept free beyond that; without it nothing", lock: "has to be in", exclude: "must not be in, nor a summary made from it",
+  node: "the place; studio session graph prints it", quote: "words that occur once in the entry", text: "what the note says", state: NOTE_STATES.join(", "), "follow-up": "you want to come back to it", "no-follow-up": "you do not any more",
+  supersedes: "takes the place of this note, once it is confirmed; none takes back what was given before", "derived-from": "comes from this note, or none", contradicts: "contradicts this note, or none",
+  limit: `at most this many, up to ${MAX_HITS}`, cursor: "goes on where the search before stopped, which prints it",
+  from: "the file; see the README of studio-core", commit: "begins from this one; without it from the result with which you wanted to go on, or else from what is checked out in the project", unmerged: "also when that does not have accepted work that the task depends on",
+  file: "all of this one", passed: "it does what was wanted", failed: "it does not", note: "why, in your words", yes: "once", "yes-for-run": "also when Pi wants to run exactly the same again in this run", no: "not at all",
+  "processes-gone": "you have looked, and nothing that it started is still running; if that is wrong, two may write at the same time", discard: "also with work in it that is nowhere else",
+  model: "as Pi names it; none is taken when you name none. Pi uses its own credentials for it", retries: `how many more attempts there may be at each task after a fault of the model or its server, at most ${MAX_RETRIES}; without it none`,
+  again: "one more attempt at this task, for example after you sent its work back; costs money with a paid model",
+};
+export const { read } = commandLineOf(COMMANDS, { words: WORDS, shapes: SHAPES });
 
 /** Runs one command. What it prints goes through `out` and `err`, a finished text at a time; the result is the exit code. */
 export async function main(args, { out, err }) {
-  const request = readCommandLine(args);
-  if (!request) {
-    err(`${USAGE}\n`);
+  const { help, problem, command, operands, options, json: isJson } = read(args);
+  if (help) {
+    out(`${help}\n`);
+    return 0;
+  }
+  if (problem) {
+    err(visible(`${problem}\n`));
     return 2;
   }
   try {
-    const { code, json, lines } = await request.run();
-    out(visible(`${request.json ? JSON.stringify({ ok: code === 0, ...json }, null, 2) : lines.join("\n")}\n`));
+    // Everything below a mistyped path would be made as if it were a new Studio.
+    if (options.studio !== undefined && !command.isForAnyFolder) await readStudio(options.studio);
+    const { code, json, lines } = await command.run(operands, options);
+    out(visible(`${isJson ? JSON.stringify({ ok: code === 0, ...json }, null, 2) : lines.join("\n")}\n`));
     return code;
   } catch (error) {
     // The public form only: the cause may hold paths of this machine.
     const known = toStudioError(error).toPublic();
-    if (request.json) out(visible(`${JSON.stringify({ ok: false, error: known }, null, 2)}\n`));
+    if (isJson) out(visible(`${JSON.stringify({ ok: false, error: known }, null, 2)}\n`));
     else err(visible(`${errorText(known)}\n`));
     const isOwnFile = known.code === "INVALID_SCHEMA" && ["Task", "Workflow"].includes(known.details.documentType);
     return isOwnFile || ["IDENTITY_CONFLICT", "DIRTY_CONFLICT", "PLAN_INVALID", "UNSATISFIABLE"].includes(known.code) ? 1 : 3;

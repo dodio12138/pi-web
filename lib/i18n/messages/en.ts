@@ -103,6 +103,7 @@ export const enMessages = {
   "settings.backupUse": "Use this Studio",
   "settings.backupUntold": "Your Studio is damaged and could not tell everything that was deleted or revoked since. Some of it may be back.",
   "settings.backupUseOne": "Use only one of the two from now on: neither knows what is done in the other.",
+  "settings.backupEnded": "What had begun and was not done has ended. Its tasks can be begun again.",
   "settings.backupError.insideStudio": "Choose a folder outside of Studio and of its backups.",
   "settings.backupError.disk": "Studio cannot work on this disk. Choose a folder on this computer's own.",
   "settings.backupError.sameName": "On this disk two files of the backup would have the same name. Choose a folder on another disk.",

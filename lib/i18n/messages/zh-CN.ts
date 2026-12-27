@@ -103,6 +103,7 @@ export const zhCNLocale: LocalePlugin = {
     "settings.backupUse": "使用这个 Studio",
     "settings.backupUntold": "现在的 Studio 有损坏，说不全那以后删除、撤销过什么，有些可能又回来了。",
     "settings.backupUseOne": "以后两个里只用一个：在一个里做的，另一个不知道。",
+    "settings.backupEnded": "那时开始了还没做完的，已经结束。任务还在，可以重新开始。",
     "settings.backupError.insideStudio": "请选 Studio 和备份以外的文件夹。",
     "settings.backupError.disk": "Studio 不能放在这种磁盘上，请选这台电脑自己的磁盘。",
     "settings.backupError.sameName": "备份里有两个文件在这个磁盘上会重名，请选另一个磁盘上的文件夹。",

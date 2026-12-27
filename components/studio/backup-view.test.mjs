@@ -49,9 +49,9 @@ test("ST-601: before it is put back a person sees which one it is, what is lost 
   assert.equal(buttons(several).length, 3);
 });
 
-test("ST-601: a new Studio is used by one press, and that there are two now is said only when there are", () => {
+test("ST-601, ST-604: a new Studio is used by one press; what had begun then has ended; and that there are two now is said only when there are", () => {
   const restored = (more) => job({ kind: "restored", folder: "/new/Mine", studioName: "Mine", startedAt, knowsSince: false, untold: [], losses: none, ...more }, { kind: "restore" });
-  assert.equal(text(restored()), "Restored to /new/Mine Use this Studio Close");
+  assert.equal(text(restored()), "Restored to /new/Mine What had begun and was not done has ended. Its tasks can be begun again. Use this Studio Close");
   assert.match(text(restored({ knowsSince: true })), /Use only one of the two from now on/);
   assert.match(text(restored({ knowsSince: true, untold: ["tasks"] })), /Some of it may be back\./);
 });

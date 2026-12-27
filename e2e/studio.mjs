@@ -15,6 +15,7 @@ import { backupPath } from "./studio-backup.mjs";
 import { bundleFolders, bundlesPath } from "./studio-bundles.mjs";
 import { doctorPath } from "./studio-doctor.mjs";
 import { createStudio, longChat, passageChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
+import { guidePath } from "./studio-guide.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
 import { PASSAGES, linksPath } from "./studio-links.mjs";
 import { oldPath } from "./studio-old.mjs";
@@ -380,6 +381,7 @@ try {
   await workflowsPath({ page, base, folders: flows, tabTo, browser });
   await backupPath({ page, base, place, studioRoot, tabTo, browser });
   await doctorPath({ page, base, studioRoot, game, hero, tabTo, browser });
+  await guidePath({ base, place, agentDir, studioRoot, browser });
   await page.goto(`${base}/?session=long`);
   await toggle("project").click();
 

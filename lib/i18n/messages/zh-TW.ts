@@ -103,6 +103,7 @@ export const zhTWLocale: LocalePlugin = {
     "settings.backupUse": "使用這個 Studio",
     "settings.backupUntold": "現在的 Studio 有損壞，說不全那以後刪除、撤銷過什麼，有些可能又回來了。",
     "settings.backupUseOne": "以後兩個裡只用一個：在一個裡做的，另一個不知道。",
+    "settings.backupEnded": "那時開始了還沒做完的，已經結束。任務還在，可以重新開始。",
     "settings.backupError.insideStudio": "請選 Studio 和備份以外的資料夾。",
     "settings.backupError.disk": "Studio 不能放在這種磁碟上，請選這台電腦自己的磁碟。",
     "settings.backupError.sameName": "備份裡有兩個檔案在這個磁碟上會重名，請選另一個磁碟上的資料夾。",

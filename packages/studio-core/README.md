@@ -555,6 +555,16 @@ for (const { rule, severity, name, commands } of findings) commands.map((words) 
 
 ## 命令行
 
+每条命令自己会说明：做什么、怎么写、每个选项是什么、会不会写东西、一个例子。加上 `--help`（或 `-h`）什么都不会运行：
+
+```bash
+npm run --silent studio -- --help                # 全部命令，各一行
+npm run --silent studio -- project --help        # 一组
+npm run --silent studio -- project bind --help   # 一条
+```
+
+只有一张表：`scripts/studio-cli.mjs` 里的 `COMMANDS`。写法（`forms`）就是规则，`scripts/command-line.mjs` 从它读命令、列清单、写说明。写错时会说最接近的名字，退出码 2。不看代码的人用的说明是 [docs/studio.md](../../docs/studio.md)。
+
 从一个 Skill 目录到发布，ID 都由命令打印，不用自己编：
 
 ```bash

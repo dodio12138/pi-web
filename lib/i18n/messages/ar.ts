@@ -103,6 +103,7 @@ export const arLocale: LocalePlugin = {
     "settings.backupUse": "استخدام هذا الـ Studio",
     "settings.backupUntold": "الـ Studio الحالي تالف ولم يستطع تحديد كل ما حُذف أو أُلغي بعد ذلك. ربما عاد بعضه.",
     "settings.backupUseOne": "استخدم واحدًا فقط من الاثنين من الآن: لا يعرف أحدهما ما يُفعل في الآخر.",
+    "settings.backupEnded": "ما بدأ آنذاك ولم يكتمل قد انتهى. المهام باقية ويمكن بدؤها من جديد.",
     "settings.backupError.insideStudio": "اختر مجلدًا خارج Studio ونسخه.",
     "settings.backupError.disk": "لا يعمل Studio على هذا القرص. اختر قرص هذا الحاسوب.",
     "settings.backupError.sameName": "سيكون لملفين من النسخة الاسم نفسه على هذا القرص. اختر مجلدًا على قرص آخر.",

@@ -103,6 +103,7 @@ export const koLocale: LocalePlugin = {
     "settings.backupUse": "이 Studio 사용",
     "settings.backupUntold": "지금의 Studio가 손상되어 그 후에 삭제하거나 철회한 것을 모두 알 수 없습니다. 일부가 되돌아왔을 수 있습니다.",
     "settings.backupUseOne": "이제 둘 중 하나만 사용하세요. 한쪽에서 한 일을 다른 쪽은 알지 못합니다.",
+    "settings.backupEnded": "그때 시작했지만 끝나지 않은 것은 종료되었습니다. 작업은 남아 있어 다시 시작할 수 있습니다.",
     "settings.backupError.insideStudio": "Studio와 백업 밖의 폴더를 선택하세요.",
     "settings.backupError.disk": "이 디스크에서는 Studio를 사용할 수 없습니다. 이 컴퓨터의 디스크를 선택하세요.",
     "settings.backupError.sameName": "백업의 두 파일이 이 디스크에서는 같은 이름이 됩니다. 다른 디스크의 폴더를 선택하세요.",

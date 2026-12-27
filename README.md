@@ -1,6 +1,6 @@
 # Pi Web
 
-> **定制版**：这是 `custom` 分支，在原版基础上加了像素 HUD 风格、代码折叠和长代码流式优化，详见 [FORK.md](./FORK.md)。
+> **定制版**：这是 `custom` 分支，在原版基础上加了像素 HUD 风格、代码折叠和长代码流式优化，详见 [FORK.md](./FORK.md)。Studio（把一个项目里做好的留给别的项目用）怎么用，见[使用说明](./docs/studio.md)。
 
 [中文文档](./docs/README.zh-CN.md) | [日本語](./docs/README.ja.md) | [Русский](./docs/README.ru.md)
 

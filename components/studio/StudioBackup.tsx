@@ -80,6 +80,7 @@ export function BackupOutcome({ job, onAsk, onPick, onUse }: { job: BackupJobVie
         <Sentence>{t("settings.backupRestored")} <bdi dir="ltr" className="settings-studio-place">{answer.folder}</bdi></Sentence>
         {lists}
         {answer.untold.length > 0 && <Sentence>{t("settings.backupUntold")}</Sentence>}
+        <Sentence>{t("settings.backupEnded")}</Sentence>
         {answer.knowsSince && <Sentence>{t("settings.backupUseOne")}</Sentence>}
         <div><ConfigButton size="small" variant="primary" autoFocus onClick={() => onUse(answer.folder)}>{t("settings.backupUse")}</ConfigButton>{close("i18n.close")}</div>
       </div>

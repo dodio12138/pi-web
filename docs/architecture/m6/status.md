@@ -361,3 +361,35 @@ GitHub 运行 52118896609（`8d115790`）：四项都成功；Node 22.22.3 和 2
 | 存下的 12 个文件里有没有这台机器的路径和名字 | 没有 |
 
 截图脚本里有一个没有定义的变量，后面几张因此没有拍到；已改，不影响测试。
+
+## ST-604 说明（待审计，2026-12-27）
+
+决定见 [ADR-0083](adr/0083-the-guide-and-help.md)。数据库、格式、引擎和扩展接口都没有改；没有新的依赖。
+
+已实现：[使用说明](../../studio.md)，一页；88 条命令各有 `--help`，写法、清单、帮助和检查出自一张表；恢复以后画面上多一句（六种语言）；`README.md` 一个链接。
+
+说明的每一节由什么证明。“画面”指浏览器脚本，**第一次要在 GitHub 上跑，还没有结果**：
+
+| 节 | 证据 |
+|---|---|
+| 全部名字、句子、命令 | `lib/studio-guide.test.mjs`：每个「」在中文文字里，每条命令能被读懂 |
+| 打开它、第一个小时 | 画面：`e2e/studio-guide.mjs`（新，中文，键盘加刷新，360 像素用手指）。素材问文件夹、重新加载会话：`e2e/studio.mjs` |
+| 对话 | 画面：`e2e/studio.mjs`（放进项目、小旗、写字、挑选、撤销，Pi 的文件不变）、`e2e/studio-links.mjs`（新任务）、`e2e/quote-selection.mjs`（引用） |
+| 任务 | 画面：`e2e/studio-tasks.mjs`（写到合并，手机上是中文）、`e2e/studio-workflows.mjs`（几件一起）。**「停下」没有在画面上按过**，由 `app/api/studio/workflow.test.mjs` 等证明 |
+| 成套地用 | 画面：`e2e/studio-bundles.mjs`、`e2e/studio-workflows.mjs` |
+| 备份和恢复 | 画面：`e2e/studio-backup.mjs`；新的那一句：`components/studio/backup-view.test.mjs`；会结束什么：`backup-restoring.test.mjs`、`backup-trust.test.mjs` |
+| 出了问题 | 画面：`e2e/studio.mjs`（撞在一起、预览以后变了）、`e2e/studio-doctor.mjs`、`e2e/studio-workflows.mjs`（继续）。文件夹搬走、整份恢复：照说明在命令行做过一遍。「再试一次」、改到一半的「恢复」、重启电脑：没有在画面上试过，只有引擎的测试 |
+| 它不会做的 | 不合并：`e2e/studio-walk.mjs`；你的文件：`project-files.test.mjs`、`project-choices.test.mjs`；关掉以后继续做：M4 的测试。不发到外面：读代码得出的，没有监听网络 |
+
+命令：`packages/studio-core/test/command-help.test.mjs`。改写前后的检查用 52.8 万条随机的命令比过，接受和拒绝完全相同。
+
+原有的不足，没有在这里改（不加新功能）：任务卡住时，画面上“这要在命令行处理”后面的命令不完整，例如只有 `studio task attempts`，没有 `--studio`，照抄不能运行。说明里写了怎样补全。
+
+与规范、已有决定或任务书不同的：
+
+| 编号 | 矛盾 | 处理 |
+|---|---|---|
+| C-176 | 任务书要说明写“挑选，交给下一次请求”。画面上写着「只是试算，Pi 照旧。」（M3-ADR-0042） | 照实写：标注和挑选不改变 Pi 收到的。真要交给它，用「引用」或「新任务」 |
+| C-177 | 任务书猜 `library/` 里的草稿不在备份里 | 在里面（ADR-0077）。不在的是浏览器里没有保存的 |
+
+NOT RUN：浏览器脚本、构建、全量、Node 22、真实的 Studio。没有不看代码的人照着做过。

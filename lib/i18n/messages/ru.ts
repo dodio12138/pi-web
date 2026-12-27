@@ -103,6 +103,7 @@ export const ruLocale: LocalePlugin = {
     "settings.backupUse": "Использовать этот Studio",
     "settings.backupUntold": "Нынешний Studio повреждён и не смог назвать всё, что удалено или отозвано с тех пор. Что-то могло вернуться.",
     "settings.backupUseOne": "Дальше используйте только один из двух: ни один не знает, что сделано в другом.",
+    "settings.backupEnded": "Всё, что тогда было начато и не закончено, завершено. Задачи остались, их можно начать снова.",
     "settings.backupError.insideStudio": "Выберите папку вне Studio и его копий.",
     "settings.backupError.disk": "На этом диске Studio работать не может. Выберите диск этого компьютера.",
     "settings.backupError.sameName": "На этом диске у двух файлов копии было бы одно имя. Выберите папку на другом диске.",
