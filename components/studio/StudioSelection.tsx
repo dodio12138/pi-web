@@ -3,7 +3,7 @@ import { useI18n } from "@/hooks/useI18n";
 import type { Translate } from "@/lib/i18n/types";
 import { ConfigButton } from "../SettingsUi";
 import { CloseIcon, FolderIcon, PlusIcon, SpinnerIcon } from "../SidebarIcons";
-import { clashingIn, comersIn, licenseText, switchOf, verdictOf } from "./selection";
+import { byName, clashingIn, comersIn, licenseText, switchOf, verdictOf } from "./selection";
 import type { OpenedResource } from "./StudioPanel";
 import { BackRow, Batches, ErrorText, KindIcon, LineForm, Notice, Scroller, useTextDirection, WarningIcon } from "./StudioParts";
 import { Asked, CHANGE, Reasons, Sign } from "./StudioPreview";
@@ -184,7 +184,8 @@ function Along({ selection: { chosen }, trial, names, onFeature }: { selection: 
   const { t } = useI18n();
   const name = (key: string) => nameOf(key, names);
   const comers = comersIn(trial, name);
-  const moves = trial.along.filter(({ from }) => from !== null);
+  const along = [...trial.along].sort((a, b) => byName(name(keyOf(a.resource)), name(keyOf(b.resource))));
+  const moves = along.filter(({ from }) => from !== null);
   const releases = new Map(trial.releases.map((release) => [keyOf(release), release]));
   const needers = (names: readonly string[]) => names.length > 0 && <span>{neededText(names, t)}</span>;
   return (
@@ -193,7 +194,7 @@ function Along({ selection: { chosen }, trial, names, onFeature }: { selection: 
         <section className="studio-section">
           <h4>{t("studio.select.along")}</h4>
           <ul className="studio-changes studio-select-along">
-            <Batches items={trial.along.filter(({ from }) => from === null)}>{(one) => {
+            <Batches items={along.filter(({ from }) => from === null)}>{(one) => {
               const key = keyOf(one.resource);
               const release = releases.get(key);
               const off = switchOf(one, chosen);
@@ -214,7 +215,7 @@ function Along({ selection: { chosen }, trial, names, onFeature }: { selection: 
           <h4>{t("studio.select.moves")}</h4>
           <ul className="studio-changes studio-select-along">
             <Batches items={moves}>{({ resource, from, version, by }) => (
-              <li key={keyOf(resource)}><span className="studio-name" dir="auto">{name(keyOf(resource))}</span><span className="studio-meta"><span dir="ltr">{`${from} → ${version}`}</span>{needers(by.map((one) => name(keyOf(one.resource))))}</span></li>
+              <li key={keyOf(resource)}><span className="studio-name" dir="auto">{name(keyOf(resource))}</span><span className="studio-meta"><span dir="ltr">{`${from} → ${version}`}</span>{needers(by.map((one) => name(keyOf(one.resource))).sort(byName))}</span></li>
             )}</Batches>
           </ul>
         </section>
@@ -227,7 +228,7 @@ function Along({ selection: { chosen }, trial, names, onFeature }: { selection: 
               const brought = someNames(resources.map((resource) => name(keyOf(resource))));
               return (
                 <li key={`${keyOf(by)} ${feature}`}>
-                  <span className="studio-name" dir="auto">{brought}</span><span className="studio-meta">{needers([name(keyOf(by))])}</span>
+                  <span className="studio-name" dir="auto">{brought}</span><span className="studio-meta"><span>{t("studio.select.goesWith", { names: namesText([name(keyOf(by))]) })}</span></span>
                   <button type="button" className="studio-icon-button" title={t("studio.put.take")} aria-label={`${t("studio.put.take")}: ${brought}`} onClick={() => onFeature(keyOf(by), feature, true)}><PlusIcon size={14} /></button>
                 </li>
               );

@@ -6,14 +6,17 @@
 import semver from "semver";
 import { canonicalBytes } from "#protocol/canonical.ts";
 import { blobDigest, lockDigest } from "#protocol/digest.ts";
-import { StudioError, type PublicError } from "#protocol/errors.ts";
+import { MAX_ISSUES, StudioError, type PublicError } from "#protocol/errors.ts";
 import { formatResourceKey, type ResourceKey } from "#protocol/ids.ts";
 import type { ResourceKind, ResourceManifest } from "#protocol/manifest.ts";
 import type { Binding, ProjectLock } from "#protocol/project.ts";
 import { digestOf } from "#protocol/sha256.ts";
+import { openLocked } from "#project/apply.ts";
 import { bindingFor, writeBindings, type WantedBinding } from "#project/bindings.ts";
 import { readLockFile, readManifestFile, type ManifestFile, type ProjectPlace } from "#project/files.ts";
+import { misplacedOf } from "#project/plan.ts";
 import { policyOf } from "#project/policy.ts";
+import { projectionFile } from "#project/records.ts";
 import { namesIn, resolveWith, slugOf, type ResolutionPreview } from "#project/resolution.ts";
 import { readCatalogSnapshot, type CatalogMemory, type CatalogOptions } from "#registry/snapshot.ts";
 import type { ResolveOptions } from "#resolver/resolve.ts";
@@ -52,7 +55,7 @@ export interface SelectionTrial extends ResolutionPreview {
   digest: string | null;
   /** Those that project.yaml binds already. They are left as they are. */
   present: ResourceKey[];
-  /** Those that this project cannot be given at all, whatever else is chosen. `result` is about the others. */
+  /** Those that cannot be had at all, whatever else is chosen; `result` is about the others. And those whose files cannot be where they should go. */
   refused: { resource: ResourceKey; error: PublicError }[];
   chosen: ChosenResource[];
   /** What nobody chose and the project gets with them, and what gets another version. Empty without a solution. */
@@ -136,6 +139,23 @@ async function prepare({ studioRoot, store, projectId, at, selected, solver, sig
   const instances = result.status === "resolved" ? result.lock.instances : [];
   const versions = new Map(instances.map((instance) => [formatResourceKey(instance) as string, instance.version]));
   const wanted = [...fresh].map(([key, { binding }]): Binding => (versions.has(key) ? { ...binding, range: `^${versions.get(key)}` as Binding["range"] } : binding));
+
+  // Two folders that cannot both be, or one that is not the project's to fill. The project's own come first, so that it is said of a chosen one.
+  if (result.status === "resolved" && wanted.some(({ mount }) => mount.mode !== "agent-only")) {
+    const all = { ...manifest, bindings: [...manifest.bindings, ...wanted] };
+    const byId = new Map(all.bindings.map((binding, index) => [binding.bindingId, { index, isMounted: binding.mount.mode !== "agent-only" }]));
+    const roots = [...result.lock.roots].sort((a, b) => byId.get(a.bindingId)!.index - byId.get(b.bindingId)!.index);
+    const mounted = instances.filter(({ instanceId }) => roots.some((root) => root.instanceId === instanceId && byId.get(root.bindingId)!.isMounted));
+    const opened = await openLocked({ studioRoot, store, projectId }, { instances: mounted });
+    const misplaced = misplacedOf({
+      manifest: all, before: lock, lock: { ...result.lock, roots }, releases: new Map(mounted.map(({ instanceId }, index) => [instanceId, opened.releases[index]])),
+      projection: (await projectionFile.read(file.project.root))?.content ?? null,
+    });
+    for (const { bindingId, target } of wanted) {
+      const issues = misplaced.filter((one) => one.bindingId === bindingId).map(({ issue }) => issue);
+      if (issues.length > 0) refused.push({ resource: target, error: new StudioError("PLAN_INVALID", { issues: issues.slice(0, MAX_ISSUES) }, { message: "Its files cannot be there. Choose another folder." }).toPublic() });
+    }
+  }
 
   const told = {
     present, refused,

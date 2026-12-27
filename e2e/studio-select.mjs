@@ -81,6 +81,12 @@ export async function selectPath({ page, base, place, studioRoot, folders: [firs
   await along("Lamps").waitFor();
   await panel.getByText("License unknown").waitFor();
   await press(button("Folder in the project: assets/harbour (Harbour)"));
+  await page.keyboard.type(".git/harbour");
+  await page.keyboard.press("Enter");
+  // Said before anything is written, and at its own row.
+  await panel.getByRole("alert").filter({ hasText: "Write a folder inside the project" }).waitFor();
+  assert.equal(await add.getAttribute("aria-disabled"), "true");
+  await press(button("Folder in the project: .git/harbour (Harbour)"));
   await page.keyboard.type("art/harbour/");
   await page.keyboard.press("Enter");
   await button("Folder in the project: art/harbour (Harbour)").waitFor();

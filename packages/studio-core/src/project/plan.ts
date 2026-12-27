@@ -126,8 +126,8 @@ const keyOf = ({ libraryId, resourceId }: ResourceKey): ResourceKey => ({ librar
 
 /** Two files for one place, or a file where another needs a directory. Names that some disks take for one are one. */
 const COLLISIONS = ["path.duplicate", "path.collision", "path.fileDirectoryConflict"];
-/** Refuses files that cannot all be there, whatever is there now. */
-function assertPlaces(claims: readonly Claim[]): void {
+/** Files that cannot all be there, whatever is there now, each with its binding. Of two for one place it is the later one. */
+function misplacedIn(claims: readonly Claim[]): { bindingId: Claim["receipt"]["bindingId"]; issue: Issue }[] {
   const found = new Map<number, Issue>();
   claims.forEach(({ receipt: { path } }, index) => {
     const rule = reservedPlace(path);
@@ -137,16 +137,23 @@ function assertPlaces(claims: readonly Claim[]): void {
     const index = Number(pointer.split("/")[1]);
     found.set(index, issueAt(claims[index].receipt.path, COLLISIONS.includes(rule) ? "mount.collision" : rule));
   }
-  if (found.size === 0) return;
-  const bindings = [...new Set([...found.keys()].map((index) => claims[index].receipt.bindingId))];
-  throw new StudioError("PLAN_INVALID", { issues: [...found.values()].slice(0, MAX_ISSUES) }, {
+  return [...found].map(([index, issue]) => ({ bindingId: claims[index].receipt.bindingId, issue }));
+}
+function assertPlaces(claims: readonly Claim[]): void {
+  const found = misplacedIn(claims);
+  if (found.length === 0) return;
+  const bindings = [...new Set(found.map(({ bindingId }) => bindingId))];
+  throw new StudioError("PLAN_INVALID", { issues: found.map(({ issue }) => issue).slice(0, MAX_ISSUES) }, {
     message: `Not all that project.yaml mounts can be where it says. Change the mount of ${bindings.slice(0, 3).join(", ")}${bindings.length > 3 ? " and others" : ""}.`,
   });
 }
 
-/** What the project's bindings want of the releases in its lock. */
-export function wantedOf({ manifest, before, lock, releases, projection, choices }: PlanInput): Wanted {
-  const chosen = readChoices(choices);
+type ClaimInput = Pick<PlanInput, "manifest" | "before" | "lock" | "releases" | "projection">;
+
+/** What the bindings want to have where it cannot be. Of the releases only those with a mount are needed. */
+export const misplacedOf = (input: ClaimInput) => misplacedIn(claimsOf(input).claims);
+
+function claimsOf({ manifest, before, lock, releases, projection }: ClaimInput) {
   const claims: Claim[] = [];
   const notes: PlanNote[] = [];
   const [mounted, unmounted] = [new Set<string>(), new Set<string>()];
@@ -188,6 +195,14 @@ export function wantedOf({ manifest, before, lock, releases, projection, choices
       claims.push({ receipt: { path, bindingId, instanceId, digest, executable, ownership: isSeed ? "owned" : "managed", mountPath }, source: isApplied ? null : { path: entry.path, sizeBytes }, kept: kept.get(path) });
     }
   }
+  return { claims, notes, mounted, unmounted };
+}
+
+/** What the project's bindings want of the releases in its lock. */
+export function wantedOf({ choices, ...input }: PlanInput): Wanted {
+  const { before, lock, releases, projection } = input;
+  const chosen = readChoices(choices);
+  const { claims, notes, mounted, unmounted } = claimsOf(input);
   assertPlaces(claims);
 
   const directories = lock.instances.filter(({ instanceId }) => unmounted.has(instanceId) || !mounted.has(instanceId)).map(({ instanceId, revisionDigest }) => ({

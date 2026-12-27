@@ -280,3 +280,24 @@ solverTest("U02: the command line shows the same, and adds exactly what it showe
   assert.equal(bindings().length, 2);
   assert.match(await select(given), /^In the project already:\n {2}painter\n {2}tree\nPreview only/);
 });
+
+solverTest("a folder whose files cannot be there is refused by the trial, not after project.yaml says it", async (t) => {
+  const { add, attempt, put, bind, bindings } = await setting(t);
+  const [tree, rock, sky] = [await add("shared", { slug: "tree", kind: "asset", ...KINDS.asset }), await add("shared", { slug: "rock", kind: "asset", ...KINDS.asset }), await add("shared", { slug: "sky", kind: "asset", ...KINDS.asset })];
+  const into = (release, mountPath) => ({ target: keyOf(release), mountPath });
+  const refusedIn = ({ digest, refused }) => [digest === null, refused.map(({ resource, error }) => [nameOf(resource), error.code, error.details.issues[0].rule])];
+
+  // The later one of two is told; names that some disks take for one are one.
+  for (const other of ["art", "ART"]) assert.deepEqual(refusedIn(await attempt([into(tree, "art"), into(rock, other)])), [true, [[nameOf(rock), "PLAN_INVALID", "mount.collision"]]]);
+  for (const [path, rule] of [[".git/x", "path.versionControl"], [".studio/x", "path.studioState"], ["project.yaml", "path.projectFile"]]) {
+    assert.deepEqual(refusedIn(await attempt([into(tree, path)])), [true, [[nameOf(tree), "PLAN_INVALID", rule]]]);
+  }
+  // With what the project has it is the new one, in whichever order the lock names them.
+  await bind(sky, { mountPath: "sky" });
+  for (const release of [tree, rock]) assert.deepEqual(refusedIn(await attempt([into(release, "sky")])), [true, [[nameOf(release), "PLAN_INVALID", "mount.collision"]]]);
+  await assertCodeAsync(put([into(tree, "sky")], `sha256:${"0".repeat(64)}`), "PLAN_STALE");
+  const good = await attempt([into(tree, "sky/tree"), into(rock, "rock")]);
+  assert.deepEqual(good.refused, []);
+  assert.equal((await put([into(tree, "sky/tree"), into(rock, "rock")], good.digest)).status, "changed");
+  assert.equal(bindings().length, 3);
+});

@@ -137,7 +137,14 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await button(`去掉: ${names.lamps}`).waitFor();
       await button(/^放在项目的哪个文件夹/).click();
       await shot("lamps-and-folder");
-      await page.keyboard.press("Escape");
+      await page.keyboard.type(".git/harbour");
+      await page.keyboard.press("Enter");
+      await panel.getByRole("alert").filter({ visible: true }).waitFor();
+      await shot("not-that-folder");
+      await button(/^放在项目的哪个文件夹/).click();
+      await page.keyboard.type("assets/harbour");
+      await page.keyboard.press("Enter");
+      await panel.locator('[data-studio-focus="select-add"][aria-disabled="false"]').waitFor();
       await button("返回").click();
       for (const one of ["waver", "folder"]) await tick(names[one]).click();
       await panel.getByText(/^这样放不到一起/).filter({ visible: true }).first().waitFor();

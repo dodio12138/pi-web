@@ -86,7 +86,7 @@ const names = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [key(n), `Name ${n}`
 test("ST-503: the page tells what was chosen from what comes along, with what it asks for, each once", () => {
   const answer = trial({ names, chosen: [picked(1, "1.0.0", "2.0.0"), picked(2)], along: [[3, [1, 2]], [4, [1], "0.9.0"]], offered: [[2, "art", 5]], releases: [release(1), release(2), release(3, { permissionsRequested: ["process:git"], license: { status: "unknown" } }), release(4)] });
   const html = page({ trial: answer, canAdd: true });
-  assert.equal(text(html), "Chosen: 2 Clear Name 1 1.0.0 newest: 2.0.0 Name 2 1.0.0 Comes along + Added Name 3 1.0.0 for Name 1, Name 2 Gets another version Name 4 0.9.0 → 1.0.0 for Name 1 Could come along Name 5 for Name 2 Asks for permission process:git Name 3 License unknown Name 3 Chosen: 2 Comes along: 1 Add to project");
+  assert.equal(text(html), "Chosen: 2 Clear Name 1 1.0.0 newest: 2.0.0 Name 2 1.0.0 Comes along + Added Name 3 1.0.0 for Name 1, Name 2 Gets another version Name 4 0.9.0 → 1.0.0 for Name 1 Could come along Name 5 goes with Name 2 Asks for permission process:git Name 3 License unknown Name 3 Chosen: 2 Comes along: 1 Add to project");
   assert.match(html, /data-studio-focus="select-add" aria-disabled="false"/);
   assert.match(html, /aria-label="Take out: Name 1"/);
   assert.match(html, /aria-label="Take along: Name 5"/);

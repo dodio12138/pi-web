@@ -51,7 +51,7 @@ async function currentOf(root: string, path: string): Promise<CurrentFile> {
 }
 
 /** The releases of a lock, opened for the project by permission. */
-export async function openLocked({ studioRoot, store, projectId }: Pick<PreviewResolutionOptions, "studioRoot" | "store" | "projectId">, { instances }: PlanInput["lock"]): Promise<OpenedReleases> {
+export async function openLocked({ studioRoot, store, projectId }: Pick<PreviewResolutionOptions, "studioRoot" | "store" | "projectId">, { instances }: Pick<PlanInput["lock"], "instances">): Promise<OpenedReleases> {
   const opened = await openReleases({ studioRoot, store, projectId, releases: instances.map(({ libraryId, resourceId, version }) => ({ libraryId, resourceId, version })) });
   if (instances.some(({ revisionDigest }, index) => opened.releases[index].record.revisionDigest !== revisionDigest)) throw new StudioError("IDENTITY_CONFLICT", { reason: "releaseDigest" });
   return opened;

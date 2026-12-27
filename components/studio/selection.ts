@@ -80,9 +80,12 @@ export function clashingIn({ failure }: SelectTrial, selection: Selection): Set<
   return new Set([...selection.keys()].filter((key) => roots.has(key)));
 }
 
+/** By name: Studio's own order is that of IDs, which say nothing. */
+export const byName = (a: string, b: string): number => a.localeCompare(b);
+
 /** What comes along without being chosen, with the names of those that need it. What only gets another version was there before. */
 export function comersIn({ along }: SelectTrial, nameOf: (key: string) => string): Map<string, string[]> {
-  return new Map(along.filter(({ from }) => from === null).map(({ resource, by }) => [keyOf(resource), by.map((one) => nameOf(keyOf(one.resource)))]));
+  return new Map(along.filter(({ from }) => from === null).map(({ resource, by }) => [keyOf(resource), by.map((one) => nameOf(keyOf(one.resource))).sort(byName)]));
 }
 
 /** The feature to switch off so that it does not come along, if that is up to one chosen resource. */
