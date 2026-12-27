@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { attemptSetting } from "./support/attempts.mjs";
+import { attemptSetting, runner } from "./support/attempts.mjs";
+import { faults } from "./support/fs-faults.mjs";
 import { SEED, seededRandom } from "./support/random.mjs";
 
 const LIMITS = { limits: { attempts: 90, minutes: 9000, tokens: 9_000_000 } };
@@ -102,6 +103,41 @@ test("ST-403, RT02: stopped at any moment, from another process and twice, there
   }
   const seen = (await Promise.all([rounds(SEED), rounds(SEED + 1)])).flat();
   assert.ok(new Set(seen).size > 1, seen.join());
+});
+
+test("ST-403, RT02: a runner that begins and is gone with its last word, at any two moments between a look at the ledger and one at the processes, has stopped", async (t) => {
+  const { ready, claim, start, end, stop } = await attemptSetting(t);
+  const id = await ready(LIMITS);
+  let between = null;
+  faults(t, {
+    // Its mark is looked at after the ledger was read, and before the processes are.
+    lstat: async (real, path, ...rest) => {
+      const act = String(path).endsWith("/studio-run.json") && between;
+      if (act) {
+        // What is done then looks at it, too.
+        between = null;
+        await act();
+        between = act;
+      }
+      return real(path, ...rest);
+    },
+  });
+  for (const [beginsAt, endsAt] of [[1, 2], [1, 4], [1, 6], [2, 3], [2, 5], [2, 7], [2, 9], [3, 4]]) {
+    const { attempt } = await claim(id);
+    const { pid, stop: leave } = await runner(t);
+    let [looks, hasBegun] = [0, false];
+    between = async () => {
+      looks += 1;
+      if (looks === beginsAt) hasBegun = await start(attempt, pid).then(() => true, () => false);
+      if (looks !== endsAt) return;
+      if (hasBegun) await end(attempt, "cancelled");
+      await leave();
+    };
+    const { status, attempt: found } = await stop(attempt.attemptId);
+    between = null;
+    await leave();
+    assert.deepEqual([["stopped", "unchanged"].includes(status), found.status, found.standing], [true, "cancelled", "closed"], `${beginsAt}, ${endsAt}: ${status}`);
+  }
 });
 
 test("ST-403, W01: one that does not listen is ended, what it left over too, and what cannot be known is not said to have stopped", { timeout: 120_000 }, async (t) => {

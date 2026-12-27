@@ -272,14 +272,23 @@ export async function stopAttempt({ projectId, attemptId, by, apply = false, wai
   const { studioRoot } = options;
   assertPerson(by);
   await assertReader(studioRoot, projectId);
-  const look = async () => {
+  const recorded = async () => {
     const found = await keptExecution.read(studioRoot, (handle) => ({
       record: attemptFor(handle, attemptId, projectId), outcome: handle.get<{ outcome: RunOutcome | null }>("SELECT outcome FROM runs WHERE attempt_id = ?", attemptId)?.outcome ?? null,
     }));
     if (!found) throw hidden();
-    return { ...found, observed: (await observe([found.record]))[0] };
+    return found;
   };
-  const first = await look();
+  const look = async () => {
+    for (let found = await recorded(); ;) {
+      const seen = { ...found, observed: (await observe([found.record]))[0] };
+      if (!isLive(seen.record) || seen.observed.processes.length > 0) return seen;
+      // The ledger was read before the processes. Whoever is gone by now may have begun, or said its last word, in between.
+      found = await recorded();
+      if (JSON.stringify([found.record.lease, found.record.attempt?.status]) === JSON.stringify([seen.record.lease, seen.record.attempt?.status])) return seen;
+    }
+  };
+  let first = await look();
   const answer = ({ observed, outcome }: typeof first, status: Stopping["status"], isWritten: boolean): Stopping => ({ status, isWritten, attempt: attemptOf(observed), outcome });
   if (first.observed.standing === "closed") return answer(first, "unchanged", false);
   if (!apply) return answer(first, "stopped", false);
@@ -293,6 +302,7 @@ export async function stopAttempt({ projectId, attemptId, by, apply = false, wai
       throw error;
     });
     if (isGiven) return answer(await look(), "stopped", true);
+    first = await look();
   }
 
   const known = async () => {
@@ -308,16 +318,16 @@ export async function stopAttempt({ projectId, attemptId, by, apply = false, wai
       if (!isOpen || isLast) {
         const seen = await look();
         if (isLast || !["running", "quarantined"].includes(seen.observed.standing)) return seen;
-      } else if (isTold && (await look()).observed.processes.length === 0) {
-        // Its last word may have come between the two looks.
-        return look();
+      } else if (isTold) {
+        const seen = await look();
+        if (seen.observed.processes.length === 0) return seen;
       }
       await delay(LOOK_MS);
     }
   };
   // A command can outlive its runner, and will not end because somebody wishes it.
   const hasRunner = first.observed.processes.some(({ pid, isCertain }) => isCertain && pid === first.record.lease?.process?.pid);
-  let seen = hasRunner ? await settle(waitMs, false) : await look();
+  let seen = hasRunner ? await settle(waitMs, false) : first;
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     if (seen.observed.processes.length === 0) break;
     const { processes, unnamedSince } = await known();
