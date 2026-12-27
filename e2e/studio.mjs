@@ -392,7 +392,7 @@ try {
   await page?.screenshot({ path: join(artifacts, "studio-failure.png") }).catch(() => {});
 } finally {
   // Also after a failure, which may be seen there.
-  if (forShots && browser) await studioShots({ browser, base, place, studioRoot, folders: forShots, to: join(root, "test-results/studio-shots") }).catch((error) => { console.warn(`Pictures: ${error.message}`); });
+  if (forShots && browser) await studioShots({ browser, base, place, agentDir, studioRoot, folders: forShots, to: join(root, "test-results/studio-shots") }).catch((error) => { console.warn(`Pictures: ${error.message}`); });
   await browser?.close().catch(() => {});
   if (server && server.exitCode === null) {
     server.kill("SIGTERM");

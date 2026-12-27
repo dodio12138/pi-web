@@ -45,18 +45,21 @@ export function shotFolders(place, agentDir) {
     writeSession(agentDir, `shot-${name}`, folder);
     const choosing = join(place, "shots", name, "港口");
     mkdirSync(choosing);
-    const first = join(place, "shots", name, "新文件夹");
-    mkdirSync(first);
-    writeSession(agentDir, `first-${name}`, first);
     writeSession(agentDir, `choice-${name}`, choosing, passageChat([PASSAGE, "再在码头上挂三盏灯。"]));
     return [name, folder];
   }));
 }
 
-export async function studioShots({ browser, base, place, studioRoot, folders, to }) {
+export async function studioShots({ browser, base, place, agentDir, studioRoot, folders, to }) {
   if (!folders) return;
   mkdirSync(to, { recursive: true });
   const send = (path, method, body) => fetch(`${base}/api/studio/${path}`, { method, headers: { "Content-Type": "application/json", origin: base }, body: JSON.stringify(body) });
+  // Not before the test is over: in the sidebar they would push out what it looks for.
+  for (const name of Object.keys(VARIANTS)) {
+    const first = join(place, "shots", name, "新文件夹");
+    mkdirSync(first);
+    writeSession(agentDir, `first-${name}`, first);
+  }
   // One asks, one is at work, one was never opened, and one is not there any more.
   const begun = [];
   try {

@@ -75,6 +75,7 @@ jobs:
         env:
           E2E_SERVER_MODE: start
       - run: node e2e/studio-walk.mjs
+        if: ${{ !cancelled() }}
         env:
           E2E_SERVER_MODE: start
       # Pictures of the Studio tab, for looking at it without building it here.
