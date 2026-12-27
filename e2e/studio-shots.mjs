@@ -276,7 +276,7 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       await page.unrouteAll({ behavior: "wait" });
     };
     /** A Studio that an earlier version made. */
-    const fromThen = async () => {
+    const fromThen = async (choice) => {
       const { [`old-${name}`]: old } = await oldStudios({ base, agentDir, names: [`old-${name}`], after });
       try {
         await send("settings", "PUT", { studioRoot: old.studioRoot });
@@ -434,7 +434,7 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
         await page.unrouteAll({ behavior: "wait" });
       });
 
-      await fromThen().catch((error) => { console.warn(`Pictures, ${name}, an older Studio: ${error.message}`); });
+      await fromThen(choice).catch((error) => { console.warn(`Pictures, ${name}, an older Studio: ${error.message}`); });
 
       // Tasks and the chat that they are from: three, of which the last waits for both.
       const write = (id, title, on = []) => send("tasks", "POST", {
