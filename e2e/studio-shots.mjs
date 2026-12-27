@@ -1,0 +1,136 @@
+// Pictures of the Studio tab for looking at it, not for comparing: on CI, or
+// with STUDIO_SHOTS=1. They are made with what is there, all of it synthetic,
+// and whatever goes wrong here is said and fails nothing.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { writeSession } from "./studio-fixtures.mjs";
+
+const isWanted = Boolean(process.env.CI || process.env.STUDIO_SHOTS);
+const PIXEL = { "pi-skin": "pixel", "pi-theme": "starward" };
+const VARIANTS = {
+  light: { width: 1280, height: 860, storage: { "pi-theme": "light" } }, dark: { width: 1280, height: 860, storage: { "pi-theme": "dark" } },
+  pixel: { width: 1280, height: 860, storage: PIXEL }, phone: { width: 360, height: 740, storage: PIXEL },
+};
+const SKILL = "---\nname: ship-painter\ndescription: 画船和船灯：先定轮廓，再上两层颜色，最后点灯。\n---\n\n# 画船\n\n1. 先画轮廓\n2. 再上色\n3. 灯放在最上面一层\n";
+// Put together here, so that no file of the repository holds one.
+const TOKEN = ["gh", "p_a1B2c3D4e5F6g7H8i9J0k1L2"].join("");
+const FILES = {
+  "技能/画船/SKILL.md": SKILL, "技能/画船/参考/调色.md": "# 调色\n\n海是深蓝，灯是暖黄。\n", "技能/画船/参考/雾.md": "# 雾\n\n雾里的船只留轮廓。\n", "技能/画船/build/cache.bin": "x", ".gitignore": "build/\n.studio/\n",
+  "技能/发布助手/SKILL.md": "---\nname: 发布助手\ndescription: 把小游戏打包上传。\n---\n", "技能/发布助手/上传.sh": `echo 开始\nTOKEN=${TOKEN}\npassword="mima12345678"\n`, "技能/发布助手/.env": "KEY=1\n",
+  "素材/蓝船.png": "png", "素材/红船.png": "png", "素材/音效/钟声.wav": "wav",
+};
+const put = (root, files) => { for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); } };
+
+/** One project for each look, which Pi Web knows from the start. */
+export function shotFolders(place, agentDir) {
+  if (!isWanted) return null;
+  return Object.fromEntries(Object.keys(VARIANTS).map((name) => {
+    const folder = join(place, "shots", name, "灯塔");
+    put(folder, FILES);
+    const git = (...args) => execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@localhost", "-c", "commit.gpgsign=false", ...args], { cwd: folder });
+    git("init", "--quiet");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "灯塔");
+    writeSession(agentDir, `shot-${name}`, folder);
+    return [name, folder];
+  }));
+}
+
+export async function studioShots({ browser, base, place, studioRoot, folders, to }) {
+  if (!folders) return;
+  mkdirSync(to, { recursive: true });
+  const send = (path, method, body) => fetch(`${base}/api/studio/${path}`, { method, headers: { "Content-Type": "application/json", origin: base }, body: JSON.stringify(body) });
+  for (const [name, { width, height, storage }] of Object.entries(VARIANTS)) {
+    const folder = folders[name];
+    const context = await browser.newContext({ viewport: { width, height }, locale: "zh-CN", reducedMotion: "reduce", hasTouch: width < 500, isMobile: width < 500 });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    const panel = page.locator(".studio-panel");
+    const button = (label) => panel.getByRole("button", { name: label, exact: typeof label === "string" }).filter({ visible: true }).first();
+    const tick = (label) => panel.locator("label.studio-tick", { has: page.getByRole("checkbox", { name: label, exact: true }) }).filter({ visible: true }).first();
+    const view = (index) => panel.locator(".studio-segments button").nth(index).click();
+    let count = 0;
+    const shot = async (what) => {
+      await page.waitForFunction(() => !document.querySelector('.studio-panel [aria-busy="true"], .studio-panel .sidebar-spin'));
+      count += 1;
+      await page.screenshot({ path: join(to, `${name}-${String(count).padStart(2, "0")}-${what}.png`) });
+    };
+    const open = async (session) => {
+      await page.goto(`${base}/?session=${session}`);
+      // A tab that was open comes back by itself, a moment after the page.
+      await page.waitForLoadState("networkidle").catch(() => {});
+      if (await panel.isVisible()) return;
+      if (width < 500) await page.locator("[data-mobile-toolbar-more]").click();
+      await page.locator("[data-studio-button]").filter({ visible: true }).first().click();
+      await panel.waitFor();
+    };
+    /** From the library to the form with these picked. */
+    const pick = async (first, inside) => {
+      await button("放进资源库…").click();
+      if (inside) await button(new RegExp(`^${first}`)).click();
+      await tick(inside ?? first).click();
+    };
+    try {
+      await context.addInitScript((kept) => { for (const [key, value] of Object.entries(kept)) localStorage.setItem(key, value); }, storage);
+      await send("settings", "PUT", { enabled: true, studioRoot: join(place, "shots", name, "studio"), create: { name: "灯塔工作室" } });
+      await send("project", "POST", { cwd: folder, action: "create", name: "灯塔" });
+      await open(`shot-${name}`);
+      await view(1);
+      await button("放进资源库…").waitFor();
+      await shot("empty");
+      await pick("技能", "画船");
+      await button(/^画船/).click();
+      await shot("picking");
+      await button("下一步").click();
+      await button("放进资源库").waitFor();
+      await shot("before-publishing");
+      await button("放进资源库").click();
+      await button("加入项目").waitFor();
+      await shot("published");
+
+      put(folder, { "技能/画船/SKILL.md": SKILL.replace("2. 再上色", "2. 再上色，先深后浅\n   - 船身两层"), "技能/画船/参考/夜.md": "# 夜\n\n只留船灯。\n" });
+      await button("新版本").click();
+      await button(/SKILL\.md/).click();
+      await panel.locator(".studio-patch table, .studio-patch div").first().waitFor();
+      await button(/SKILL\.md/).scrollIntoViewIfNeeded();
+      await shot("new-version");
+      await button("放进资源库").click();
+      await button("加入项目").waitFor();
+      await button("新版本").click();
+      await panel.getByText(/^与 .* 相同$/).waitFor();
+      await shot("nothing-new");
+      await button("丢掉").click();
+
+      await pick("技能", "发布助手");
+      await button("下一步").click();
+      await panel.getByText("有东西挡着").waitFor();
+      await shot("in-the-way");
+      await button("丢掉").click();
+      await pick("素材");
+      await button("下一步").click();
+      await button("素材").click();
+      await button("放进资源库").click();
+      await panel.getByRole("alert").first().waitFor();
+      await shot("asked-for");
+      await button("返回").click();
+      await button("返回").click();
+      await shot("library");
+
+      // The task on the phone that the test has just accepted.
+      await send("settings", "PUT", { studioRoot });
+      await open("work");
+      await view(3);
+      const ended = button(/^已结束/);
+      if (await ended.getAttribute("aria-expanded") === "false") await ended.click();
+      await panel.locator(".studio-task", { hasText: "钟" }).filter({ visible: true }).first().click();
+      await button("留下其中的…").click();
+      await shot("from-a-task");
+    } catch (error) {
+      console.warn(`Pictures, ${name}: ${error.message}`);
+      await page.screenshot({ path: join(to, `${name}-stopped-here.png`) }).catch(() => {});
+    } finally {
+      await context.close().catch(() => {});
+    }
+  }
+}

@@ -88,6 +88,8 @@ export interface FilesLook {
   leftOut: Finding[];
   /** Null for what nobody has said yet. */
   words: Proposed;
+  /** The numbers to choose from for a new version: when files come or go, and when they only change. */
+  next: { minor: string; patch: string } | null;
   /** The identity that it will have. Null for a part that is not settled: a new ID, or a library that is not there yet. */
   target: { libraryId: StudioId<"library"> | null; resourceId: StudioId<"resource"> | null };
   last: LastRelease | null;
@@ -275,6 +277,7 @@ export async function lookAtFiles(options: LookOptions): Promise<FilesLook> {
   if (last) for (const one of read) if (!old.has(one.path)) changes[one.path] = "added"; else if (!isSame(old.get(one.path), one)) changes[one.path] = "changed";
   const there = new Set([...read, ...problems].map(({ path }) => path));
   const gone = [...old.keys()].filter((path) => !there.has(path));
+  const next = last && { minor: semver.inc(last.record.version, "minor")!, patch: semver.inc(last.record.version, "patch")! };
   const isOtherShape = gone.length > 0 || Object.values(changes).includes("added");
   // A word that was SKILL.md's own follows it. One that a person changed stays theirs.
   const saidBefore = await skillBefore(store, old.get("SKILL.md"));
@@ -291,10 +294,10 @@ export async function lookAtFiles(options: LookOptions): Promise<FilesLook> {
       // Only these three can be published from here.
       kind: kind && (["skill", "knowledge", "asset"] as ResourceKind[]).includes(kind) ? kind : null, entry,
       name: follow("name", last ? said.said.name : said.name) ?? null, description: follow("description", said.description) || null,
-      slug: before?.slug ?? (said.slug || null), version: last ? semver.inc(last.record.version, isOtherShape ? "minor" : "patch")! : own?.version ?? "1.0.0",
+      slug: before?.slug ?? (said.slug || null), version: next ? isOtherShape ? next.minor : next.patch : own?.version ?? "1.0.0",
       license: follow("license", said.license.expression) ?? "", licenseFile: said.license.file ?? (before?.licenseFile && files.has(before.licenseFile) ? before.licenseFile : null),
     },
-    target, last: last && { key: { libraryId: last.record.libraryId, resourceId: last.record.resourceId }, words: wordsOf(last.manifest), isOtherwise: !isSame(restOf(last.manifest), rest), isFound: last.isFound },
+    next, target, last: last && { key: { libraryId: last.record.libraryId, resourceId: last.record.resourceId }, words: wordsOf(last.manifest), isOtherwise: !isSame(restOf(last.manifest), rest), isFound: last.isFound },
     carried: { dependencies: rest.carried.dependencies!, permissionsRequested: rest.carried.permissionsRequested! },
     commit: from.commit, uncommitted: uncommittedIn(from, base, read), basis: basisOf(plan, from),
   };

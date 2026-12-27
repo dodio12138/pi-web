@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createStudio, longChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
+import { shotFolders, studioShots } from "./studio-shots.mjs";
 import { emptyFolder, tasksModel, tasksPath } from "./studio-tasks.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -29,6 +30,8 @@ const atEnd = [];
 let server;
 let browser;
 let page;
+let base;
+let forShots;
 try {
   writeModels(agentDir);
   for (const [id, cwd] of [["game", game], ["other", other]]) {
@@ -39,6 +42,7 @@ try {
   const work = emptyFolder(place);
   writeSession(agentDir, "work", work);
   const folders = libraryFolders(place, agentDir);
+  forShots = shotFolders(place, agentDir);
   const chatFile = writeSession(agentDir, "long", game, longChat());
   const chatBytes = readFileSync(chatFile);
   const { at, hero } = await createStudio(studioRoot);
@@ -47,7 +51,7 @@ try {
   await once(probe, "listening");
   const { port } = probe.address();
   await new Promise((resolve) => probe.close(resolve));
-  const base = `http://127.0.0.1:${port}`;
+  base = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)], {
     cwd: root, env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" }, stdio: ["ignore", "inherit", "inherit"],
   });
@@ -378,6 +382,8 @@ try {
   process.exitCode = 1;
   await page?.screenshot({ path: join(artifacts, "studio-failure.png") }).catch(() => {});
 } finally {
+  // Also after a failure, which may be seen there.
+  if (forShots && browser) await studioShots({ browser, base, place, studioRoot, folders: forShots, to: join(root, "test-results/studio-shots") }).catch((error) => { console.warn(`Pictures: ${error.message}`); });
   await browser?.close().catch(() => {});
   if (server && server.exitCode === null) {
     server.kill("SIGTERM");

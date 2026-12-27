@@ -28,8 +28,8 @@ export function libraryFolders(place, agentDir) {
 }
 
 export async function libraryPath({ page, base, place, studioRoot, folders: [first, second], tabTo, browser }) {
-  const use = async (body) => assert.equal((await fetch(`${base}/api/studio/settings`, { method: "PUT", headers: { "Content-Type": "application/json", origin: base }, body: JSON.stringify(body) })).status, 200);
-  await use({ studioRoot: join(place, "empty"), create: { name: "Empty" } });
+  const settings = async (body) => assert.equal((await fetch(`${base}/api/studio/settings`, { method: "PUT", headers: { "Content-Type": "application/json", origin: base }, body: JSON.stringify(body) })).status, 200);
+  await settings({ studioRoot: join(place, "empty"), create: { name: "Empty" } });
   const panel = page.locator(".studio-panel");
   const button = (name) => panel.getByRole("button", { name, exact: typeof name === "string" }).filter({ visible: true });
   const box = (name) => panel.getByRole("checkbox", { name, exact: true }).filter({ visible: true });
@@ -37,7 +37,7 @@ export async function libraryPath({ page, base, place, studioRoot, folders: [fir
   const views = panel.locator(".studio-segments button");
   const publish = () => panel.locator('[data-studio-focus="put-publish"]');
   const ready = () => page.waitForFunction(() => document.querySelector('[data-studio-focus="put-publish"]') && !document.querySelector('.studio-panel [aria-busy="true"]'));
-  const listing = () => readdirSync(first, { recursive: true }).filter((name) => !name.startsWith(".git/")).sort();
+  const listing = () => readdirSync(first, { recursive: true }).filter((name) => !/^\.(git|studio)(\/|$)/.test(name)).sort();
 
   await page.goto(`${base}/?session=ships`);
   await press(button("Make it a project"));
@@ -64,15 +64,22 @@ export async function libraryPath({ page, base, place, studioRoot, folders: [fir
   await panel.getByText("Ignored by Git: 1").waitFor();
   await ready();
   // The page goes away while it is on its way. The one that comes back brings it to its end.
+  let arrived;
+  const done = new Promise((resolve) => { arrived = resolve; });
   await page.route("**/api/studio/library", async (route) => {
     if (!route.request().postData().includes('"publish"')) return route.fallback();
-    await route.fetch();
+    // The first one arrives, and only its answer does not. The page asks again, and gets none either.
+    const first = arrived;
+    arrived = null;
+    const status = first && (await route.fetch()).status();
     await route.abort();
-  }, { times: 1 });
+    first?.(status);
+  });
   await press(publish());
-  await page.waitForFunction(() => Object.values(window.localStorage).some((value) => value.includes('"action":"publish"')));
-  await page.unroute("**/api/studio/library");
+  assert.equal(await done, 200);
   await page.reload();
+  // Not over a handler that is at work: its answer would be a second one.
+  await page.unrouteAll({ behavior: "wait" });
   await press(button("Add to project"));
   await button("In the project").waitFor();
   assert.deepEqual(listing(), before, "nothing was written into the project but its binding");
@@ -87,7 +94,7 @@ export async function libraryPath({ page, base, place, studioRoot, folders: [fir
   writeFileSync(join(first, "skills/ships/colours.md"), "Blue, and red below the water.\n");
   await page.goto(`${base}/?session=ships`);
   await press(views.nth(1));
-  await press(panel.locator('.studio-list [data-studio-focus^="row:"]'));
+  await press(panel.locator('.studio-list [data-studio-focus^="row:"]').filter({ visible: true }));
   await press(button("New version"));
   await ready();
   // Left out once is not left out for good: the file with the key is looked at each time.
@@ -148,7 +155,7 @@ export async function libraryPath({ page, base, place, studioRoot, folders: [fir
   assert.deepEqual(errors, []);
   await context.close();
 
-  await use({ studioRoot });
+  await settings({ studioRoot });
   assert.equal(readFileSync(join(first, "skills/ships/SKILL.md"), "utf8"), SKILL);
   assert.deepEqual(readdirSync(second).sort(), [".studio", "project.yaml"].filter((name) => existsSync(join(second, name))));
 }

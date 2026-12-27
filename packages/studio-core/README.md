@@ -158,6 +158,8 @@ await permit();                                           // 使用读到的内�
 | `draft-files.ts` | 列出并读取草稿的文件：排除、拒绝、限制、读取途中的变化 |
 | `draft.ts` | 从 `resource.yaml` 和文件得到完整清单 |
 | `new-draft.ts` | 从目录写明的内容生成 `resource.yaml` |
+| `keep.ts` | 项目里的文件不写 `resource.yaml` 就成为发布：先看一遍，再发布看到的 |
+| `text-scan.ts` | 在草稿的文件里找密钥、本机路径和用户名，只说在哪一行 |
 | `content-store.ts` | 内容库的端口，存入、读回核对与修复 |
 | `disk-store.ts` | 磁盘上的内容库 |
 | `numbered-log.ts` | 只增不减的编号日志，发布、状态、来源、项目和授权共用 |
@@ -470,6 +472,7 @@ steps:
 | `search.ts` | 给模型用的搜索，模式可以中途打断 |
 | `handoff.ts` | 告诉模型的全部文字；纯函数，有版本（[ADR-0054](../../docs/architecture/m4/adr/0054-handoff.md)） |
 | `content.ts` | 工作树里究竟有什么，逐个文件读，不信尝试的索引（[ADR-0059](../../docs/architecture/m4/adr/0059-results.md)） |
+| `kept-files.ts` | 可以留进资源库的文件：项目文件夹里的，或一个已接受的结果里的，以及 Git 知道的 |
 | `results.ts`、`result-records.ts` | 做结果、显示改动；结果在数据库和仓库里怎样保存 |
 | `change-rules.ts` | 哪些改动要先看；纯函数（[ADR-0061](../../docs/architecture/m4/adr/0061-what-to-look-at.md)） |
 | `checks.ts`、`receipts.ts` | 运行检查；收据，哪一张现在算数（[ADR-0060](../../docs/architecture/m4/adr/0060-checks-and-receipts.md)） |
@@ -498,6 +501,15 @@ npm run --silent studio -- resource publish <Skill 目录> --studio <根目录> 
 ```
 
 `resource create` 用目录里写明的内容：主入口文件决定类型，名称、说明和许可取自 SKILL.md 开头。没有写明的不猜，会列出要加的选项。已有 `resource.yaml` 时不改。版本、许可、权限和依赖要自己再看一遍。
+
+已经在项目里的文件不必先做成草稿。`resource keep` 先显示会发布什么，照着加上摘要才发布，项目里什么都不写：
+
+```bash
+npm run --silent studio -- resource keep <路径>… --project <项目 ID> --studio <根目录>                      # 显示文件、挡着的、缺的，打印摘要
+npm run --silent studio -- resource keep <路径>… --project <项目 ID> --studio <根目录> --digest <摘要> --apply
+```
+
+加 `--attempt <尝试 ID>` 取的是已接受的结果里的文件，不是文件夹里现在的。同一处再来一次就是新版本。画面上的“放进资源库”做同样的事。
 
 从发布好的 Skill 到放进项目：
 
@@ -557,6 +569,7 @@ npm run --silent studio -- project export <项目 ID> --to <新目录> --studio 
 npm run --silent studio -- project import <目录> --studio <根目录> [--preview]
 npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]… [--keep <路径>]… [--replace <路径>]… [--beside <路径>]…   # --target 只用于 update，必须有
 npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录> [--mode …] [--target …]… [--keep …]… [--replace …]… [--beside …]…   # 选项与预览时相同
+npm run --silent studio -- resource keep <路径>… --project <项目 ID> --studio <根目录> [--at <目录>] [--attempt <尝试 ID>] [--new | --target <库 ID>/<资源 ID>] [--kind skill|knowledge|asset] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>] [--license <许可>] [--version <版本>] [--also <路径>]… [--leave-out <路径>]… [--digest <摘要> --apply]
 npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
 npm run --silent studio -- resource validate <目录>
 npm run --silent studio -- source approve <库 ID，新库写 new> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印来源和库的 ID

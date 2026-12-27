@@ -97,7 +97,9 @@ export function stateOf(look: KeepLook, { said, without }: Pick<KeepDraft, "said
   const entries = look.entries.filter(stays);
   const files = entries.flatMap(({ type, path }) => (type === "file" ? [path] : []));
   const there = new Set(files);
-  const words = { ...look.words, ...said, ...(look.last ? { kind: look.last.words.kind } : {}) };
+  // By what goes in, and not by what is left out again.
+  const isOtherShape = look.gone.length > 0 || look.entries.some(({ path }) => (look.changes[path] === "added") !== out.has(path));
+  const words = { ...look.words, ...(look.next ? { version: isOtherShape ? look.next.minor : look.next.patch } : {}), ...said, ...(look.last ? { kind: look.last.words.kind } : {}) };
   if (words.kind === "skill") words.entry = "SKILL.md";
   if (words.licenseFile && !there.has(words.licenseFile)) words.licenseFile = null;
   const isEntry = words.entry !== null && (there.has(words.entry) || (words.kind === "asset" && files.some((file) => isBelow(file, words.entry!))));

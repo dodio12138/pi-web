@@ -11,10 +11,10 @@ const { enMessages } = await jiti.import("@/lib/i18n/messages/en");
 
 const file = (path, sizeBytes = 1) => ({ type: "file", path, blobDigest: `sha256:${path}`, sizeBytes, executable: false });
 const look = (more) => ({
-  base: "skills/p", entries: [file("SKILL.md"), file("a.md"), file("b/c.md")], changes: {}, gone: [], problems: [], remarks: [], leftOut: [], uncommitted: [], commit: "abc", basis: "sha256:b", carried: { dependencies: [], permissionsRequested: [] },
+  base: "skills/p", entries: [file("SKILL.md"), file("a.md"), file("b/c.md")], changes: {}, gone: [], problems: [], remarks: [], leftOut: [], next: null, uncommitted: [], commit: "abc", basis: "sha256:b", carried: { dependencies: [], permissionsRequested: [] },
   words: { kind: "skill", name: "P", slug: "p", description: "d", version: "1.0.0", entry: "SKILL.md", license: "", licenseFile: null }, target: { library: null, resource: null }, last: null, ...more,
 });
-const before = (more) => ({ last: { resource: "lib_1/res_1", words: { ...look().words, version: "1.2.0" }, isOtherwise: false, isFound: true, ...more }, words: { ...look().words, version: "1.2.1" }, target: { library: "lib_1", resource: "res_1" } });
+const before = (more) => ({ last: { resource: "lib_1/res_1", words: { ...look().words, version: "1.2.0" }, isOtherwise: false, isFound: true, ...more }, words: { ...look().words, version: "1.2.1" }, target: { library: "lib_1", resource: "res_1" }, next: { minor: "1.3.0", patch: "1.2.1" } });
 const missing = (found, draft = {}) => stateOf(found, { ...newKeepDraft(), ...draft }).missing;
 
 test("ST-505: a folder that is picked stands for all in it", () => {
@@ -58,6 +58,8 @@ test("ST-505, R01: a new version has to be higher, and is none when nothing is n
   assert.equal(same({ last: null }), false);
   const of = (version) => missing(look(before()), { said: { version } });
   assert.deepEqual(["1.2.0", "1.1.9", "0.9.0", "1.2.1", "2.0.0", "1.10.0", "2.0.0-beta.1", "1.2.0-a"].map((version) => of(version).join()), ["higher", "higher", "higher", "", "", "", "", ""]);
+  const proposed = (more, draft) => stateOf(look({ ...before(), ...more }), { ...newKeepDraft(), ...draft }).words.version;
+  assert.deepEqual([proposed({ changes: { "a.md": "changed" } }), proposed({ changes: { "a.md": "added" } }), proposed({ gone: ["x"] }), proposed({}, { without: ["a.md"] }), proposed({ changes: { "a.md": "added", "SKILL.md": "changed" } }, { without: ["a.md"] }), proposed({}, { said: { version: "9.0.0" } })], ["1.2.1", "1.3.0", "1.3.0", "1.3.0", "1.2.1", "9.0.0"]);
   assert.equal(stateOf(look(before()), { ...newKeepDraft(), said: { kind: "asset" } }).words.kind, "skill", "what it is stays");
 });
 
