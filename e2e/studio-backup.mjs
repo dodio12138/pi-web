@@ -73,7 +73,7 @@ export async function backupPath({ page, base, place, studioRoot, tabTo, browser
   const panel = page.locator(".studio-panel");
   if (!await panel.isVisible()) await page.locator("[data-studio-button]").filter({ visible: true }).first().click();
   await panel.locator(".studio-segments button").nth(1).click();
-  await panel.getByText("Hero pack", { exact: true }).first().waitFor();
+  await panel.getByText("Hero pack", { exact: true }).filter({ visible: true }).first().waitFor();
 
   // The computer is new, and Studio was never switched on: by touch, in the pixel skin and in Chinese.
   await settings({ enabled: false });

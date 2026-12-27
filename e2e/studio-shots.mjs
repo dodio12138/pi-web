@@ -112,6 +112,8 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       await tick(inside ?? first).click();
     };
     const openSettings = async () => {
+      // On a phone the panel lies over the way to the sidebar.
+      if (width < 500 && await page.locator("#file-panel.right-panel-open").count() > 0) await page.getByRole("button", { name: "隐藏文件面板" }).filter({ visible: true }).last().click();
       if (width < 500) await page.getByRole("button", { name: "显示侧边栏" }).filter({ visible: true }).first().click();
       await page.getByRole("button", { name: "设置", exact: true }).filter({ visible: true }).first().click();
       if (width < 500) await page.getByRole("dialog", { name: "设置", exact: true }).getByRole("button", { name: "常规" }).first().click();
