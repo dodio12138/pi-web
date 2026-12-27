@@ -136,6 +136,14 @@ test("ST-607, U02, A01, P03: tasks as a workflow over the route, and drafts of i
   const [first] = made.made;
   const { source, origin, state } = await ask("task", { task: first }, 200, other);
   assert.deepEqual([source, origin, state], [{ resource, version, name: "Harbour" }, null, "draft"]);
+  // On its own page, too, nothing hides, and what the form begins with is as it was written.
+  const odd = { title: "od\u202ed", objective: "o\u200bdd", inputs: ["a\u200d.md"], criteria: [{ criterionId: "own", kind: "command", description: "npm\u200b test", run: ["node", "x\u202e"], directory: "w\u0435b", timeoutSeconds: 60 }, { criterionId: "nice", kind: "manual", description: "\u202eOK" }] };
+  const hiding = await write("odd", [], odd);
+  const { title, content: written, words, commands } = await ask("task", { task: hiding });
+  assert.deepEqual([title, words.title, words.objective, words.inputs, words.criteria.map(({ description }) => description)], ["od⟦U+202E⟧d", "od⟦U+202E⟧d", "o⟦U+200B⟧dd", ["a⟦U+200D⟧.md"], ["⟦U+202E⟧OK"]]);
+  assert.deepEqual(commands.map(({ text, directory }) => [text.lines, directory.lines]), [[["node 'x⟦U+202E⟧'"], ["w⟦U+0435⟧b"]]]);
+  assert.deepEqual([written.title, written.inputs, written.criteria], [odd.title, odd.inputs, odd.criteria]);
+  assert.deepEqual([(await ask("list")).rows.find(({ id }) => id === hiding).title, (await set({ action: "look", tasks: [hiding] })).tasks[0].title], ["od⟦U+202E⟧d", "od⟦U+202E⟧d"]);
   // A new version of it is what they become, unless the person says otherwise.
   assert.equal((await set({ action: "look", tasks: made.made }, 200, other)).last.resource, resource);
   assert.equal((await set({ action: "look", tasks: made.made, resource: null }, 200, other)).last, null);

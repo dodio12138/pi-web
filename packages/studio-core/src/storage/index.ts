@@ -3,7 +3,7 @@
 export { type BackupManifest, type BackupOptions, type RestoreOptions, backupDatabase, manifestPath, restoreDatabase } from "#storage/backup.ts";
 export {
   type OpenDatabaseOptions, type ReadHandle, type StorageRuntime, type StudioDatabase, type WriteHandle,
-  hasWalResetBug, openDatabase, probeStorage,
+  SIDECARS, hasWalResetBug, openDatabase, probeStorage,
 } from "#storage/connection.ts";
 export { type DatabaseDefinition, type Migration, defineDatabase, migrationChecksum } from "#storage/definition.ts";
 export { type SqlConnection, type SqlDriver, type SqlRow, type SqlValue, nodeSqliteDriver } from "#storage/driver.ts";

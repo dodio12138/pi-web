@@ -7,6 +7,7 @@ import { CheckIcon, ChevronIcon, CloseIcon, RefreshIcon, SpinnerIcon, TerminalIc
 import { Batches, ErrorText, Icon, WarningIcon } from "./StudioParts";
 import { EyeMark, type Orders } from "./StudioTaskParts";
 import { asClientError, taskApi, type ClientError, type TaskCheck, type TaskDetail, type TaskFile } from "./studio-client";
+import { commandBeside } from "./task-form";
 import { checkText } from "./task-view";
 
 // What an attempt has made: what is known of each way to tell that it is done,
@@ -44,6 +45,8 @@ export function Checks({ cwd, review, orders, revision, canDecide }: { cwd: stri
 function CheckLine({ cwd, attempt, check, canDecide, busy, onJudge, onAgain }: { cwd: string; attempt: string; check: TaskCheck; canDecide: boolean; busy: string | null; onJudge: (isPassed: boolean) => void; onAgain: () => void }) {
   const { t } = useI18n();
   const { id, kind, state, description, hasOutput, endedAt, altered } = check;
+  const command = commandBeside(check);
+  const isCode = kind !== "manual" && command === null;
   /** Of the very check whose output it is: another one began at another time. */
   const [output, setOutput] = useState<{ of: string | null; text: string | null; error: ClientError | null } | null>(null);
   const isOpen = output !== null && output.of === endedAt;
@@ -57,7 +60,7 @@ function CheckLine({ cwd, attempt, check, canDecide, busy, onJudge, onAgain }: {
     <li>
       <div className="studio-check">
         <StateMark state={state} kind={kind} />
-        <span className={kind === "manual" ? "studio-check-name" : "studio-check-name is-mono"} dir={kind === "manual" ? "auto" : "ltr"}>{description}</span>
+        <span className={isCode ? "studio-check-name is-mono" : "studio-check-name"} dir={isCode ? "ltr" : "auto"}>{description}</span>
         {kind === "manual" && canDecide ? (
           <span role="group" aria-label={description} className="studio-choices">
             <button type="button" aria-pressed={state === "failed"} aria-disabled={isOff} onClick={() => { if (!isOff && state !== "failed") onJudge(false); }}>{t("studio.task.fitsNot")}</button>
@@ -69,6 +72,7 @@ function CheckLine({ cwd, attempt, check, canDecide, busy, onJudge, onAgain }: {
           <button type="button" className="studio-icon-button" aria-disabled={isOff} aria-busy={busy === `check ${id}` || undefined} title={t("studio.task.checkAgain")} aria-label={`${t("studio.task.checkAgain")}: ${description}`} onClick={() => { if (!isOff) onAgain(); }}><RefreshIcon size={14} className={busy === `check ${id}` ? "sidebar-spin" : undefined} /></button>
         )}
       </div>
+      {command && <p className="studio-check-more"><code className="studio-inline-code" dir="ltr">{command}</code></p>}
       {altered.length > 0 && <p className="studio-aside studio-check-more" dir="ltr">{altered.join("  ")}</p>}
       {isOpen && (output.error ? <p role="alert" className="studio-error studio-check-more"><ErrorText error={output.error} /></p> : output.text === null ? <p className="studio-check-more"><SpinnerIcon className="sidebar-spin" /></p> : <pre className="studio-code" dir="ltr" tabIndex={0}>{output.text}</pre>)}
     </li>

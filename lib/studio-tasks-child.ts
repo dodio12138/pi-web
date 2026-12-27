@@ -36,7 +36,7 @@ import { seen, seenName } from "./studio-seen.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { type Moment, isFlowOver, isMoving, isWaiting, momentsOf, waitingMark } from "./studio-task-moments.ts";
 // @ts-expect-error TS5097: Node needs the extension.
-import { type SetRequest, commandsOf, isSetRequest, releaseOf, setWork } from "./studio-workflow.ts";
+import { type SetRequest, commandsOf, isSetRequest, releaseOf, seenContent, setWork } from "./studio-workflow.ts";
 
 // What the page asks for
 
@@ -145,6 +145,8 @@ export interface TaskCheck {
   id: string;
   kind: CriterionStanding["criterion"]["kind"];
   description: string;
+  /** What it runs. The description is what somebody has said of it. */
+  command: Shown | null;
   state: CriterionStanding["state"];
   endedAt: string | null;
   exitCode: number | null;
@@ -163,7 +165,10 @@ export interface TaskDetail {
   title: string;
   revision: number;
   state: TaskStanding["task"]["state"];
+  /** As it was written, for changing it. */
   content: TaskContent;
+  /** The same for reading, with every character to be seen, and without its commands. */
+  words: TaskContent;
   /** The commands of its checks as a person has to see them. */
   commands: TaskCommand[];
   review: null | {
@@ -189,7 +194,7 @@ export interface TaskDetail {
   /** Of all these chats those that Pi Web does not have any more. Said by the server: no path comes here. */
   gone?: string[];
 }
-export interface TaskCommand { id: string; text: Shown; directory: string; seconds: number; marks: Mark[] }
+export interface TaskCommand { id: string; text: Shown; directory: Shown; seconds: number; marks: Mark[] }
 export interface PlannedTask {
   id: string;
   title: string;
@@ -257,7 +262,7 @@ function rowsOf({ tasks, approvals }: Overview): TaskRow[] {
     const isOver = workflow === null || isFlowOver(workflow);
     const until = attempt?.endedAt ? Date.parse(attempt.endedAt) : now;
     return {
-      id: task.taskId, title: task.title, revision: task.revision, moment, why, waits: isWaiting(moment), lacks: task.lacks, waitsFor: task.waitsFor.map(({ taskId: on, title, reason }) => ({ id: on, title, reason })), attempts, isChecked: isChecked && moment === "checking", next,
+      id: task.taskId, title: seenName(task.title), revision: task.revision, moment, why, waits: isWaiting(moment), lacks: task.lacks, waitsFor: task.waitsFor.map(({ taskId: on, title, reason }) => ({ id: on, title: title && seenName(title), reason })), attempts, isChecked: isChecked && moment === "checking", next,
       attempt: attempt && {
         id: attempt.attemptId, number: attempt.number, since: attempt.startedAt, end: attempt.endedAt === null ? null : { outcome: attempt.outcome, reason: attempt.reason },
         use: { minutes: attempt.startedAt === null ? 0 : Math.max(0, until - Date.parse(attempt.startedAt) - attempt.waitedMs) / 60_000, ofMinutes: attempt.minutes, tokens: attempt.requests.tokens, ofTokens: attempt.tokens, unknown: attempt.requests.unknown },
@@ -291,9 +296,10 @@ async function counts({ studioRoot }: CountRequest): Promise<ProjectCount[]> {
   });
 }
 
-function checkOf({ criterion: { criterionId: id, kind, description }, state, receipt, failedBefore, outdated }: CriterionStanding): TaskCheck {
+function checkOf({ criterion, state, receipt, failedBefore, outdated }: CriterionStanding): TaskCheck {
+  const { criterionId: id, kind, description } = criterion;
   const outcome = receipt?.outcome ?? null;
-  const check: TaskCheck = { id, kind, description, state, endedAt: receipt?.endedAt ?? null, exitCode: null, end: null, seconds: null, note: null, hasOutput: false, altered: [], failedBefore, isOutdated: state === "open" && outdated.length > 0 };
+  const check: TaskCheck = { id, kind, description: seen(description), command: commandsOf({ criteria: [criterion] })[0]?.text ?? null, state, endedAt: receipt?.endedAt ?? null, exitCode: null, end: null, seconds: null, note: null, hasOutput: false, altered: [], failedBefore, isOutdated: state === "open" && outdated.length > 0 };
   if (!outcome) return check;
   if ("isThere" in outcome) return { ...check, end: outcome.isThere ? null : "noFile" };
   if ("note" in outcome) return { ...check, note: outcome.note };
@@ -311,7 +317,7 @@ async function detail({ studioRoot, projectId, home }: At & Pick<TaskRequest, "h
   const { taskId: id, title, revision, state, content, worked, origin, sessions } = await readTask({ studioRoot, projectId, taskId: taskId as StudioId<"task"> });
   const review = worked && await readReview({ studioRoot, projectId, attemptId: worked });
   return {
-    id, title, revision, state, content, isGone, command: row?.moment === "stuck" && home !== undefined ? commandFor(row.why, overview.tasks[index], { studioRoot, home }) : null, origin: origin && !isFromSet(origin) ? { session: origin.sessionId, entry: origin.entryId } : null, source: isFromSet(origin) ? { resource: `${origin.libraryId}/${origin.resourceId}`, version: origin.version, name: origin.name } : null, chats: sessions.map(({ attemptId, number, sessionId }) => ({ attempt: attemptId, number, session: sessionId })), commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
+    id, title: seenName(title), revision, state, content, words: seenContent(content), isGone, command: row?.moment === "stuck" && home !== undefined ? commandFor(row.why, overview.tasks[index], { studioRoot, home }) : null, origin: origin && !isFromSet(origin) ? { session: origin.sessionId, entry: origin.entryId } : null, source: isFromSet(origin) ? { resource: `${origin.libraryId}/${origin.resourceId}`, version: origin.version, name: seenName(origin.name) } : null, chats: sessions.map(({ attemptId, number, sessionId }) => ({ attempt: attemptId, number, session: sessionId })), commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
     review: review ? { attempt: worked, digest: review.result?.digest ?? null, commit: review.result?.commit.slice(0, 8) ?? null, checks: review.standings.map(checkOf), hasRoom: review.hasRoom } : null,
   };
 }
@@ -335,7 +341,7 @@ async function output({ studioRoot, projectId }: At, attempt: string, criterion:
 async function merge({ studioRoot, projectId }: At, attempt: string): Promise<TaskMerge> {
   const { status, conflicts, isResultTree, inTheWay, hasDrivers, result, into } = await previewMerge({ studioRoot, projectId, attemptId: attempt as StudioId<"attempt"> });
   // Without the folder, which is a path of this machine. It is for the project's own.
-  return { status, conflicts: conflicts.map(seenName), isResultTree, inTheWay: inTheWay.map(seenName), hasDrivers, command: status === "merged" ? null : mergeOf(result.commit)[0] ?? null, branch: into.branch };
+  return { status, conflicts: conflicts.map(seenName), isResultTree, inTheWay: inTheWay.map(seenName), hasDrivers, command: status === "merged" ? null : mergeOf(result.commit)[0] ?? null, branch: into.branch && seenName(into.branch) };
 }
 
 const startOf = async ({ studioRoot, projectId }: At, { tasks, model }: { tasks: readonly SeenTask[]; model: string }) =>
@@ -354,10 +360,10 @@ async function plan(at: At, request: Extract<TaskQuery, { action: "plan" }>): Pr
   const missing = first?.basis ? [...first.basis.changed, ...first.basis.untracked].map(seenName) : [];
   return {
     why, digest, model: model && { name: model.name, provider: model.provider, id: model.id, isPriced: model.isPriced }, most: tasks.length > 0 ? { attempts: sum("attempts"), minutes: sum("minutes"), tokens: sum("tokens") } : null, about: others.map(({ taskId }) => taskId),
-    tasks: tasks.map(({ task, content, most }) => ({ id: task.taskId, title: task.title, after: [...new Set(content.dependencies.map(({ taskId }) => taskId as string))].filter((id) => chosen.has(id)), most, commands: commandsOf(content) })),
+    tasks: tasks.map(({ task, content, most }) => ({ id: task.taskId, title: seenName(task.title), after: [...new Set(content.dependencies.map(({ taskId }) => taskId as string))].filter((id) => chosen.has(id)), most, commands: commandsOf(content) })),
     merge: [...(first?.why === "unmerged" ? [first] : []), ...unmerged].map(({ task, basis }) => ({ task: task!.taskId, lines: basis!.standsOn!.flatMap(({ isIn, commit }) => (isIn ? [] : mergeOf(commit))) })),
     first: first && {
-      why: first.why, commit: first.basis?.commit.slice(0, 8) ?? null, branch: first.basis?.branch ?? null, missing, ignored: (first.basis?.ignored ?? []).map(seenName),
+      why: first.why, commit: first.basis?.commit.slice(0, 8) ?? null, branch: first.basis?.branch ? seenName(first.basis.branch) : null, missing, ignored: (first.basis?.ignored ?? []).map(seenName),
     },
   };
 }

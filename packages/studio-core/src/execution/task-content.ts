@@ -7,10 +7,11 @@ import { basename, dirname, resolve } from "node:path";
 import { canonicalize, compareCodeUnits } from "#protocol/canonical.ts";
 import { DEFAULT_DECODE_LIMITS } from "#protocol/decode.ts";
 import { type DocumentOf, parseDocument } from "#protocol/document.ts";
-import { StudioError, invalid } from "#protocol/errors.ts";
+import { MAX_ISSUES, StudioError, invalid } from "#protocol/errors.ts";
 import type { TaskDocument } from "#protocol/task.ts";
 import type { WorkflowDocument } from "#protocol/workflow.ts";
 import { readDocumentFile, yamlOf } from "#registry/studio.ts";
+import { isTooLong, wordsOf } from "#execution/command-rules.ts";
 
 /** A task with everything in its place: what was left out is empty, and `limits` is null. */
 export type TaskContent = Required<Omit<TaskDocument, "schemaVersion" | "limits">> & { limits: TaskDocument["limits"] | null };
@@ -46,6 +47,8 @@ export function taskContent(task: unknown): TaskContent {
   } catch (error) {
     throw withoutWords(error, "Task");
   }
+  const tooLong = (checked.criteria ?? []).flatMap((criterion, index) => (criterion.kind === "command" && isTooLong(wordsOf(criterion.run)) ? [{ pointer: `/criteria/${index}/run`, rule: "command.tooLong" }] : []));
+  if (tooLong.length > 0) throw invalid(tooLong.slice(0, MAX_ISSUES), "Task");
   const { title, priority = "normal", objective, inputs = [], allowedChanges = [], criteria = [], dependencies = [], limits = null } = checked;
   return { title, priority, objective, inputs: byText(inputs, String), allowedChanges: byText(allowedChanges, String), criteria, dependencies: byText(dependencies, canonicalize), limits };
 }

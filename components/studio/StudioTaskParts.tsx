@@ -124,7 +124,7 @@ export function Commands({ commands, isAsked = false }: { commands: readonly Tas
       {commands.map(({ id, text, directory, seconds, marks }) => (
         <li key={id}>
           <CommandText text={text} />
-          <p className="studio-meta">{directory && <span dir="ltr">{directory}/</span>}<span>{t("studio.task.upTo", { time: timeText(seconds / 60, locale) })}</span>{isAsked && marks.length > 0 && <span>{t("studio.task.asksEachTime")}</span>}</p>
+          <p className="studio-meta">{directory.lines[0] && <span dir="ltr">{directory.lines.join("")}/</span>}<span>{t("studio.task.upTo", { time: timeText(seconds / 60, locale) })}</span>{isAsked && marks.length > 0 && <span>{t("studio.task.asksEachTime")}</span>}</p>
           <Marks marks={marks} />
         </li>
       ))}

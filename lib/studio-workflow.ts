@@ -38,10 +38,10 @@ export const releaseOf = ({ resource, version }: { resource: string; version: st
 export const commandsOf = ({ criteria }: Pick<TaskContent, "criteria">): TaskCommand[] => criteria.flatMap((criterion) => {
   if (criterion.kind !== "command") return [];
   const text = wordsOf(criterion.run);
-  return [{ id: criterion.criterionId, text: shownText(text), directory: criterion.directory ?? "", seconds: criterion.timeoutSeconds, marks: marksOf(text) }];
+  return [{ id: criterion.criterionId, text: shownText(text), directory: shownText(criterion.directory ?? ""), seconds: criterion.timeoutSeconds, marks: marksOf(text) }];
 });
-/** Somebody else may have written it. */
-const seenContent = ({ title, objective, inputs, allowedChanges, criteria, ...rest }: TaskContent): TaskContent => ({
+/** What a task says, for the page: somebody else may have written it. Its commands are not in it: see `commandsOf`. */
+export const seenContent = ({ title, objective, inputs, allowedChanges, criteria, ...rest }: TaskContent): TaskContent => ({
   ...rest, title: seenName(title), objective: seen(objective), inputs: inputs.map(seenName), allowedChanges: allowedChanges.map(seenName),
   criteria: criteria.flatMap((criterion) => (criterion.kind === "command" ? [] : [{ ...criterion, description: seen(criterion.description), ...(criterion.kind === "file" ? { path: seenName(criterion.path) } : {}) }])),
 });
@@ -53,8 +53,8 @@ export async function setWork({ set, studioRoot, projectId, root }: SetRequest):
     return { tasks: tasks.map(({ name, after, content }) => ({ name, after, content: seenContent(content), commands: commandsOf(content) })), made };
   }
   if (set.action === "look") {
-    const { last, known, ...look } = await lookAtTaskSet({ ...at, tasks: set.tasks, own: own(root), ...(set.resource === undefined ? {} : { resource: set.resource === null ? null : parseResourceKey(set.resource) }) });
-    return { ...look, last: last && { resource: formatResourceKey(last.key), words: last.words }, known: known.map(({ key, name }) => ({ resource: formatResourceKey(key), name })) };
+    const { last, known, tasks, outside, ...look } = await lookAtTaskSet({ ...at, tasks: set.tasks, own: own(root), ...(set.resource === undefined ? {} : { resource: set.resource === null ? null : parseResourceKey(set.resource) }) });
+    return { ...look, tasks: tasks.map((task) => ({ ...task, title: seenName(task.title) })), outside: outside.map(({ name, title }) => ({ name, title: title && seenName(title) })), last: last && { resource: formatResourceKey(last.key), words: last.words }, known: known.map(({ key, name }) => ({ resource: formatResourceKey(key), name: seenName(name) })) };
   }
   const { tasks, target, resource, words, tree, basis, leaveOut } = set;
   const { status, record } = await publishTaskSet({ ...at, tasks, resource: target === null ? null : parseResourceKey(target), resourceId: resource as StudioId<"resource">, words, tree, basis, leaveOut, own: own(root) });

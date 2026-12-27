@@ -109,7 +109,7 @@ function send(running: Running, request: TaskRequest | KeepRequest | SetRequest 
 export function askStudioTasks(request: TaskRequest | KeepRequest | SetRequest | CountRequest, file = program(), signal?: AbortSignal): Promise<string> {
   if (!kept.running?.child.connected || kept.running.file !== file) kept.running = start(file);
   // What a person has decided takes as long as it takes. A question that has no answer by then never gets one.
-  return send(kept.running, request, "request" in request || "keep" in request || "set" in request ? null : TASK_LIMITS.readMs, signal);
+  return send(kept.running, request, "request" in request || "keep" in request || ("set" in request && request.set.action === "publish") ? null : TASK_LIMITS.readMs, signal);
 }
 
 /** One long piece of work, with a process for itself. */

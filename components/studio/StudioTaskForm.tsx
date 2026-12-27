@@ -6,8 +6,8 @@ import { BackRow, ErrorText, Notice, Scroller, useTextDirection } from "./Studio
 import { Disclosure, EyeMark, OrderButton, type Orders } from "./StudioTaskParts";
 import { AddFirst, FirstTasks } from "./StudioTaskLinks";
 import { TaskWords } from "./StudioTaskWords";
-import type { TaskContent, TaskRow } from "./studio-client";
-import { addCheck, circleIn, contentOf, isComplete, isDirty, numberOf, titleOf, withFirst, withoutFirst, type CheckRow, type FormProblem, type TaskDraft, type TaskForm } from "./task-form";
+import type { TaskContent, TaskDetail, TaskRow } from "./studio-client";
+import { addCheck, circleIn, contentOf, isComplete, isDirty, numberOf, titleOf, withFirst, withLine, withoutFirst, type CheckRow, type FormProblem, type TaskDraft, type TaskForm } from "./task-form";
 import { amountsText } from "./task-view";
 
 // Writing down a task: what shall be done, where, and how that is known. The
@@ -20,7 +20,7 @@ export function StudioTaskForm({ draft, rows, theirs, orders, isShown, onChange,
   /** The project's tasks. */
   rows: readonly TaskRow[];
   /** What the task says by now, when that is not what this began from. */
-  theirs: { revision: number; content: TaskContent } | null;
+  theirs: Pick<TaskDetail, "words" | "commands"> | null;
   orders: Orders;
   isShown: boolean;
   onChange: (form: TaskForm) => void;
@@ -79,7 +79,7 @@ export function StudioTaskForm({ draft, rows, theirs, orders, isShown, onChange,
         {theirs && (
           <Notice tone="warning">
             <p>{t("studio.task.changedElsewhere")}</p>
-            <TaskWords content={theirs.content} />
+            <TaskWords content={theirs.words} commands={theirs.commands} />
             <div className="studio-note-line">
               <ConfigButton size="small" onClick={onKeepMine}>{t("studio.keep")}</ConfigButton>
               <ConfigButton size="small" onClick={onDiscard}>{t("studio.task.takeTheirs")}</ConfigButton>
@@ -163,7 +163,7 @@ function CheckField({ row, problem, problemId, onChange, onRemove }: { row: Chec
           <textarea
             data-check={row.id} rows={1} className={`studio-input is-wide${row.kind === "command" ? " is-mono" : ""}`} dir={row.kind === "command" ? "ltr" : "auto"} spellCheck={row.kind === "manual"} autoCapitalize={row.kind === "command" ? "off" : undefined} autoCorrect={row.kind === "command" ? "off" : undefined}
             value={name} placeholder={row.kind === "command" ? "npm test" : t("studio.task.look")} aria-label={t(row.kind === "command" ? "studio.task.command" : "studio.task.look")} aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : undefined}
-            onChange={(event) => onChange(row.kind === "command" ? { ...row, line: event.target.value } : { ...row, text: event.target.value })}
+            onChange={(event) => onChange(row.kind === "command" ? withLine(row, event.target.value) : { ...row, text: event.target.value })}
             // One line each: a line break would become a part of the command.
             onKeyDown={(event) => { if (event.key === "Enter" && !isComposing(event)) event.preventDefault(); }}
           />

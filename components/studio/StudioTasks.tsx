@@ -12,7 +12,7 @@ import type { OpenChat, OpenResource } from "./StudioTaskLinks";
 import { type OpenProject, TasksElsewhere } from "./StudioProjects";
 import { StudioTaskPage } from "./StudioTaskPage";
 import { StudioTaskStart } from "./StudioTaskStart";
-import { asClientError, taskApi, type ClientError, type Passage, type TaskContent, type TaskRow } from "./studio-client";
+import { asClientError, taskApi, type ClientError, type Passage, type TaskContent, type TaskDetail, type TaskRow } from "./studio-client";
 import { takeAsk, useStudioAsk } from "./studio-ask";
 import { resumeOrders } from "./studio-orders";
 import { isElsewhereError } from "./studio-view";
@@ -40,7 +40,7 @@ export function StudioTasks({ cwd, project, isLocked, onPreview, place, isShown,
   const orders = useOrders(cwd);
   const [drafts, setDrafts] = useState<ReadonlyMap<string, TaskDraft>>(() => writtenFor<TaskDraft>("draft", cwd));
   /** What the task says by now, when a draft began from something else. */
-  const [theirs, setTheirs] = useState<{ id: string; revision: number; content: TaskContent } | null>(null);
+  const [theirs, setTheirs] = useState<TaskDetail | null>(null);
   const [lost, setLost] = useState<ClientError | null>(null);
   const [upgraded, setUpgraded] = useState<string | null>(null);
   const { task: id, page, chosen: ticked = NONE } = place;
@@ -95,7 +95,7 @@ export function StudioTasks({ cwd, project, isLocked, onPreview, place, isShown,
       setEditError(null);
       const known = drafts.get(id!);
       if (!known || !isDirty(known)) setDraft(id!, draftOf(found));
-      else setTheirs({ id: found.id, revision: found.revision, content: found.content });
+      else setTheirs(found);
     }, (cause: unknown) => { if (!isOver) setEditError(asClientError(cause)); });
     return () => { isOver = true; };
   }, [needsLook, row?.revision, cwd, id, drafts, setDraft]);

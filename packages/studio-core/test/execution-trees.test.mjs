@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createId, lockDigest, parseYamlDocument } from "../src/index.ts";
 import * as execution from "../src/execution/index.ts";
+import { gitThatWrites } from "../src/execution/git.ts";
 import { projectionFile } from "../src/project/records.ts";
 import { assertCodeAsync } from "./helpers.mjs";
 import { gitIn } from "./support/applied-projects.mjs";
@@ -72,6 +73,9 @@ const REPOSITORIES = {
       writeFileSync(join(place, "monitor"), SCRIPT(join(place, "ran")));
       chmodSync(join(place, "monitor"), 0o755);
       git("config", "core.fsmonitor", join(place, "monitor"));
+      // A Git that knows these runs them whatever its folder of hooks is; an older one takes no notice.
+      git("config", "hook.own.command", join(place, "monitor"));
+      for (const event of ["post-checkout", "reference-transaction", "post-index-change"]) git("config", "--add", "hook.own.event", event);
       rmSync(join(place, "ran"), { force: true });
     },
     also({ basis, place }) {
@@ -161,6 +165,27 @@ const REFUSED = {
   "branch.nameTaken": ({ git }) => git("branch", "Studio"),
   "place.notFree": ({ trees }) => symlinkSync("/nowhere", trees),
 };
+
+test("ST-605, P03: a filter is refused whatever its name is, also one that Git writes as if there were none, and files are written through none", { timeout: 60_000 }, async (t) => {
+  for (const name of ["crypt", "set", "unset", "unspecified", "é", "名 x.y", "a+b"]) {
+    const setting = await attemptSetting(t);
+    const { root, place, git, ready, claim } = setting;
+    const [ran, program] = [join(place, "ran"), join(place, "program")];
+    writeFileSync(program, `${SCRIPT(ran)}cat\n`);
+    chmodSync(program, 0o755);
+    // An attribute has no spaces, so that one is only in the settings, and stands in nobody's way.
+    const isNamed = !name.includes(" ");
+    put(root, { ".gitattributes": isNamed ? `src/a.txt filter=${name}\n` : "" });
+    git("add", ".");
+    git("commit", "--quiet", "-m", "x");
+    git("config", `filter.${name}.smudge`, `'${program}'`);
+    const { details, status } = await claim(await ready()).catch((error) => error);
+    assert.deepEqual([status ?? details.issues[0].rule, existsSync(ran)], [isNamed ? "repository.filter" : "claimed", false], name);
+    rmSync(join(root, "src/a.txt"));
+    await gitThatWrites(root, ["reset", "--quiet", "--hard"]);
+    assert.deepEqual([readFileSync(join(root, "src/a.txt"), "utf8"), existsSync(ran)], ["one\n", false], name);
+  }
+});
 
 test("ST-402, M04: every kind of repository gets a work tree or a refusal in words, and stays byte for byte the same", { timeout: 120_000 }, async (t) => {
   for (const [name, { prepare, also = () => {} }] of Object.entries(REPOSITORIES)) {

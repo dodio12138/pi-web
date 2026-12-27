@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { seen, seenName } from "@/lib/studio-seen";
 import { ConfigButton } from "../SettingsUi";
 import { CheckIcon, CloseIcon, PencilIcon, PlusIcon, SearchIcon, SpinnerIcon } from "../SidebarIcons";
 import { comersIn } from "./selection";
@@ -90,7 +91,7 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection
   const isListShown = isShown && opened === null && !isCovered;
   const selection = bundle?.selection ?? own;
   const { chosen, trial } = selection;
-  const comers = useMemo(() => (trial ? comersIn(trial, (key) => trial.names[key] ?? nameOf(key, names)) : new Map<string, string[]>()), [trial, names]);
+  const comers = useMemo(() => (trial ? comersIn(trial, (key) => (trial.names[key] ? seenName(trial.names[key]) : nameOf(key, names))) : new Map<string, string[]>()), [trial, names]);
   // On opening, but not over a row that one comes back to; and not on a touch screen, where a keyboard would cover the list.
   const wasOpened = useRef(false);
   useEffect(() => {
@@ -181,7 +182,8 @@ function LibraryRow({ cwd, resource, isBound, isForBundle, isChosen, neededBy, o
   const { t } = useI18n();
   const dir = useTextDirection();
   const key = keyOf(resource);
-  const { name, description, version, kind, slug } = resource;
+  const { version, kind, slug } = resource;
+  const [name, description] = [seenName(resource.name), seen(resource.description)];
   // A project takes drafts from it, on its own page, and does not have it. A bundle can hold it.
   const isOnlyOpened = kind === "workflow" && !isForBundle;
   const lead = (

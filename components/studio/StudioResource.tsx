@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { seen, seenName } from "@/lib/studio-seen";
 import { isAudioPath, isImagePath } from "@/lib/file-types";
 import { ConfigButton } from "../SettingsUi";
 import { formatBytes } from "../debug-panel-state";
@@ -48,7 +49,7 @@ export function StudioResource({ cwd, resource: { key, version }, names, binding
 
   useEffect(() => { if (release) onLearn(release.needs.flatMap(({ resource, name }) => (name === null ? [] : [[keyOf(resource), name] as const]))); }, [release, onLearn]);
 
-  const title = release?.manifest.metadata.name ?? nameOf(key, names);
+  const title = release ? seenName(release.manifest.metadata.name) : nameOf(key, names);
   return (
     <>
       <BackRow title={title} onBack={onBack} />
@@ -82,7 +83,7 @@ function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onOp
         {!isWorkflow && <ConfigButton variant="ghost" className="studio-back-end" onClick={() => onNewVersion(resourceKey, release)}>{t(isBundle ? "studio.bundle.change" : "studio.put.newVersion")}</ConfigButton>}
         {!isWorkflow && <AddResource cwd={cwd} resourceKey={resourceKey} name={name} kind={kind} slug={slug} isBound={binding !== undefined} onChanged={onChanged} onAnnounce={onAnnounce} />}
       </div>
-      {description && <p className="studio-text" dir="auto">{description}</p>}
+      {description && <p className="studio-text" dir="auto">{seen(description)}</p>}
       {isWorkflow && <StudioWorkflow cwd={cwd} resource={resourceKey} version={version} onDrafts={onDrafts} />}
       {hasFiles && (
         <section className="studio-section">
@@ -93,13 +94,13 @@ function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onOp
       {(hasFiles || (isWorkflow && license.status !== "unknown")) && (
         <section className="studio-section">
           <h4>{t("studio.license")}</h4>
-          <p className="studio-text">{license.status === "unknown" ? <span className="studio-tag is-warning"><WarningIcon />{t("studio.licenseUnknown")}</span> : <span dir="auto">{license.expression ?? license.file ?? t("studio.licenseDeclared")}</span>}</p>
+          <p className="studio-text">{license.status === "unknown" ? <span className="studio-tag is-warning"><WarningIcon />{t("studio.licenseUnknown")}</span> : <span dir="auto">{seenName(license.expression ?? license.file ?? t("studio.licenseDeclared"))}</span>}</p>
         </section>
       )}
       {permissionsRequested.length > 0 && (
         <section className="studio-section">
           <h4>{t("studio.asksFor")}</h4>
-          <ul className="studio-changes">{permissionsRequested.map((permission) => <li key={permission}><code className="studio-inline-code" dir="ltr">{permission}</code></li>)}</ul>
+          <ul className="studio-changes">{permissionsRequested.map((permission) => <li key={permission}><code className="studio-inline-code" dir="ltr">{seenName(permission)}</code></li>)}</ul>
         </section>
       )}
       {needs.length > 0 && (
@@ -122,7 +123,7 @@ export function Parts({ items, names, onOpen }: { items: readonly (NeededResourc
         const content = (
           <>
             <KindIcon kind={kind} />
-            <span className="studio-name" dir="auto">{name ?? nameOf(key, names)}</span>
+            <span className="studio-name" dir="auto">{name === null ? nameOf(key, names) : seenName(name)}</span>
             <span className="studio-meta">{version ? <span dir="ltr">{version}</span> : <span className="studio-tag is-warning"><WarningIcon />{t("studio.unreadable")}</span>}{isOptional && <span>{t("studio.optional")}</span>}</span>
           </>
         );
@@ -150,17 +151,17 @@ function TreeFile({ cwd, resourceKey, version, within, node: { name, path, sizeB
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<ClientError | null>(null);
   const size = <span className="studio-fold-note" dir="ltr">{formatBytes(sizeBytes)}</span>;
-  if (sizeBytes > MAX_SHOWN_BYTES || isImagePath(path) || isAudioPath(path)) return <li className="studio-file"><span className="studio-path" dir="ltr">{name}</span>{size}</li>;
+  if (sizeBytes > MAX_SHOWN_BYTES || isImagePath(path) || isAudioPath(path)) return <li className="studio-file"><span className="studio-path" dir="ltr">{seenName(name)}</span>{size}</li>;
 
   const toggle = () => {
     setOpen(!isOpen);
     if (isOpen || text !== null) return;
     setError(null);
-    studioApi.releaseFile(cwd, resourceKey, version, `${within}${path}`).then(({ file }) => setText(file.text), (cause: unknown) => setError(asClientError(cause)));
+    studioApi.releaseFile(cwd, resourceKey, version, `${within}${path}`).then(({ file }) => setText(seen(file.text)), (cause: unknown) => setError(asClientError(cause)));
   };
   return (
     <li>
-      <button type="button" className="studio-file is-button" aria-expanded={isOpen} onClick={toggle}><span className="studio-path" dir="ltr">{name}</span>{size}</button>
+      <button type="button" className="studio-file is-button" aria-expanded={isOpen} onClick={toggle}><span className="studio-path" dir="ltr">{seenName(name)}</span>{size}</button>
       {isOpen && (error ? <p role="alert" className="studio-problem"><ErrorText error={error} /></p>
         : text === null ? <div className="studio-file" role="status"><SpinnerIcon className="sidebar-spin" /><span className="sr-only">{t("studio.loading")}</span></div>
         : <pre className="studio-code" dir="ltr" tabIndex={0} aria-label={path}>{text || " "}</pre>)}

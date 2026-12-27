@@ -1,8 +1,9 @@
 // ST-203: one writer per project, whoever dies, and .studio/ out of Git's sight (M2-ADR-0030).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createId } from "../src/index.ts";
@@ -12,6 +13,7 @@ import { race, startWorker, temporaryDirectory } from "./support/databases.mjs";
 import { withoutFlushes } from "./support/disk-steps.mjs";
 import { stateOf, writeFiles } from "./support/drafts.mjs";
 import { REGISTRY_WORKER } from "./support/logs.mjs";
+import { isLocked, withStudioLock } from "../src/project/write-lock.ts";
 import { change, changeOf, dieAt, filesOf, recover, stagedIn, stepsOf } from "./support/project-changes.mjs";
 import { projectSetting } from "./support/projects.mjs";
 
@@ -145,6 +147,42 @@ test("ST-203: a .studio that is a link or a file, or holds one in the place of t
   chmodSync(locked, 0o555);
   assert.equal((await assertCodeAsync(recover(locked), "SOURCE_UNAVAILABLE")).details.reason, "unreachable");
   chmodSync(locked, 0o755);
+});
+
+test("ST-605, P03: a lock that Studio did not make is never opened: what lies beside it could have SQLite remove any file", async (t) => {
+  const outside = join(temporaryDirectory(t), "theirs.txt");
+  writeFileSync(outside, "theirs");
+  // A journal that names another file as the one that goes with it. An SQLite before 3.54 removes that.
+  const [head, page, sizes, magic] = [Buffer.alloc(512), Buffer.alloc(4), Buffer.alloc(8), Buffer.from("d9d505f920a163d7", "hex")];
+  magic.copy(head);
+  [[2, 16], [512, 20], [4096, 24]].forEach(([value, at]) => head.writeUInt32BE(value, at));
+  page.writeUInt32BE(0x40000000 / 4096 + 1);
+  sizes.writeUInt32BE(outside.length);
+  sizes.writeUInt32BE([...Buffer.from(outside)].reduce((sum, byte) => sum + byte, 0), 4);
+  const journal = Buffer.concat([head, page, Buffer.from(outside), sizes, magic]);
+  const database = (path) => { const db = new DatabaseSync(path); db.exec("CREATE TABLE t (a)"); db.close(); };
+  const NAME = ".studio/write-lock.sqlite";
+  const kinds = {
+    "a database": (root) => database(join(root, NAME)),
+    "a database and its journal": (root) => { database(join(root, NAME)); writeFileSync(join(root, `${NAME}-journal`), journal); },
+    "an empty one with a journal": (root) => writeFiles(root, { [NAME]: "", [`${NAME}-journal`]: "x" }),
+    "only a journal": (root) => writeFiles(root, { [`${NAME}-journal`]: "" }), "only a log": (root) => writeFiles(root, { [`${NAME}-wal`]: "x" }), "a link for the index": (root) => symlinkSync(outside, join(root, `${NAME}-shm`)),
+  };
+  for (const [name, make] of Object.entries(kinds)) {
+    for (const lock of [withProjectLock, withStudioLock]) {
+      const root = temporaryDirectory(t);
+      writeFiles(root, { ".studio/.gitignore": "*\n" });
+      make(root);
+      const before = stateOf(root);
+      assert.match((await assertCodeAsync(lock(root, () => assert.fail(name), NOW), "INTEGRITY_FAILED")).message, /Studio did not make .* move them away/, name);
+      // Nobody of Studio's can hold it, and looking changes nothing either.
+      assert.equal(await isLocked(root), false, name);
+      assert.deepEqual([stateOf(root), readFileSync(outside, "utf8")], [before, "theirs"], name);
+      for (const file of readdirSync(join(root, ".studio"))) if (file.startsWith("write-lock")) rmSync(join(root, ".studio", file));
+      assert.equal(await lock(root, () => isLocked(root), NOW), true, "and without them all is as ever");
+      assert.equal(await isLocked(root), false);
+    }
+  }
 });
 
 test("ST-203: bind and unbind write project.yaml as the project's writer; a preview needs no lock and makes no .studio", async (t) => {

@@ -1,6 +1,6 @@
 import { literalWord, formatShellCommand, shellAssignment, splitShellWords } from "@/lib/shell-words";
 import { getBrowserStorage } from "@/lib/browser-storage";
-import type { ClientError, Passage, TaskContent } from "./studio-client";
+import type { ClientError, Passage, TaskCheck, TaskContent } from "./studio-client";
 import { newId } from "./new-id";
 
 // What a person writes about a task (M4-ADR-0067): the form, what it makes of a
@@ -63,6 +63,9 @@ export function addCheck(checks: readonly CheckRow[], kind: "command" | "manual"
   return [...checks, kind === "command" ? { id, kind, line: "", directory: "", seconds: CHECK_SECONDS, said: null } : { id, kind, text: "" }];
 }
 
+/** Another command. What was said of the one before says nothing about it. */
+export const withLine = (row: Extract<CheckRow, { kind: "command" }>, line: string): CheckRow => ({ ...row, line, said: null });
+
 /** The program and its arguments, as a shell would split them. No shell is there to do anything else, so what needs one is refused. */
 export function wordsOf(line: string): string[] | null {
   const split = splitShellWords(line);
@@ -70,6 +73,11 @@ export function wordsOf(line: string): string[] | null {
   const isPattern = split.words.some(({ parts }) => parts.some((part) => part.type === "text" && part.quote === "none" && /[*?]/.test(part.value)));
   const words = split.words.map(literalWord);
   return isPattern || words.some((word) => word === undefined) ? null : words as string[];
+}
+/** A command as one line for the eye, or null when that says no more than the words that stand there already. */
+export function commandBeside({ description, command }: Pick<TaskCheck, "description" | "command">): string | null {
+  const line = command?.lines.join("") ?? null;
+  return line === null || line === description || JSON.stringify(wordsOf(line) ?? line) === JSON.stringify(wordsOf(description)) ? null : line;
 }
 /** A path as people type it. Whether it is a folder is seen on the disk, when it has no "/" at its end. */
 const typedPath = (text: string) => text.trim().replaceAll("\\", "/").replace(/^(\.\/)+(?=.)/, "");

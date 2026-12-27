@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { seen, seenName } from "@/lib/studio-seen";
 import { ConfigButton } from "../SettingsUi";
 import { Busy, ErrorText, StateMessage, TemplateOnce } from "./StudioParts";
 import { asClientError, studioApi, type ClientError, type OfferedTemplate } from "./studio-client";
@@ -42,9 +43,9 @@ export function GateState({ gate, cwd, name, error, templates = [], onCreated, o
             <div className="studio-field studio-gate-template">
               <select className="studio-input is-wide" aria-label={t("studio.kind.template")} value={template?.key ?? ""} disabled={isBusy} onChange={(event) => setPicked(event.target.value)}>
                 <option value="">{t("studio.template.none")}</option>
-                {templates.map(({ key, name: title }) => <option key={key} value={key}>{title}</option>)}
+                {templates.map(({ key, name: title }) => <option key={key} value={key}>{seenName(title)}</option>)}
               </select>
-              {template && <>{template.description && <p className="studio-aside" dir="auto">{template.description}</p>}<TemplateOnce /></>}
+              {template && <>{template.description && <p className="studio-aside" dir="auto">{seen(template.description)}</p>}<TemplateOnce /></>}
             </div>
           )}
           {button(t("studio.makeProject"), () => studioApi.createProject(cwd!, folderName(cwd!), template?.key ?? null).then(() => onCreated?.(template !== null)))}

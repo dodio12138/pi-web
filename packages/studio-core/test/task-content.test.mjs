@@ -19,6 +19,9 @@ test("ST-401: a command is a list with a limit, in a directory of the project, a
   assert.deepEqual(of({ run: [] }), ["/criteria/0/run schema.minItems"]);
   assert.deepEqual(of({ run: ["", "x"] }), ["/criteria/0/run command.noProgram"]);
   assert.deepEqual(of({ run: ["a\0b"] }), ["/criteria/0/run/0 text.nul"]);
+  // As long as a command of an agent may be, quotes and all.
+  const long = (letters) => ["x", "é".repeat(letters / 2)];
+  assert.deepEqual([of({ run: long(16_384 - 4 + 2) }), taskContent(task({ criteria: [criterion({ run: long(16_384 - 4) })] })).criteria.length], [["/criteria/0/run command.tooLong"], 1]);
   assert.deepEqual(of({ timeoutSeconds: undefined }), ["/criteria/0 criterion.fieldsDoNotFitKind"]);
   for (const timeoutSeconds of [0, -1, 1.5, 86_401, "60"]) assert.match(of({ timeoutSeconds })[0], /^\/criteria\/0\/timeoutSeconds /);
   for (const directory of ["..", "a/../b", "/tmp", "~/../x", "a\\b", ".", "", "C:/x", "a//b", "a/"]) assert.ok(of({ directory }).some((issue) => /^\/criteria\/0\/directory (path\.unsafe|schema\.\w+)$/.test(issue)), directory);

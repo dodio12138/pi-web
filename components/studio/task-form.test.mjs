@@ -5,7 +5,7 @@ import { createJiti } from "jiti";
 import { taskContent } from "../../packages/studio-core/src/execution/task-content.ts";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const { addCheck, contentOf, draftOf, emptyForm, formOf, isComplete, isDirty, keepMine, keepWritten, KEPT_MS, newTaskDraft, titleOf, withoutTitle, wordsOf, writtenFor } = await jiti.import("./task-form.ts");
+const { addCheck, contentOf, draftOf, emptyForm, formOf, isComplete, isDirty, keepMine, keepWritten, KEPT_MS, newTaskDraft, titleOf, withLine, withoutTitle, wordsOf, writtenFor } = await jiti.import("./task-form.ts");
 
 const content = (more) => ({ title: "Turn slower", priority: "high", objective: "Turn slower\n\nNine seconds.", inputs: ["art/ref.png"], allowedChanges: ["src/", "README.md"], dependencies: [{ taskId: "task_x", type: "requires" }], limits: { attempts: 2, minutes: 30, tokens: 5000 }, criteria: [
   { criterionId: "look", kind: "manual", description: "Smooth" }, { criterionId: "t", kind: "command", description: "All of them", run: ["node", "-e", "a\nb 'c' $d *"], directory: "web", timeoutSeconds: 7 }, { criterionId: "f", kind: "file", description: "There", path: "out.txt" },
@@ -41,6 +41,14 @@ test("ST-407: what is written becomes a task that Studio takes, and what needs a
   assert.deepEqual(wrong.problems, [{ field: "objective" }, { field: "scope" }, { field: "check", id: "check-1" }, { field: "attempts" }, { field: "minutes" }]);
   for (const scope of ["/etc", "a/../b", "C:\\x", "a//b"]) assert.deepEqual(contentOf({ ...form, scope }).problems, [{ field: "scope" }], scope);
   assert.deepEqual([isComplete({ content: made, problems }), isComplete(contentOf({ ...form, checks: [] })), isComplete(contentOf({ ...form, scope: "" })), isComplete(wrong)], [true, false, false, false]);
+});
+
+test("ST-605: another command does not keep what was said of the one before", () => {
+  const form = formOf(content());
+  const of = (checks) => contentOf({ ...form, checks }).content.criteria[1];
+  assert.equal(of(form.checks).description, "All of them");
+  const { description, run, directory } = of(form.checks.map((row) => (row.kind === "command" ? withLine(row, "npm run 'a b'") : row)));
+  assert.deepEqual([description, run, directory], ["npm run 'a b'", ["npm", "run", "a b"], "web"]);
 });
 
 test("ST-407: words on their way outlive the tab, and never go over what somebody else has written", (t) => {

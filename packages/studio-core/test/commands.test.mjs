@@ -118,7 +118,7 @@ test("ST-404, RT03: a check runs at once, all else waits for a yes to exactly wh
   assert.deepEqual(commands.map(({ state, rule, answer }) => [state, rule, answer]), [
     ["ended", "check", null], ["ended", "notACheck", "once"], ["denied", "notACheck", "no"], ["ended", "notACheck", "run"], ["ended", "allowedForRun", null], ["ended", "notACheck", "once"], ["ended", "notACheck", "once"], ["ended", "notACheck", "once"], ["denied", "marked", "no"], ["ended", "notACheck", "once"], ["ended", "notACheck", "once"],
   ]);
-  assert.deepEqual([commands[4].allowedBy, commands[0].operation.policy, profile.policyVersion], [seen.grant.operationId, profile.policy, 1]);
+  assert.deepEqual([commands[4].allowedBy, commands[0].operation.policy, profile.policyVersion], [seen.grant.operationId, profile.policy, 2]);
   assert.ok(!JSON.stringify(events).includes("again") && !rawDatabase(database).includes(SECRET) && !JSON.stringify(said).includes(SECRET));
   assert.match(await studio(["task", "show-run", attempt.attemptId, "--studio", studioRoot]), /ended with 3, after/);
   // After its end nobody waits any more.

@@ -121,7 +121,7 @@ test("ST-407, RT03: a question shows all of its command, and nothing can be pres
 });
 
 test("ST-407, U02: checks say what is known of them, and only what can be done has a button", () => {
-  const check = (id, kind, state, more) => ({ id, kind, state, description: `Name ${id}`, endedAt: null, exitCode: null, end: null, seconds: null, note: null, hasOutput: false, altered: [], failedBefore: 0, isOutdated: false, ...more });
+  const check = (id, kind, state, more) => ({ id, kind, state, description: `Name ${id}`, command: null, endedAt: null, exitCode: null, end: null, seconds: null, note: null, hasOutput: false, altered: [], failedBefore: 0, isOutdated: false, ...more });
   const review = { attempt: "attempt_1", digest: "sha256:x", commit: "abc", hasRoom: true, checks: [check("a", "command", "passed", { hasOutput: true }), check("b", "command", "failed", { exitCode: 3 }), check("c", "command", "couldNotRun", { end: "notStarted" }), check("d", "manual", "open"), check("e", "command", "couldNotRun", { end: "altered", altered: ["src/x.js"] })] };
   const html = render(h(Checks, { cwd: "/a", review, orders, revision: 1, canDecide: true }));
   const said = text(html);
@@ -132,6 +132,17 @@ test("ST-407, U02: checks say what is known of them, and only what can be done h
   assert.equal(view.obstacleText(review.checks, ["criteria"], t), "Failed: Name b +3");
   assert.equal(view.obstacleText([review.checks[3]], ["criteria"], t), "Yours to judge: Name d");
   assert.equal(view.obstacleText([review.checks[0]], [], t), null);
+});
+
+test("ST-605, P03: a check says what it runs, beside its description when that says something else", () => {
+  const said = (description, line) => {
+    const check = { id: "a", kind: "command", state: "failed", description, command: { lines: [line], unusual: 0 }, endedAt: null, exitCode: 1, end: null, seconds: null, note: null, hasOutput: false, altered: [], failedBefore: 0, isOutdated: false };
+    return text(render(h(Checks, { cwd: "/a", review: { attempt: "attempt_1", digest: "sha256:x", commit: "abc", hasRoom: true, checks: [check] }, orders, revision: 1, canDecide: true })));
+  };
+  assert.match(said("npm test", "node other.js"), /npm test Exit code 1 node other\.js$/);
+  assert.match(said("npm tеst", "npm t⟦U+0435⟧st"), /npm t⟦U\+0435⟧st$/, "a letter that passes for another");
+  // Only quoted in another way.
+  for (const [description, line] of [["npm test", "npm test"], ["node a=b", "node 'a=b'"]]) assert.match(said(description, line), new RegExp(`${description} Exit code 1$`));
 });
 
 test("ST-407: at work it says since when and how much is used, and that not all is known", () => {

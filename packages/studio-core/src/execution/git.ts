@@ -21,10 +21,12 @@ const MAKING_MS = 30 * 60_000;
 /** `git check-attr --source` came with it. */
 const OLDEST_GIT = [2, 40];
 
-/** Hooks and the file monitor are programs that a repository names. LFS would fetch over the network, so its files stay the pointers that Git holds. */
+/** Those that a command of Studio's could set off. */
+const HOOKS = ["post-checkout", "reference-transaction", "post-index-change"];
+/** Hooks and the file monitor are programs that a repository names. A newer Git also finds hooks in the settings, wherever its folder of hooks is. LFS would fetch over the network, so its files stay the pointers that Git holds. */
 const SETTINGS = [
   "core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0", "maintenance.auto=false", "worktree.useRelativePaths=false",
-  "filter.lfs.smudge=", "filter.lfs.clean=", "filter.lfs.process=", "filter.lfs.required=false",
+  "filter.lfs.smudge=", "filter.lfs.clean=", "filter.lfs.process=", "filter.lfs.required=false", ...HOOKS.map((name) => `hook.${name}.enabled=false`),
 ].flatMap((setting) => ["-c", setting]);
 
 /** Not what a Git around this process said about another repository, but where the person's settings are. Nor what the repository shows in the place of a commit, or as its parents: a command can plant that. */
@@ -44,8 +46,8 @@ export async function git(cwd: string, args: readonly string[], input?: string, 
   const reason = /No space left on device/.test(stderr) || isFull(cwd) ? "storageFull" : "unreachable";
   throw new StudioError("SOURCE_UNAVAILABLE", { reason }, { message: `${reason === "storageFull" ? "The disk is full. " : ""}Git could not do its part${code === null ? " in time" : ""} (git ${args.find((arg, at) => !arg.startsWith("-") && !/^-[Cc]$/.test(args[at - 1] ?? ""))}).`, cause: new Error(`${code}: ${stderr}`) });
 }
-/** For what may take as long as writing all files of a project. Its command line names the folder, so that it can be found if it goes on alone. */
-export const gitThatWrites = (folder: string, args: readonly string[]) => git(folder, ["-C", folder, ...args], undefined, MAKING_MS);
+/** For what may take as long as writing all files of a project, through no filter. Its command line names the folder, so that it can be found if it goes on alone. */
+export const gitThatWrites = async (folder: string, args: readonly string[]) => git(folder, ["-C", folder, ...args], undefined, MAKING_MS, await withoutFilters(folder, {}));
 
 export const line = (text: string) => text.replace(/\n$/, "");
 export const inParts = (text: string) => text.split("\0").filter((part) => part !== "");
@@ -147,7 +149,6 @@ export interface Basis extends Changes {
   standsOn?: { taskId: StudioId<"task">; resultId: StudioId<"artifact">; commit: string; isIn: boolean }[];
 }
 
-const HOOKS = ["post-checkout", "reference-transaction", "post-index-change"];
 async function hooksOf(root: string): Promise<string[]> {
   // Without Studio's own setting for it.
   const { stdout } = await run("git", ["rev-parse", "--git-path", "hooks"], { cwd: root, env: environment(), timeoutMs: LOOKING_MS });
@@ -156,15 +157,21 @@ async function hooksOf(root: string): Promise<string[]> {
   return found.flat();
 }
 
-/** The files that go through each filter. */
+/** The files by the filter that their attributes name. Git says "set", "unset" and "unspecified" also where there is none, and nobody can tell that from a filter of such a name. */
 async function filtered(root: string, commit: string, files: readonly string[]): Promise<Map<string, string[]>> {
   const parts = files.length === 0 ? [] : (await git(root, ["check-attr", `--source=${commit}`, "-z", "--stdin", "filter"], files.map((path) => `${path}\0`).join(""))).split("\0");
   const found = new Map<string, string[]>();
   for (let at = 0; at + 2 < parts.length; at += 3) {
     const name = parts[at + 2];
-    if (!["unspecified", "unset", "set"].includes(name)) found.set(name, [...(found.get(name) ?? []), parts[at]]);
+    if (!found.has(name)) found.set(name, []);
+    found.get(name)!.push(parts[at]);
   }
   return found;
+}
+/** The names of the filters that the settings know and that change what is checked out. Read and not asked for: a name may hold anything, and stands for itself only. */
+async function smudging(root: string): Promise<Set<string>> {
+  const { stdout } = await tryGit(root, ["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(smudge|process|required)$"]);
+  return new Set(inParts(stdout).map((name) => name.slice("filter.".length, name.lastIndexOf("."))));
 }
 
 /** Looks at everything that decides whether an attempt can have a work tree, and refuses with words when it cannot. */
@@ -186,11 +193,9 @@ export async function basisOf(options: { studioRoot: string; projectId: StudioId
   if (bindings.length > 0 && lock.code !== 0) throw refusal("repository.notLocked");
 
   const entries = inParts(files).map((entry) => ({ mode: entry.slice(0, 6), path: entry.slice(entry.indexOf("\t") + 1) }));
-  const filters = await filtered(root, commit, entries.filter(({ mode }) => mode.startsWith("100")).map(({ path }) => path));
-  for (const name of filters.keys()) {
-    // One that nobody has set up does nothing, for the person neither.
-    if (name !== "lfs" && (await tryGit(root, ["config", "--get-regexp", `^filter\\.${name.replace(/[^\w-]/g, ".")}\\.(smudge|process|required)$`])).code === 0) throw refusal("repository.filter");
-  }
+  const [filters, known] = [await filtered(root, commit, entries.filter(({ mode }) => mode.startsWith("100")).map(({ path }) => path)), await smudging(root)];
+  // One that nobody has set up does nothing, for the person neither.
+  if ([...filters.keys()].some((name) => name !== "lfs" && known.has(name))) throw refusal("repository.filter");
   if (/^refs\/heads\/studio$/im.test(branches)) throw refusal("branch.nameTaken");
   const stat = await statOrNull(place).catch(() => null);
   if (stat && !stat.isDirectory()) throw refusal("place.notFree");

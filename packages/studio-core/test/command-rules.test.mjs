@@ -40,7 +40,7 @@ test("ST-404: only what is, byte for byte, a check of the task runs at once, and
   const marked = operation("curl x");
   assert.equal(decided(marked, [operationDigest(marked)]), "ask marked");
   // Another set of rules needs another version. Only then may this digest change.
-  assert.deepEqual([COMMAND_POLICY.version, COMMAND_POLICY_DIGEST, allowed.policy], [1, "sha256:c66bc10cbd7c69e6ba1418f255bf6a4e0344d578c4973bdf2fd1a86cd8138ad9", COMMAND_POLICY_DIGEST]);
+  assert.deepEqual([COMMAND_POLICY.version, COMMAND_POLICY_DIGEST, allowed.policy], [2, "sha256:8d98a56c6b450805ff3f7816366552a5e933cc17a35fbefab8f134eae51d82b3", COMMAND_POLICY_DIGEST]);
 });
 
 test("ST-404: of many made-up commands none runs without a yes, but for the very checks", () => {
@@ -71,6 +71,23 @@ test("ST-404: what is seen in a command is said, whatever quotes it wears, and m
   assert.deepEqual(Object.keys(cases).sort(), [...MARKS].sort());
   for (const [mark, texts] of Object.entries(cases)) for (const text of texts) assert.ok(marksOf(text).includes(mark), `${mark}: ${text}`);
   for (const text of ["npm test", "npm run build", "npm test -- x.mjs", "npm run ci", "node --test a.test.mjs", "git status", "git diff --stat", "git add . && git commit -m 'x'", "ls -la src", "rm -rf build", "make -j4", "cargo test", "go test ./...", "python3 -m pytest", "cat .gitignore .github/x.yml", "node core.js", "x > out.txt 2>/dev/null", "mkdir -p a/b"]) assert.deepEqual(marksOf(text), [], text);
+});
+
+test("ST-605: what comes later in the same command counts, and what comes in another does not", () => {
+  const cases = { "git -a status x push": true, "git log; push": false, "git log | x push": false, "git log\npush": true, "git log\n x push": false, "push git": false, "x; git a push": true, "git a; git push": true, "npm -a b -c --d e ci": true, "npm --prefix ci": true, "npm -a npm install": true, "npm run -a install": false, "npm x/y; npm i": true, "npm -a b c install": false, "a/npm ci": true };
+  for (const [text, isNetwork] of Object.entries(cases)) assert.equal(marksOf(text).includes("network"), isNetwork, JSON.stringify(text));
+});
+
+test("ST-605: looking for marks goes through a text once, whatever repeats itself in it", () => {
+  const programs = ["git", "npm", "npm -a", "npm -a npm", "yarn", "pip", "gem", "docker", "chmod", "chmod +w", "rm", "find", "sed -i", "cd", "studio", "git -", "a:", "/dev/", ">", "> ", "+", "git_", ".gi", " ", "\t-", "a"];
+  const fastest = (text) => Math.min(...Array.from({ length: 3 }, () => { const start = performance.now(); marksOf(text); return performance.now() - start; }));
+  for (const program of programs) for (const end of [" ", "\n"]) {
+    // What each looks for stands only at the end, in another command.
+    const text = (size) => `${`${program}${end}`.repeat(size / (program.length + 1))}; push install 4755 /x`;
+    // Eight times as long. Going through the rest from every place would take 64 times as long.
+    const [short, long] = [fastest(text(32_768)), fastest(text(262_144))];
+    assert.ok(long < 24 * Math.max(short, 0.5), `${JSON.stringify(program + end)}: ${short} and ${long}`);
+  }
 });
 
 test("ST-404: words come out of a shell as they went in, and a text that is shown can be told from any other", () => {

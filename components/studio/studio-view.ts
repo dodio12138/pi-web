@@ -1,6 +1,7 @@
 import type { ConflictChoice } from "@/packages/studio-core/src/project/index";
 import type { TreeManifest } from "@/packages/studio-core/src/index";
 import type { MessageKey, Translate } from "@/lib/i18n/types";
+import { seenName } from "@/lib/studio-seen";
 import type { BindingOverview, ClientError, FileOperation, ProjectPlan, StudioPreview, StudioProject } from "./studio-client";
 
 // What the Studio tab says about what the routes answer: no requests and no
@@ -42,7 +43,7 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "session.changed": "studio.context.changed",
   "note.changed": "studio.context.note.changed",
   "note.cycle": "studio.context.note.cycle",
-  "note.tooLong": "studio.error.tooLarge",
+  "note.tooLong": "studio.error.tooLarge", "command.tooLong": "studio.error.tooLarge",
   "file.text": "studio.error.notText",
   path: "studio.error.path",
   "mount.collision": "studio.error.samePlace",
@@ -157,8 +158,8 @@ export function bindingRows(bindings: readonly BindingOverview[], preview: Studi
   });
 }
 
-/** A name that nobody can read is the beginning of its ID: enough to tell two apart, and to look for in project.yaml. */
-export const nameOf = (key: string, names: ReadonlyMap<string, string>): string => names.get(key) ?? key.split("/")[1]?.slice(0, 12) ?? key;
+/** With every character to be seen, since anybody may have given it. A name that nobody can read is the beginning of its ID: enough to tell two apart, and to look for in project.yaml. */
+export const nameOf = (key: string, names: ReadonlyMap<string, string>): string => seenName(names.get(key) ?? key.split("/")[1]?.slice(0, 12) ?? key);
 
 /** What the lock still holds and nothing asks for any more. A change does not say whether that was bound itself, or came along. */
 export const removedKeys = (preview: StudioPreview | null, bindings: readonly BindingOverview[]): string[] => {

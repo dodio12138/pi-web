@@ -89,15 +89,16 @@ test("ST-607: tasks are kept as a workflow with a draft like that of files, and 
 test("ST-607, P03: what is in the way is told by its place in a task, and commands stand under the task that they are of, whole and with their marks", () => {
   const places = placesOf([{ name: "task-2", field: "objective", line: 3, rule: "secret.token" }, { name: "task-1", field: "title", line: 1, rule: "private.path" }], LOOK);
   assert.deepEqual(places.map(({ title, field, line, why }) => [title, t(field), line, t(why)]), [["lamps", "What shall be done", 3, t("studio.put.rule.token")], ["wall", "Title", null, t("studio.put.rule.path")]]);
-  const command = { id: "a", text: { lines: ["curl x⟦U+202E⟧"], unusual: 1 }, directory: "web", seconds: 60, marks: ["network"] };
+  const command = { id: "a", text: { lines: ["curl x⟦U+202E⟧"], unusual: 1 }, directory: { lines: ["w⟦U+0435⟧b"], unusual: 1 }, seconds: 60, marks: ["network"] };
   const said = text(render(StepCommands, { tasks: [{ id: "1", title: "wall", commands: [command] }, { id: "2", title: "lamps", commands: [] }] }));
-  for (const words of ["wall", "curl x⟦U+202E⟧", "web/", "Uses the network", "Pi still asks each time"]) assert.ok(said.includes(words), words);
+  for (const words of ["wall", "curl x⟦U+202E⟧", "w⟦U+0435⟧b/", "Uses the network", "Pi still asks each time"]) assert.ok(said.includes(words), words);
   assert.ok(!said.includes("lamps"));
   const steps = render(TaskSteps, { steps: [{ id: "1", title: "wall" }, { id: "2", title: "lamps", notes: [afterText(["wall"], t), null] }] });
   assert.equal(text(steps), "1 wall 2 lamps after wall");
   assert.ok(steps.startsWith("<ol"));
   const content = { title: "a", objective: "a", priority: "normal", inputs: ["notes/a.md"], allowedChanges: ["./"], criteria: [], dependencies: [], limits: null };
   assert.match(text(render(TaskWords, { content, hasHeading: true })), /Files it needs notes\/a\.md/);
+  assert.match(text(render(TaskWords, { content, commands: [command] })), /curl x⟦U\+202E⟧ w⟦U\+0435⟧b\/ up to 1 min/);
   assert.equal(errorText({ code: "INVALID_SCHEMA", message: "Words of Studio.", details: { issues: [{ pointer: "", rule: "set.fileMissing" }] } }, t).text, "This workflow cannot be used here.");
 });
 

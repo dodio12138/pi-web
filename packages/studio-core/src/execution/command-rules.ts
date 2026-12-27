@@ -12,25 +12,30 @@ import type { AgentCommand } from "#protocol/run.ts";
 import { absoluteOnly } from "#execution/programs.ts";
 import type { TaskContent } from "#execution/task-content.ts";
 
-const GIT = "\\bgit\\b[^|;&\\n]*\\s";
-const PACKAGES = "\\b(npm|pnpm|yarn|bun)\\b(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+";
-const CHANGING = "\\b(rm|rmdir|unlink|shred|truncate|mv|cp|dd|ln|tee|chmod|chown|find|mkdir|touch|sed\\s+-i)\\b[^|;&\\n]*";
+/** Somewhere after `first` in the same simple command: what `then` says. */
+interface Later { first: string; then: string }
+const git = (then: string): Later => ({ first: "\\bgit\\b", then: `\\s${then}` });
 const ELSEWHERE = "(/(?!dev/null\\b)|~|\\$|\\.\\.(/|\\s|$))";
-/** What can be seen in the text of a command. As patterns, so that they are a part of the policy's digest. */
+/**
+ * What can be seen in the text of a command. As patterns, so that they are a part of the policy's digest.
+ * None may look for a second thing after "anything": of a long text that repeats itself every place would be
+ * a beginning, and each would go through all the rest. That is `Later`; and `options` are what may stand
+ * between a program and its word, each with a value or without.
+ */
 const PATTERNS = {
   network: [
-    "\\b(curl|wget|nc|ncat|netcat|telnet|ssh|scp|sftp|ftp|rsync|socat|aria2c|dig|nslookup|ping)\\b", "\\w://", "/dev/(tcp|udp)/", `${GIT}(push|fetch|pull|clone|ls-remote|submodule|remote)\\b`,
-    "\\byarn\\s*($|[;&|\\n])", `${PACKAGES}(i|install|ci|add|update|upgrade|exec|dlx|x|create|init|login|audit|outdated|view)\\b`, "\\b(npx|bunx|pnpx|pipx|uvx|brew|apt|apt-get|dnf|yum|gh|glab|aws|gcloud|az|kubectl|heroku)\\b",
-    "\\b(pip3?|uv|poetry|gem|bundle|cargo|go|composer|conda|pod)\\b[^|;&\\n]*\\s(install|add|sync|update|get|fetch|download|lock)\\b", "\\b(docker|podman)\\b",
+    "\\b(curl|wget|nc|ncat|netcat|telnet|ssh|scp|sftp|ftp|rsync|socat|aria2c|dig|nslookup|ping)\\b", "\\w://", "/dev/(tcp|udp)/", git("(push|fetch|pull|clone|ls-remote|submodule|remote)\\b"),
+    "\\byarn\\s*($|[;&|\\n])", { first: "\\b(npm|pnpm|yarn|bun)\\b", options: true, then: "\\s+(i|install|ci|add|update|upgrade|exec|dlx|x|create|init|login|audit|outdated|view)\\b" }, "\\b(npx|bunx|pnpx|pipx|uvx|brew|apt|apt-get|dnf|yum|gh|glab|aws|gcloud|az|kubectl|heroku)\\b",
+    { first: "\\b(pip3?|uv|poetry|gem|bundle|cargo|go|composer|conda|pod)\\b", then: "\\s(install|add|sync|update|get|fetch|download|lock)\\b" }, "\\b(docker|podman)\\b",
   ],
-  publish: [`${GIT}push\\b`, "\\b(publish|deploy|upload|unpublish)\\b", "\\bgh\\b", "\\bbutler\\b", "\\bgem\\b[^|;&\\n]*\\spush\\b", "\\b(docker|podman)\\b[^|;&\\n]*\\spush\\b"],
-  privilege: ["\\b(sudo|su|doas|pkexec|osascript|launchctl|systemctl|crontab|dscl|security|csrutil)\\b", "\\bchmod\\b[^|;&\\n]*(\\+\\w*s|\\s[4267]\\d{3}\\b)"],
-  outside: [`${CHANGING}[\\s=]${ELSEWHERE}`, `${CHANGING}/\\.\\.`, `>\\s*${ELSEWHERE}`, `\\b(cd|pushd)\\s+(-|${ELSEWHERE})`],
+  publish: [git("push\\b"), "\\b(publish|deploy|upload|unpublish)\\b", "\\bgh\\b", "\\bbutler\\b", { first: "\\b(gem|docker|podman)\\b", then: "\\spush\\b" }],
+  privilege: ["\\b(sudo|su|doas|pkexec|osascript|launchctl|systemctl|crontab|dscl|security|csrutil)\\b", { first: "\\bchmod\\b", then: "(\\+\\w*s|\\s[4267]\\d{3}\\b)" }],
+  outside: [{ first: "\\b(rm|rmdir|unlink|shred|truncate|mv|cp|dd|ln|tee|chmod|chown|find|mkdir|touch|sed\\s+-i)\\b", then: `([\\s=]${ELSEWHERE}|/\\.\\.)` }, `>\\s*${ELSEWHERE}`, `\\b(cd|pushd)\\s+(-|${ELSEWHERE})`],
   repository: [
-    "\\.(git|studio)(?![\\w-])", "\\bgit_\\w+", "--git-dir|--work-tree|\\bgit\\b[^|;&\\n]*\\s-c\\s", `${GIT}(config|worktree|remote|gc|prune|reflog|update-ref|symbolic-ref|stash|branch|tag|replace|notes|filter-branch|submodule|maintenance|hook)\\b`,
+    "\\.(git|studio)(?![\\w-])", "\\bgit_\\w+", "--git-dir|--work-tree", git("-c\\s"), git("(config|worktree|remote|gc|prune|reflog|update-ref|symbolic-ref|stash|branch|tag|replace|notes|filter-branch|submodule|maintenance|hook)\\b"),
     "\\bstudio(-cli|-run)?(\\.mjs)?\\s+(task|session|project|resource|registry|source)\\b", "\\bstudio_attempt\\b",
   ],
-} as const;
+} as const satisfies Record<string, readonly (string | Later & { options?: true })[]>;
 /**
  * What a person should know before they decide.
  * - `network`: it talks to others, or may.  - `publish`: others may see the result.
@@ -42,7 +47,7 @@ export const MARKS = Object.keys(PATTERNS) as Mark[];
 
 /** The rules for commands. Another value needs another version. Nothing in a project or a task changes it, and a run keeps the one that it began with. */
 export const COMMAND_POLICY = {
-  version: 1,
+  version: 2,
   /** Written like a check of the task, and none of the marks: at once. */
   checks: "allow",
   others: "ask",
@@ -85,10 +90,50 @@ export const wordsOf = (run: readonly string[]): string => run.map((word) => (/^
 export const textOf = ({ command }: Pick<Operation, "command">): string => ("run" in command ? wordsOf(command.run) : command.text);
 export const argumentsOf = ({ command }: Pick<Operation, "command">): string[] => ("run" in command ? command.run : [...command.shell, command.text]);
 
+/** Finds a pattern from a place on. Asked for later and later places, it goes through the text once. */
+function finder(pattern: string, text: string): (from: number) => { index: number; end: number } | null {
+  const expression = new RegExp(pattern, "gi");
+  let found: { index: number; end: number } | null = { index: -1, end: 0 };
+  return (from) => {
+    if (found && found.index < from) {
+      expression.lastIndex = from;
+      const match = expression.exec(text);
+      found = match && { index: match.index, end: expression.lastIndex };
+    }
+    return found;
+  };
+}
+/** What is at this very place: where it ends, or null. */
+function endAt(pattern: RegExp, text: string, at: number): number | null {
+  pattern.lastIndex = at;
+  return pattern.test(text) ? pattern.lastIndex : null;
+}
+function isSeen(pattern: string | Later & { options?: true }, text: string): boolean {
+  if (typeof pattern === "string") return new RegExp(pattern, "i").test(text);
+  const [first, then, end] = [finder(pattern.first, text), finder(pattern.then, text), finder("[|;&\\n]", text)];
+  const [option, value, word] = ["\\s+-\\S+", "\\s+[^-\\s]\\S*", pattern.then].map((one) => new RegExp(one, "iy"));
+  for (let begun = first(0); begun; ) {
+    let at = begun.end;
+    if (pattern.options) {
+      // Whoever begins further on, among these options, comes to nothing else than this one.
+      for (let next: number | null = at; next !== null; next = endAt(option, text, at)) {
+        if (endAt(word, text, next) !== null) return true;
+        at = next === begun.end ? next : endAt(value, text, next) ?? next;
+        if (endAt(word, text, at) !== null) return true;
+      }
+    } else {
+      const found = then(at);
+      if (!found) return false;
+      if (found.index <= (end(at)?.index ?? text.length)) return true;
+    }
+    begun = first(at);
+  }
+  return false;
+}
 export function marksOf(text: string): Mark[] {
   // Quotes and backslashes inside of a word change nothing for a shell.
   const plain = text.normalize("NFKC").replace(/\\\n/g, "").replace(/['"\\]/g, "");
-  return MARKS.filter((mark) => PATTERNS[mark].some((pattern) => new RegExp(pattern, "i").test(plain)));
+  return MARKS.filter((mark) => PATTERNS[mark].some((pattern) => isSeen(pattern, plain)));
 }
 
 type Check = Extract<TaskContent["criteria"][number], { kind: "command" }>;
@@ -118,13 +163,15 @@ export function operationOf({ text, timeoutSeconds }: Pick<AgentCommand, "text" 
   };
 }
 
+/** So long that nobody could look at it before saying yes. */
+export const isTooLong = (text: string): boolean => new TextEncoder().encode(text).byteLength > COMMAND_POLICY.maxBytes;
 /** Why a command is run, asked about or refused. `check`: it is written like one of the task's. */
 export type CommandRule = "check" | "allowedForRun" | "notACheck" | "marked" | "unreadable";
 export interface Decision { decision: "allow" | "ask" | "refuse"; rule: CommandRule; marks: Mark[] }
 /** `allowed`: the digests of what a person has allowed for the rest of this run. */
 export function decide(operation: Operation, { criteria, allowed }: { criteria: TaskContent["criteria"]; allowed: ReadonlySet<string> }): Decision {
   const text = textOf(operation);
-  if (typeof text !== "string" || text.trim() === "" || text.includes("\0") || !text.isWellFormed() || new TextEncoder().encode(text).byteLength > COMMAND_POLICY.maxBytes) return { decision: "refuse", rule: "unreadable", marks: [] };
+  if (typeof text !== "string" || text.trim() === "" || text.includes("\0") || !text.isWellFormed() || isTooLong(text)) return { decision: "refuse", rule: "unreadable", marks: [] };
   const marks = marksOf(text);
   if (marks.length > 0) return { decision: "ask", rule: "marked", marks };
   const check = "run" in operation.command ? checkOf(criteria, text, operation.directory) : undefined;

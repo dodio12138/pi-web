@@ -76,7 +76,7 @@ export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBa
   const first = detail && detail.content.dependencies.length > 0 ? <FirstTasks dependencies={detail.content.dependencies} rows={rows} onGo={onGo} /> : null;
   const words = detail && (
     <TaskWords
-      content={detail.content} hasHeading first={moment === "waitsFor" ? null : first}
+      content={detail.words} commands={detail.commands} hasHeading first={moment === "waitsFor" ? null : first}
       from={detail.origin ? <FromPassage origin={detail.origin} isGone={detail.gone?.includes(detail.origin.session) === true} onOpen={onOpenChat} /> : detail.source && <FromWorkflow source={detail.source} onOpen={onOpenResource} />}
     />
   );
