@@ -4,6 +4,8 @@ import { hasParentDirectorySegment, hasWindowsStreamSegment, isPathWithinRoots, 
 import { isGitName, validateUploadFileNames } from "./file-upload";
 import { isStudioRunFolder } from "./studio-run-session";
 
+const STUDIO_RUN_FILES = "These files are Pi's work on a task of Studio's";
+
 /**
  * The explorer's three writes besides uploads: create a folder, move or rename
  * an entry, delete one. Every path is resolved through the allow-list the way
@@ -63,7 +65,7 @@ export function resolveManagedDirectory(directory: string, allowedRoots: Set<str
     throw new FileManageError(403, "Access denied");
   }
   refuseGitPath(realDirectory, resolveRealRoots(allowedRoots));
-  if (isStudioRunFolder(realDirectory)) throw new FileManageError(403, "These files are Pi's work on a task of Studio's");
+  if (isStudioRunFolder(realDirectory)) throw new FileManageError(403, STUDIO_RUN_FILES);
   if (hasWindowsStreamSegment(realDirectory)) {
     throw new FileManageError(403, "Access denied");
   }
@@ -103,6 +105,7 @@ export function resolveManagedEntry(entryPath: string, allowedRoots: Set<string>
   // A project folder, or a folder holding one (a worktree under the project),
   // belongs to the sidebar, not the file tree.
   if (stat.isDirectory()) {
+    if (isStudioRunFolder(resolved)) throw new FileManageError(403, STUDIO_RUN_FILES);
     for (const root of resolveRealRoots(allowedRoots)) {
       if (isPathWithinRoots(root, new Set([resolved]))) {
         throw new FileManageError(403, "Cannot change a folder that holds a project");
