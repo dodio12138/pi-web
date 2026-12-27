@@ -150,39 +150,81 @@ function assertPlaces(claims: readonly Claim[]): void {
 
 type ClaimInput = Pick<PlanInput, "manifest" | "before" | "lock" | "releases" | "projection">;
 
-/** What the bindings want to have where it cannot be. Of the releases only those with a mount are needed. */
+/** What the bindings want to have where it cannot be. The trees are only needed of what `placedIn` names. */
 export const misplacedOf = (input: ClaimInput) => misplacedIn(claimsOf(input).claims);
+
+/** Where an asset goes that comes with a bundle: a binding names one folder, and that of a bundle none (M6-ADR-0078). */
+export const partFolder = (slug: string) => `assets/${slug}`;
+
+/** A release whose files stand among the project's own, and for which binding. */
+interface Placed {
+  bindingId: StudioId<"binding">;
+  instanceId: InstanceId;
+  /** Of the binding in project.yaml. */
+  index: number;
+  isSeed: boolean;
+  /** Null is the project itself. */
+  path: string | null;
+  /** It is in a bundle, and the project does not bind it itself. */
+  isPart: boolean;
+}
+/**
+ * What is bound with a mount, and the assets and templates in the bundles that
+ * are bound: in .studio/resources/ they would be of no use. One that the project
+ * binds itself goes where that binding says, and one in two bundles is there
+ * once. In the order of the lock's roots.
+ */
+export function placedIn({ bindings }: Pick<ProjectManifest, "bindings">, { instances, roots }: Pick<ProjectLock, "instances" | "roots">, manifestOf: (instanceId: InstanceId) => ResourceManifest): Placed[] {
+  const byId = new Map(instances.map((instance) => [instance.instanceId, instance]));
+  const known = new Set<string>(roots.map(({ instanceId }) => instanceId));
+  const placed: Placed[] = [];
+  for (const { bindingId, instanceId } of roots) {
+    const index = bindings.findIndex((binding) => binding.bindingId === bindingId);
+    const { mount } = bindings[index];
+    if (mount.mode !== "agent-only") placed.push({ bindingId, instanceId, index, isSeed: mount.mode === "seed", path: mount.path ?? null, isPart: false });
+    else if (manifestOf(instanceId).kind === "bundle") {
+      const bundles = [instanceId];
+      for (const bundle of bundles) {
+        for (const { targetInstanceId: part } of byId.get(bundle)!.dependencies) {
+          if (known.has(part)) continue;
+          known.add(part);
+          const { kind, identity: { slug } } = manifestOf(part);
+          if (kind === "bundle") bundles.push(part);
+          else if (kind === "asset" || kind === "template") placed.push({ bindingId, instanceId: part, index, isSeed: kind === "template", path: kind === "asset" ? partFolder(slug) : null, isPart: true });
+        }
+      }
+    }
+  }
+  return placed;
+}
 
 function claimsOf({ manifest, before, lock, releases, projection }: ClaimInput) {
   const claims: Claim[] = [];
   const notes: PlanNote[] = [];
-  const [mounted, unmounted] = [new Set<string>(), new Set<string>()];
-  for (const { bindingId, instanceId } of lock.roots) {
-    const index = manifest.bindings.findIndex((binding) => binding.bindingId === bindingId);
-    const { mount } = manifest.bindings[index];
-    if (mount.mode === "agent-only") {
-      unmounted.add(instanceId);
-      continue;
-    }
+  const mounted = new Set<string>();
+  /** Of the templates in bundles: which of them gave a file is not written down, and does not matter any more. */
+  const remembered = new Map<string, Claim>();
+  for (const { bindingId, instanceId, index, isSeed, path: mountPath, isPart } of placedIn(manifest, lock, (id) => releases.get(id)!.manifest)) {
     mounted.add(instanceId);
     const { manifest: { identity, kind, version }, tree } = releases.get(instanceId)!;
-    const isSeed = mount.mode === "seed";
     if (isSeed && kind !== "template") {
       throw new StudioError("PLAN_INVALID", { issues: [{ pointer: `/bindings/${index}/mount/mode`, rule: "mount.notTemplate" }] }, { message: "Only a template can be used as a seed." });
     }
-    const owned = (projection?.receipts ?? []).filter((receipt) => receipt.ownership === "owned" && receipt.bindingId === bindingId);
+    // Only a template's files stand in the project itself, so those of a bundle's templates and assets are told apart by that.
+    const owned = (projection?.receipts ?? []).filter((receipt) => receipt.ownership === "owned" && receipt.bindingId === bindingId && (!isPart || isSeed === (receipt.mountPath === null)));
     const known = isSeed ? owned : [];
     const kept = new Map(isSeed ? [] : owned.map((receipt) => [receipt.path, receipt]));
     // The lock is written last, so a template in it was applied, if perhaps in another copy of the project.
-    const locked = before?.roots.find((root) => root.bindingId === bindingId);
-    const appliedId = known[0]?.instanceId ?? locked?.instanceId;
-    if (isSeed && appliedId !== undefined && appliedId !== instanceId) notes.push({ code: "templateNotReapplied", resource: keyOf(identity), version });
-    if (known.length > 0) {
-      claims.push(...known.map((receipt) => ({ receipt, source: null })));
+    const locked = isPart ? before?.instances.find(({ libraryId, resourceId }) => libraryId === identity.libraryId && resourceId === identity.resourceId) : before?.roots.find((root) => root.bindingId === bindingId);
+    const appliedId = isPart ? locked?.instanceId ?? known.find((receipt) => receipt.instanceId === instanceId)?.instanceId : known[0]?.instanceId ?? locked?.instanceId;
+    const isApplied = isSeed && appliedId !== undefined;
+    if (isApplied && appliedId !== instanceId) notes.push({ code: "templateNotReapplied", resource: keyOf(identity), version });
+    if (isApplied && known.length > 0) {
+      const old = known.map((receipt): Claim => ({ receipt, source: null }));
+      if (isPart) for (const claim of old) remembered.set(claim.receipt.path, claim);
+      else claims.push(...old);
       continue;
     }
-    const isApplied = isSeed && locked !== undefined;
-    const mountPath = mount.path ?? null;
     const below = isSeed ? "files/" : "";
     for (const entry of tree.entries) {
       if (!entry.path.startsWith(below)) continue;
@@ -195,6 +237,10 @@ function claimsOf({ manifest, before, lock, releases, projection }: ClaimInput) 
       claims.push({ receipt: { path, bindingId, instanceId, digest, executable, ownership: isSeed ? "owned" : "managed", mountPath }, source: isApplied ? null : { path: entry.path, sizeBytes }, kept: kept.get(path) });
     }
   }
+  // Where something else goes now, the file of long ago is only one that is there.
+  const taken = new Set(claims.map(({ receipt: { path } }) => path));
+  claims.push(...[...remembered.values()].filter(({ receipt: { path } }) => !taken.has(path)));
+  const unmounted = new Set<string>(lock.roots.flatMap(({ bindingId, instanceId }) => (manifest.bindings.find((binding) => binding.bindingId === bindingId)!.mount.mode === "agent-only" ? [instanceId] : [])));
   return { claims, notes, mounted, unmounted };
 }
 

@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 //   folder { folder }                     what stands in one of its folders
 //   look { paths, also, resource? }       what is there, what is in the way, and what would be published
 //   file { path, last? }                  one file, and how it differs from a release
-//   publish { paths, also, resource, library, isNew, words, entries, basis }
+//   publish { paths, also, resource, library, isNew, words, entries, basis, within? }
 // `resource` and the version make a publication one of a kind: the same once more does nothing more, with another
 // content it is 409, as are files that are not the ones that the page has shown.
 // The types are in lib/studio-keep.ts.

@@ -13,13 +13,14 @@ import { parseDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { ActorIdSchema, EventIdSchema, ProjectIdSchema, ScopeIdSchema, createId, isId, type StudioId } from "#protocol/ids.ts";
-import type { ProjectManifest } from "#protocol/project.ts";
+import type { Binding, ProjectManifest } from "#protocol/project.ts";
 import { UtcTimestampSchema } from "#protocol/schema/common.ts";
 import { strictObject } from "#protocol/schema/strict-object.ts";
 import { LOG_FIELDS, numberedLog, type LogPlace } from "#registry/numbered-log.ts";
 import { createFile, readDocumentFile, readStudio, yamlOf } from "#registry/studio.ts";
 
 export const PROJECT_FILE = "project.yaml";
+export const LOCK_FILE = "project.lock.yaml";
 /** The policy a new project names (M2-ADR-0029). */
 export const DEFAULT_POLICY = "default-project";
 
@@ -114,14 +115,15 @@ export const realRoot = async (root: string) => dirname((await resolveInsideRoot
  * nothing else there, and registers it. If it is stopped in between,
  * `registerProject` does the rest.
  */
-export async function createProject({ studioRoot, root, name }: RegisterOptions & { name: string }): Promise<Registration & { manifest: ProjectManifest }> {
+export async function createProject({ studioRoot, root, name, bindingsFor }: RegisterOptions & { name: string; /** What it wants from the beginning. */ bindingsFor?: (manifest: ProjectManifest) => Promise<Binding[]> }): Promise<Registration & { manifest: ProjectManifest }> {
   const { studioId } = await readStudio(studioRoot);
   // A damaged log stops this before there is a project.yaml.
   await readProjects(studioRoot);
-  const manifest = parseDocument("ProjectManifest", {
+  const empty = parseDocument("ProjectManifest", {
     // The two references are the specification's example (section 9.1). Nothing reads the second yet.
     schemaVersion: 1, projectId: createId("project"), studioId, name, bindings: [], environment: {}, policyRef: DEFAULT_POLICY, runtimeProfileRef: "pi-local",
   });
+  const manifest = bindingsFor ? parseDocument("ProjectManifest", { ...empty, bindings: await bindingsFor(empty) }) : empty;
   await createFile(root, PROJECT_FILE, yamlOf("ProjectManifest", manifest));
   return { manifest, ...await register(studioRoot, manifest.projectId, await realRoot(root)) };
 }

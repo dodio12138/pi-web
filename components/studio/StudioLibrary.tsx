@@ -5,7 +5,7 @@ import { CheckIcon, CloseIcon, PencilIcon, PlusIcon, SearchIcon, SpinnerIcon } f
 import { comersIn } from "./selection";
 import { Tick } from "./StudioKeepPick";
 import type { OpenedResource } from "./StudioPanel";
-import { Batches, Busy, ErrorText, KindIcon, kindLabel, LineForm, Notice, Scroller, StateMessage, useTextDirection } from "./StudioParts";
+import { BackRow, Batches, Busy, ErrorText, KindIcon, kindLabel, LineForm, Notice, Scroller, StateMessage, TemplateOnce, useTextDirection } from "./StudioParts";
 import { StudioResource } from "./StudioResource";
 import { neededText, SelectionBar } from "./StudioSelection";
 import { asClientError, studioApi, type BindingOverview, type ClientError, type FoundResource, type SearchReport, type StudioRelease } from "./studio-client";
@@ -27,6 +27,8 @@ interface Props {
   /** The page of what is chosen stands in the place of the list. */
   isCovered: boolean;
   onNext: () => void;
+  /** For a bundle that is being made: then nothing else is done here, and the choice for the project waits. */
+  bundle: { name: string; key: string | null; first: readonly string[]; selection: SelectionState; onBack: () => void } | null;
   /** Another number asks again: something has come in. */
   turn: number;
   /** What is not in it yet. */
@@ -37,12 +39,14 @@ interface Props {
   /** Whether there is anything at all. */
   onEmpty: (isEmpty: boolean) => void;
   onOpen: (resource: OpenedResource | null) => void;
+  onOpenPart: (resource: OpenedResource) => void;
+  onCloseOpened: () => void;
   onChanged: () => Promise<void>;
   onLearn: (names: Iterable<readonly [string, string]>) => void;
   onAnnounce: (text: string) => void;
 }
 
-export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection, isCovered, onNext, turn, drafts, onDraft, onNew, onNewVersion, onEmpty, onOpen, onChanged, onLearn, onAnnounce }: Props) {
+export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection: own, isCovered, onNext, bundle, turn, drafts, onDraft, onNew, onNewVersion, onEmpty, onOpen, onOpenPart, onCloseOpened, onChanged, onLearn, onAnnounce }: Props) {
   const { t } = useI18n();
   const [text, setText] = useState("");
   const [kind, setKind] = useState<string | null>(null);
@@ -82,6 +86,7 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection
   }, [isShown, wanted, search, turn]);
 
   const isListShown = isShown && opened === null && !isCovered;
+  const selection = bundle?.selection ?? own;
   const { chosen, trial } = selection;
   const comers = useMemo(() => (trial ? comersIn(trial, (key) => trial.names[key] ?? nameOf(key, names)) : new Map<string, string[]>()), [trial, names]);
   // On opening, but not over a row that one comes back to; and not on a touch screen, where a keyboard would cover the list.
@@ -92,7 +97,10 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection
     else if (isListShown && !window.matchMedia?.("(pointer: coarse)").matches) inputRef.current?.focus();
   }, [isListShown, opened, isCovered]);
 
-  const resources = report?.resources.filter((resource) => kind === null || resource.kind === kind) ?? [];
+  const found = report?.resources.filter((resource) => (kind === null || resource.kind === kind) && keyOf(resource) !== bundle?.key) ?? [];
+  // What it began with comes first, and stays there: a row that was pressed does not jump.
+  const first = new Set(bundle?.first);
+  const resources = first.size === 0 ? found : [...found.filter((resource) => first.has(keyOf(resource))), ...found.filter((resource) => !first.has(keyOf(resource)))];
   const clear = () => {
     setText("");
     setKind(null);
@@ -126,13 +134,14 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection
           </div>
         </div>
         <Scroller isShown={isListShown}>
+          {bundle && <BackRow title={bundle.name || t("studio.kind.bundle")} onBack={bundle.onBack} />}
           {error && <Notice tone="error" action={<ConfigButton size="small" onClick={() => void search()}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></Notice>}
           {report && report.problems.length > 0 && <Notice tone="warning"><ErrorText error={report.problems[0].error} /></Notice>}
           {!report && !error && <Busy label={t("studio.loading")} />}
           {report && resources.length === 0 && (wanted || kind ? (
             <StateMessage action={<ConfigButton onClick={clear}>{t("studio.clearSearch")}</ConfigButton>}>{t("studio.nothingFound")}</StateMessage>
           ) : drafts.length === 0 && <StateMessage action={<ConfigButton variant="primary" data-studio-focus="put-new" onClick={onNew}>{t("studio.put.new")}</ConfigButton>}>{t("studio.libraryEmpty")}</StateMessage>)}
-          {!wanted && !kind && drafts.length > 0 && (
+          {!bundle && !wanted && !kind && drafts.length > 0 && (
             <ul className="studio-list studio-put-drafts">{drafts.map(({ id, name, isSent }) => (
               <li key={id}><button type="button" className="studio-row-main" data-studio-focus={`put:${id}`} onClick={() => onDraft(id)}>
                 <span className="studio-moment">{isSent ? <SpinnerIcon size={15} className="sidebar-spin" /> : <PencilIcon size={15} />}</span>
@@ -141,22 +150,22 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection
             ))}</ul>
           )}
           {/* A new search starts at the first batch again. */}
-          <ul key={`${wanted}:${kind ?? ""}`} className="studio-list studio-select-list">
+          <ul key={`${wanted}:${kind ?? ""}:${bundle ? "bundle" : ""}`} className="studio-list studio-select-list">
             <Batches items={resources}>{(resource) => (
               <LibraryRow
-                key={keyOf(resource)} cwd={cwd} resource={resource} isBound={bound.has(keyOf(resource))} isChosen={chosen.has(keyOf(resource))} neededBy={comers.get(keyOf(resource))}
+                key={keyOf(resource)} cwd={cwd} resource={resource} isBound={bound.has(keyOf(resource))} isForBundle={bundle !== null} isChosen={chosen.has(keyOf(resource))} neededBy={comers.get(keyOf(resource))}
                 onToggle={() => selection.toggle(keyOf(resource), resource)} onOpen={onOpen} onChanged={onChanged} onAnnounce={onAnnounce}
               />
             )}</Batches>
           </ul>
         </Scroller>
-        {chosen.size > 0 && <SelectionBar selection={selection} onNext={onNext} />}
+        {(chosen.size > 0 || bundle) && <SelectionBar selection={selection} onNext={onNext} />}
       </div>
       {opened && (
         <Scroller isShown={isShown}>
           <StudioResource
             key={opened.key} cwd={cwd} resource={opened} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.key)}
-            onNewVersion={onNewVersion} onBack={() => onOpen(null)} onChanged={onChanged} onLearn={onLearn} onAnnounce={onAnnounce}
+            onNewVersion={onNewVersion} onOpen={onOpenPart} onBack={onCloseOpened} onChanged={onChanged} onLearn={onLearn} onAnnounce={onAnnounce}
           />
         </Scroller>
       )}
@@ -164,39 +173,41 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection
   );
 }
 
-function LibraryRow({ cwd, resource, isBound, isChosen, neededBy, onToggle, onOpen, onChanged, onAnnounce }: Pick<Props, "cwd" | "onOpen" | "onChanged" | "onAnnounce"> & {
-  resource: FoundResource; isBound: boolean; isChosen: boolean; /** By name, for one that comes along with what is chosen. */ neededBy: readonly string[] | undefined; onToggle: () => void;
+function LibraryRow({ cwd, resource, isBound, isForBundle, isChosen, neededBy, onToggle, onOpen, onChanged, onAnnounce }: Pick<Props, "cwd" | "onOpen" | "onChanged" | "onAnnounce"> & {
+  resource: FoundResource; isBound: boolean; isForBundle: boolean; isChosen: boolean; /** By name, for one that comes along with what is chosen. */ neededBy: readonly string[] | undefined; onToggle: () => void;
 }) {
   const { t } = useI18n();
   const dir = useTextDirection();
   const key = keyOf(resource);
   const { name, description, version, kind, slug } = resource;
+  const lead = (
+    <>
+      <Tick label={name} state={isChosen || (neededBy !== undefined && "mixed")} onChange={onToggle} />
+      <button type="button" className="studio-row-main" data-studio-focus={`row:${key}`} onClick={() => onOpen({ key, version })}>
+        <KindIcon kind={kind} />
+        <span className="studio-row-text">
+          <span className="studio-title-line">
+            <span className="studio-name" dir="auto">{name}</span>
+            <span className="studio-meta"><span dir="ltr">{version}</span></span>
+          </span>
+          {/* In the place of the description, so that no row grows under the pointer. */}
+          {!isChosen && neededBy && neededBy.length > 0 ? <span className="studio-description" dir={dir}>{neededText(neededBy, t)}</span> : description && <span className="studio-description" dir="auto">{description}</span>}
+        </span>
+      </button>
+    </>
+  );
   return (
     <li>
-      <AddResource
-        cwd={cwd} resourceKey={key} name={name} kind={kind} slug={slug} isBound={isBound} isCompact onChanged={onChanged} onAnnounce={onAnnounce}
-        lead={(<>
-          {isBound ? <span className="studio-tick" /> : <Tick label={name} state={isChosen || (neededBy !== undefined && "mixed")} onChange={onToggle} />}
-          <button type="button" className="studio-row-main" data-studio-focus={`row:${key}`} onClick={() => onOpen({ key, version })}>
-            <KindIcon kind={kind} />
-            <span className="studio-row-text">
-              <span className="studio-title-line">
-                <span className="studio-name" dir="auto">{name}</span>
-                <span className="studio-meta"><span dir="ltr">{version}</span></span>
-              </span>
-              {/* In the place of the description, so that no row grows under the pointer. */}
-              {!isChosen && neededBy && neededBy.length > 0 ? <span className="studio-description" dir={dir}>{neededText(neededBy, t)}</span> : description && <span className="studio-description" dir="auto">{description}</span>}
-            </span>
-          </button>
-        </>)}
-      />
+      {isForBundle ? <div className="studio-row">{lead}</div> : (
+        <AddResource cwd={cwd} resourceKey={key} name={name} kind={kind} slug={slug} isBound={isBound} isCompact onChanged={onChanged} onAnnounce={onAnnounce} lead={lead} />
+      )}
     </li>
   );
 }
 
 /**
  * The button that adds a resource, the mark of one that is there already, and
- * the folder that an asset needs first. `lead` is the row it stands in.
+ * the folder that an asset needs first, and a template can have. `lead` is the row it stands in.
  */
 export function AddResource({ cwd, resourceKey, name, kind, slug, isBound, isCompact = false, lead, onChanged, onAnnounce }: {
   cwd: string; resourceKey: string; name: string; kind: string; slug: string; isBound: boolean; isCompact?: boolean; lead?: React.ReactNode; onChanged: () => Promise<void>; onAnnounce: (text: string) => void;
@@ -208,13 +219,14 @@ export function AddResource({ cwd, resourceKey, name, kind, slug, isBound, isCom
   const buttonRef = useRef<HTMLButtonElement>(null);
   const label = `${t("studio.add")}: ${name}`;
   const isInProject = isBound && !isBusy;
+  const isPlaced = kind === "asset" || kind === "template";
 
   const add = async (mountPath?: string) => {
     if (isBusy) return;
     setBusy(true);
     setError(null);
     try {
-      await studioApi.bind({ cwd, resource: resourceKey, ...(mountPath === undefined ? {} : { mountPath: typedFolder(mountPath) }) });
+      await studioApi.bind({ cwd, resource: resourceKey, ...(mountPath ? { mountPath: typedFolder(mountPath) } : {}) });
       if (isAsking) buttonRef.current?.focus();
       setAsking(false);
       onAnnounce(t("studio.addedAnnounce", { name }));
@@ -227,7 +239,7 @@ export function AddResource({ cwd, resourceKey, name, kind, slug, isBound, isCom
   };
   const press = () => {
     if (isInProject || isBusy) return;
-    if (kind === "asset") setAsking(!isAsking);
+    if (isPlaced) setAsking(!isAsking);
     else void add();
   };
   const formId = `studio-add-${resourceKey.replace("/", "-")}${isCompact ? "" : "-detail"}`;
@@ -237,17 +249,20 @@ export function AddResource({ cwd, resourceKey, name, kind, slug, isBound, isCom
         {lead}
         {/* One button that stays, so that focus stays with it when it has become a mark. */}
         {isCompact ? (
-          <button ref={buttonRef} type="button" className={`studio-icon-button${isInProject ? " is-done" : ""}`} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={kind === "asset" && !isInProject ? isAsking : undefined} title={t(isInProject ? "studio.inProject" : "studio.add")} aria-label={isInProject ? `${t("studio.inProject")}: ${name}` : label} onClick={press}>
+          <button ref={buttonRef} type="button" className={`studio-icon-button${isInProject ? " is-done" : ""}`} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={isPlaced && !isInProject ? isAsking : undefined} title={t(isInProject ? "studio.inProject" : "studio.add")} aria-label={isInProject ? `${t("studio.inProject")}: ${name}` : label} onClick={press}>
             {isInProject ? <CheckIcon size={15} /> : <PlusIcon size={15} />}
           </button>
         ) : (
-          <ConfigButton ref={buttonRef} data-studio-focus="add" variant={isInProject ? "ghost" : isAsking ? "secondary" : "primary"} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={kind === "asset" && !isInProject ? isAsking : undefined} onClick={press}>
+          <ConfigButton ref={buttonRef} data-studio-focus="add" variant={isInProject ? "ghost" : isAsking ? "secondary" : "primary"} aria-disabled={isInProject || isBusy} aria-busy={isBusy || undefined} aria-expanded={isPlaced && !isInProject ? isAsking : undefined} onClick={press}>
             {isInProject ? <CheckIcon /> : <PlusIcon />}{t(isInProject ? "studio.inProject" : "studio.add")}
           </ConfigButton>
         )}
       </div>
       {isAsking && !isInProject ? (
-        <LineForm id={formId} label={t("studio.folderLabel")} submitLabel={t("studio.add")} initial={suggestedFolder(slug)} isBusy={isBusy} error={error && <ErrorText error={error} />} onSubmit={(value) => void add(value)} onCancel={() => { setAsking(false); setError(null); buttonRef.current?.focus(); }} />
+        <>
+          <LineForm id={formId} label={t("studio.folderLabel")} submitLabel={t("studio.add")} initial={kind === "asset" ? suggestedFolder(slug) : ""} empty={kind === "template" ? t("studio.projectFolder") : undefined} isBusy={isBusy} error={error && <ErrorText error={error} />} onSubmit={(value) => void add(value)} onCancel={() => { setAsking(false); setError(null); buttonRef.current?.focus(); }} />
+          {kind === "template" && <TemplateOnce className="studio-under-row" />}
+        </>
       ) : error && <div role="alert" className="studio-error studio-under-row"><ErrorText error={error} /></div>}
     </>
   );

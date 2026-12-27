@@ -5,7 +5,7 @@ import { Compile } from "typebox/compile";
 import type { NoteKind, NoteState } from "@/packages/studio-core/src/context/index";
 import type { StudioId } from "@/packages/studio-core/src/index";
 import type { CatalogMemory } from "@/packages/studio-core/src/registry/index";
-import type { AppliedSkills, BindingChange, PreviewApplyOptions, ProjectPreview, SelectionOptions, SelectionTrial } from "@/packages/studio-core/src/project/index";
+import type { AppliedSkills, BindingChange, BundleOptions, BundleTrial, PreviewApplyOptions, ProjectPreview, PublishBundleOptions, SelectionOptions, SelectionTrial } from "@/packages/studio-core/src/project/index";
 import { getAllowedFileRoots } from "./file-access";
 import { FileManageError, resolveManagedDirectory } from "./file-manage";
 import { listAllSessions, readSessionHeader, resolveSessionPath } from "./session-reader";
@@ -79,6 +79,9 @@ const Expected = Type.Integer({ minimum: 1 });
 const Digest = Type.String({ pattern: "^sha256:[0-9a-f]{64}$" });
 const Id = Type.String({ minLength: 1, maxLength: 64 });
 const SELECTION = { cwd: Text, selected: Type.Array(strict({ resource: Key, features: Type.Optional(Type.Array(Text, { maxItems: 1000 })), mountPath: Type.Optional(Text) }), { minItems: 1, maxItems: 200 }) };
+const FEATURED = strict({ resource: Key, features: Type.Optional(Type.Array(Text, { maxItems: 1000 })) });
+/** `bundle`: the one to make a new version of. */
+const BUNDLE = { cwd: Text, bundle: Type.Union([Key, Type.Null()]), selected: Type.Array(FEATURED, { minItems: 1, maxItems: 200 }) };
 const Said = Type.Optional(Type.String({ minLength: 1, maxLength: 4000 }));
 const task = <Action extends TaskQuery["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, action: Type.Literal(action), ...properties });
 /** What a person decides about a task. `request` is an ID for just this, so that sending it again does it once. */
@@ -87,7 +90,7 @@ const Picked = Type.Array(Text, { minItems: 1, maxItems: 1000 });
 const FROM = { cwd: Text, attempt: Type.Optional(Id) };
 /** What a release can say is Studio's to check. */
 const KEEP_WORDS = strict({
-  kind: Type.Union([Type.Literal("skill"), Type.Literal("knowledge"), Type.Literal("asset")]), name: Type.String({ maxLength: 256 }), slug: Type.String({ maxLength: 64 }), description: Type.String({ maxLength: 4096 }), version: Type.String({ maxLength: 256 }),
+  kind: Type.Union([Type.Literal("skill"), Type.Literal("knowledge"), Type.Literal("asset"), Type.Literal("template")]), name: Type.String({ maxLength: 256 }), slug: Type.String({ maxLength: 64 }), description: Type.String({ maxLength: 4096 }), version: Type.String({ maxLength: 256 }),
   entry: Type.String({ maxLength: 1024 }), license: Type.String({ maxLength: 256 }), licenseFile: Type.Union([Text, Type.Null()]),
 });
 /** `name`: one of the folders in it, and no way out of it. */
@@ -105,7 +108,7 @@ const REQUESTS = {
     solverPath: Type.Optional(Type.Union([Text, Type.Null()])),
   })),
   project: Compile(Type.Union([
-    strict({ cwd: Text, action: Type.Literal("create"), name: Text }),
+    strict({ cwd: Text, action: Type.Literal("create"), name: Text, template: Type.Optional(Key) }),
     strict({ cwd: Text, action: Type.Union([Type.Literal("register"), Type.Literal("recover")]) }),
   ])),
   projects: Compile(Type.Union([strict({ action: Type.Union([Type.Literal("counts"), Type.Literal("list")]) }), strict({ action: Type.Literal("open"), project: Id })])),
@@ -116,6 +119,13 @@ const REQUESTS = {
   })),
   unbind: Compile(strict({ cwd: Text, resource: Key, apply: Type.Boolean() })),
   select: Compile(Type.Union([strict({ ...SELECTION, apply: Type.Literal(false) }), strict({ ...SELECTION, apply: Type.Literal(true), digest: Digest })])),
+  bundle: Compile(Type.Union([
+    strict({ ...BUNDLE, apply: Type.Literal(false) }),
+    strict({
+      ...BUNDLE, apply: Type.Literal(true), resource: Id, words: strict({ name: Type.String({ maxLength: 256 }), description: Type.String({ maxLength: 4096 }), version: Type.String({ maxLength: 256 }) }),
+      parts: Type.Array(strict({ resource: Key, range: Type.String({ minLength: 1, maxLength: 1024 }) }), { minItems: 1, maxItems: 1000 }),
+    }),
+  ])),
   preview: Compile(PreviewRequest),
   session: Compile(Type.Union([
     strict({ cwd: Text, session: HostId, action: Type.Literal("add"), apply: Type.Boolean(), move: Type.Optional(Type.Boolean()), restart: Type.Optional(Type.Boolean()) }),
@@ -135,7 +145,7 @@ const REQUESTS = {
     strict({ ...FROM, action: Type.Literal("folder"), folder: Type.String({ maxLength: 4096 }) }),
     strict({ ...FROM, action: Type.Literal("look"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Type.Optional(Type.Union([Key, Type.Null()])) }),
     strict({ ...FROM, action: Type.Literal("file"), path: Text, last: Type.Optional(strict({ resource: Key, version: Type.String({ minLength: 1, maxLength: 256 }), path: Text })) }),
-    strict({ ...FROM, action: Type.Literal("publish"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Id, library: Type.Union([Id, Type.Null()]), isNew: Type.Boolean(), words: KEEP_WORDS, entries: Entries, basis: Digest }),
+    strict({ ...FROM, action: Type.Literal("publish"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Id, library: Type.Union([Id, Type.Null()]), isNew: Type.Boolean(), words: KEEP_WORDS, entries: Entries, basis: Digest, within: Type.Optional(Type.String({ maxLength: 1024 })) }),
   ])),
   tasks: Compile(Type.Union([
     task("list", {}), task("task", { task: Id }), task("changes", { attempt: Id, path: Type.Optional(Text) }), task("output", { attempt: Id, criterion: Id }), task("merge", { attempt: Id }),
@@ -246,10 +256,17 @@ export async function changeStudioSettings(body: unknown) {
 
 // Projects
 
+export interface OfferedTemplate { key: string; name: string; description: string }
+
 export async function studioProject(settings: StudioSettings, cwd: string | null): Promise<object> {
   const directory = await projectFolder(cwd);
   const { core, catalog } = await openStudio(settings);
   const located = await core.locateProject({ ...catalog, directory });
+  if (located.state === "none") {
+    // What it could begin with, for the page that offers to make it one. A library that cannot be read is no reason not to.
+    const templates = (await core.listTemplates(catalog).catch(() => [])).map(({ libraryId, resourceId, name, description }): OfferedTemplate => ({ key: core.formatResourceKey({ libraryId, resourceId }), name, description }));
+    return { ...located, ...(templates.length > 0 ? { templates } : {}) };
+  }
   if (located.state !== "ready" && located.state !== "elsewhere") return located;
   return { ...located, ...await core.readProjectOverview({ ...catalog, projectId: located.projectId, directory }) };
 }
@@ -261,8 +278,10 @@ export async function changeStudioProject(settings: StudioSettings, body: unknow
     return core.recoverProject(place);
   }
   const root = await projectFolder(request.cwd);
-  const { core, catalog: { studioRoot } } = await openStudio(settings);
-  const { status, project: { projectId }, previousRoot } = await (request.action === "create" ? core.createProject({ studioRoot, root, name: request.name }) : core.registerProject({ studioRoot, root }));
+  const { core, catalog } = await openStudio(settings);
+  const { studioRoot } = catalog;
+  const create = ({ name, template }: { name: string; template?: string }) => (template === undefined ? core.createProject({ studioRoot, root, name }) : core.createProjectFrom({ ...catalog, root, name, template: core.parseResourceKey(template) }));
+  const { status, project: { projectId }, previousRoot } = await (request.action === "create" ? create(request) : core.registerProject({ studioRoot, root }));
   // Where it was before is a path, so only whether it was.
   return { status, projectId, wasElsewhere: previousRoot !== null && status === "changed" };
 }
@@ -305,11 +324,11 @@ export async function studioResources(settings: StudioSettings, query: URLSearch
 const MAX_TEXT_BYTES = 256 * 1024;
 
 export async function studioRelease(settings: StudioSettings, name: { library: string; resource: string; version: string }, query: URLSearchParams): Promise<object> {
-  const { core, place: { studioRoot, store, projectId } } = await openProject(settings, query.get("cwd"));
+  const { core, place: { studioRoot, store, projectId, at: directory } } = await openProject(settings, query.get("cwd"));
   const release = { ...core.parseResourceKey(`${name.library}/${name.resource}`), version: name.version };
   const { record, lifecycle, source, manifest, tree, read } = await core.openRelease({ studioRoot, store, projectId, release });
   const path = query.get("file");
-  if (path === null) return { record, lifecycle, source, manifest, tree };
+  if (path === null) return { record, lifecycle, source, manifest, tree, needs: await core.readNeeds({ studioRoot, store, projectId, directory, memory: lastCatalog }, manifest) };
 
   const entry = tree.entries.find((known) => known.path === path);
   if (entry?.type !== "file") throw new core.StudioError("NOT_FOUND_OR_DENIED", {});
@@ -373,6 +392,29 @@ export async function selectStudioResources(settings: StudioSettings, body: unkn
   const { status, error, yaml } = await core.addSelection({ ...options, digest: request.digest });
   return error ? { status: studioErrorStatus(error), body: { error, change: { status, yaml } } } : { body: { status } };
 }
+
+/**
+ * Several resources as one (M6-ADR-0078): what the bundle would be, which ends
+ * with the request, or publishing it, which does not and may be sent again:
+ * the ID of the resource and its version make it one of a kind.
+ */
+export async function bundleStudioResources(settings: StudioSettings, body: unknown, signal: AbortSignal): Promise<StudioAnswer> {
+  const { cwd, bundle, selected, ...request } = parse(REQUESTS.bundle, body);
+  const { core, place } = await openProject(settings, cwd);
+  const options: BundleOptions = {
+    ...place, memory: lastCatalog, solver: core.processSolver({ command: studioSolver(settings).path }), bundle: bundle === null ? null : core.parseResourceKey(bundle),
+    selected: selected.map(({ resource, features }) => ({ target: core.parseResourceKey(resource), features })),
+  };
+  if (!request.apply) {
+    const trial = await core.tryBundle({ ...options, signal });
+    const answer = { ...trialBody(trial), bundle: bundleBody(trial) };
+    return answer.failure ? { status: 422, body: { error: answer.failure.error, ...answer } } : { body: answer };
+  }
+  const parts = request.parts.map(({ resource, range }) => ({ resource: core.parseResourceKey(resource), range }));
+  const { status, record } = await core.publishBundle({ ...options, parts, words: request.words, resourceId: request.resource as PublishBundleOptions["resourceId"] });
+  return { body: { status, resource: core.formatResourceKey(record), version: record.version } };
+}
+const bundleBody = ({ parts, last, next }: BundleTrial) => ({ parts, last, next });
 
 // Plans
 

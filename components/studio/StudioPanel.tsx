@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Key
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton } from "../SettingsUi";
 import { CheckIcon, PlusIcon, SpinnerIcon } from "../SidebarIcons";
+import { newBundle, nextBundle } from "./bundle-form";
 import { FOUND, draftName, isWorthKeeping, type KeepDraft } from "./keep-form";
+import { StudioBundleForm } from "./StudioBundleForm";
 import { StudioContext, type OpenChat } from "./StudioContext";
 import { GateState } from "./StudioGate";
 import { StudioKeepForm } from "./StudioKeepForm";
@@ -27,7 +29,8 @@ import { useStudioSettings } from "./studio-tab";
 import { refreshTasks, useTasks } from "./studio-watch";
 import { waitingKey } from "./task-view";
 import { useKeeps, type KeepPlace } from "./useKeeps";
-import { useSelection } from "./useSelection";
+import { useBundle } from "./useBundle";
+import { NOT_READ, useSelection } from "./useSelection";
 import { isReady, useStudioProject } from "./useStudioProject";
 import "./studio.css";
 
@@ -56,7 +59,7 @@ function savePlace(cwd: string, place: Place | null) {
   } catch { /* storage is optional */ }
 }
 /** A resource whose details are open, instead of the list it was picked from. */
-export interface OpenedResource { key: string; version: string }
+export interface OpenedResource { key: string; version: string; /** The page that it was opened from, when that was another resource's. */ from?: OpenedResource }
 
 interface Props {
   active: boolean;
@@ -109,7 +112,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
 
   const gate = gateOf(cwd, project, error);
   const ready = gate === "ready" && isReady(project) ? project : null;
-  const bindings = useMemo(() => ready?.bindings ?? [], [ready]);
+  const bindings = useMemo(() => ready?.bindings ?? NOT_READ, [ready]);
   const names = useMemo(() => new Map([
     ...Object.entries(preview?.slugs ?? {}),
     ...learnt,
@@ -187,12 +190,18 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     setAnnouncement(t("studio.put.done", { name: draft.sent?.words.name ?? "", version }));
     setLibraryTurn((before) => before + 1);
     void reload();
+    // They are in the bundle now, which is the next thing to add.
+    if (draft.parts && draft.parts.every(([key]) => selection.chosen.has(key)) && draft.parts.length === selection.chosen.size) selection.clear();
     if (keeps.place?.id !== draft.id) return;
     keeps.go(null);
     setOpened((before) => ({ ...before, library: { key: resource, version } }));
     focusOn("add");
   });
   const { open: keeping, place: keepPlace } = keeps;
+  // The parts of a bundle are picked in the list of the library itself.
+  const isPickingParts = Boolean(keeping?.parts) && keepPlace?.page === "pick";
+  const isKeepPage = keeping !== null && !isPickingParts;
+  const bundle = useBundle(cwd ?? "", keeping?.parts ? keeping : null, active && view === "library", keeps.change);
 
   // Several resources at once. The page of what is chosen lies over the list, and under the details of one.
   const selection = useSelection(cwd ?? "", bindings, active && view === "library" && !keeping);
@@ -233,18 +242,28 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     focusOn("back");
   };
   const goKeep = (next: KeepPlace | null) => {
-    focusOn(next ? "back" : keeping && isWorthKeeping(keeping) ? `put:${keeping.id}` : "put-new");
+    // A new bundle was begun on the page of what is chosen, which is there again.
+    focusOn(next || (isOnChosen && hasChosen) ? "back" : keeping && isWorthKeeping(keeping) ? `put:${keeping.id}` : "put-new");
     // One in which nothing was picked is nothing to come back to.
     if (!next && keeping && !isWorthKeeping(keeping)) keeps.discard(keeping.id);
     else keeps.go(next);
   };
-  const beginVersion = (key: string, { manifest: { provenance } }: StudioRelease) => {
+  const beginVersion = (key: string, release: StudioRelease) => {
+    const { manifest: { kind, provenance } } = release;
+    if (kind === "bundle") return beginKeep(nextBundle(key, release, names), "pick");
     const isFromHere = ready !== null && provenance?.sourceProjectId === ready.projectId && (provenance.sourceFiles?.length ?? 0) > 0;
     beginKeep({ resource: key, paths: isFromHere ? provenance!.sourceFiles! : [] }, isFromHere ? "form" : "pick");
   };
   const open = (resource: OpenedResource | null) => {
     focusOn(resource ? "back" : opened[view] ? `row:${opened[view].key}` : null);
     setOpened((before) => ({ ...before, [view]: resource }));
+  };
+  const openPart = (resource: OpenedResource) => open({ ...resource, from: opened[view] ?? undefined });
+  /** To the list, or to the resource that this one is a part of. */
+  const closeOpened = () => {
+    const from = opened[view]?.from;
+    focusOn(opened[view] ? `row:${opened[view].key}` : null);
+    setOpened((before) => ({ ...before, [view]: from ?? null }));
   };
   const openPreview = (next: PlanIntent | null, before = next?.mode === "install" && preview?.plan ? preview : null) => {
     focusOn(next ? "back" : "main");
@@ -267,8 +286,9 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
     if (isListing) list(false);
     else if (isPreviewShown) openPreview(null);
+    else if (front === "library" && opened.library) closeOpened();
     else if (front === "library" && keeping) goKeep(keepPlace!.page === "form" && !keeping.sent ? { id: keeping.id, page: "pick" } : null);
-    else if (opened[view]) open(null);
+    else if (opened[view]) closeOpened();
     else if (isChosenShown) goChosen(false);
     else return;
     // Taken: this Escape is not the one that stops the agent.
@@ -307,7 +327,8 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
 
       {isListing && <StudioProjects here={here?.projectId ?? null} isHome={here?.state === "ready"} cwd={cwd} isShown={active} onOpenProject={onOpenProject} onClose={() => setListing(false)} onFocus={focusOn} />}
       {!ready || !cwd ? (
-        <Scroller isShown={active && !isListing}><GateState gate={gate} cwd={cwd} name={project && "name" in project ? project.name : null} error={error} onChanged={reload} onOpenSettings={onOpenSettings} onOpenFolder={onOpenFolder} /></Scroller>
+        <Scroller isShown={active && !isListing}><GateState gate={gate} cwd={cwd} name={project && "name" in project ? project.name : null} error={error} templates={project?.state === "none" ? project.templates : undefined}
+          onCreated={(hasTemplate) => { if (hasTemplate) toPreview(); }} onChanged={reload} onOpenSettings={onOpenSettings} onOpenFolder={onOpenFolder} /></Scroller>
       ) : (
         <>
           <Scroller isShown={active && front === "project" && !isPreviewShown && !opened.project}>
@@ -319,7 +340,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           </Scroller>
           {opened.project && !isPreviewShown && (
             <Scroller isShown={active && front === "project"}>
-              <StudioResource key={opened.project.key} cwd={cwd} resource={opened.project} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.project?.key)} onNewVersion={beginVersion} onBack={() => open(null)} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement} />
+              <StudioResource key={opened.project.key} cwd={cwd} resource={opened.project} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.project?.key)} onNewVersion={beginVersion} onOpen={openPart} onBack={closeOpened} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement} />
             </Scroller>
           )}
           {intent && (
@@ -332,19 +353,27 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           )}
           {wasLibraryShown && (
             <StudioLibrary
-              cwd={cwd} isShown={active && front === "library" && !keeping} turn={libraryTurn} bindings={bindings} names={names} opened={opened.library}
-              selection={selection} isCovered={isOnChosen && hasChosen} onNext={() => goChosen(true)}
+              cwd={cwd} isShown={active && front === "library" && (!isKeepPage || opened.library !== null)} turn={libraryTurn} bindings={bindings} names={names} opened={opened.library}
+              selection={selection} isCovered={isKeepPage || (isOnChosen && hasChosen && !keeping)} onNext={() => (keeping ? goKeep({ id: keeping.id, page: "form" }) : goChosen(true))}
+              bundle={isPickingParts && bundle ? { name: draftName(keeping!), key: keeping!.resource, first: keeping!.first ?? [], selection: bundle, onBack: () => goKeep(null) } : null} onOpenPart={openPart} onCloseOpened={closeOpened}
               drafts={[...keeps.drafts.values()].filter(isWorthKeeping).map((draft) => ({ id: draft.id, name: draftName(draft), isSent: draft.sent !== null }))} onDraft={(id) => goKeep({ id, page: "form" })} onNew={() => beginKeep({}, "pick")} onNewVersion={beginVersion} onEmpty={setLibraryEmpty}
               onOpen={open} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement}
             />
           )}
-          {isOnChosen && hasChosen && (
+          {isOnChosen && hasChosen && !keeping && (
             <StudioSelection
               selection={selection} isShown={active && isChosenShown} onBack={() => goChosen(false)} onClear={() => { focusOn("put-new"); selection.clear(); }}
-              onOpen={open} onFocus={focusOn} onAdd={() => void addChosen()} onOpenSettings={onOpenSettings}
+              onOpen={open} onFocus={focusOn} onAdd={() => void addChosen()} onBundle={() => beginKeep(newBundle(selection.chosen), "form")} onOpenSettings={onOpenSettings}
             />
           )}
-          {keeping && keepPlace && (keepPlace.page === "pick" ? (
+          {keeping && bundle && keepPlace?.page === "form" && (
+            <StudioBundleForm
+              key={`bundle ${keeping.id}`} draft={keeping} bundle={bundle} isShown={active && front === "library" && !opened.library} error={keeps.errors.get(keeping.id) ?? null}
+              onChange={keeps.change} onBack={() => goKeep(keeping.sent ? null : { id: keeping.id, page: "pick" })} onDiscard={() => { focusOn(isOnChosen && hasChosen ? "back" : "put-new"); keeps.discard(keeping.id); }} onPublish={keeps.publish}
+              onOpen={open} onFocus={focusOn} onOpenSettings={onOpenSettings}
+            />
+          )}
+          {keeping && !keeping.parts && keepPlace && (keepPlace.page === "pick" ? (
             <StudioKeepPick key={`pick ${keeping.id}`} cwd={cwd} draft={keeping} isShown={active && front === "library"} onChange={keeps.change} onBack={() => goKeep(null)} onNext={() => goKeep({ id: keeping.id, page: "form" })} />
           ) : (
             <StudioKeepForm

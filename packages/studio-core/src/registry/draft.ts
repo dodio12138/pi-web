@@ -3,13 +3,13 @@
 
 import { canonicalBytes } from "#protocol/canonical.ts";
 import { DEFAULT_DECODE_LIMITS, decodeYaml } from "#protocol/decode.ts";
-import { createTreeManifest, revisionDigest, revisionDigestInput, treeDigest } from "#protocol/digest.ts";
+import { blobDigest, createTreeManifest, revisionDigest, revisionDigestInput, treeDigest } from "#protocol/digest.ts";
 import { parseDocument } from "#protocol/document.ts";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { refusedNameRule } from "#protocol/file-names.ts";
-import type { ResourceKind, ResourceManifest, TreeManifest } from "#protocol/manifest.ts";
+import type { ResourceKind, ResourceManifest, TreeEntry, TreeManifest } from "#protocol/manifest.ts";
 import type { RevisionDigest, TreeDigest } from "#protocol/schema/common.ts";
-import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, draftChanged, readDraftFiles, type DraftLimits, type Finding } from "#registry/draft-files.ts";
+import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, draftChanged, readDraftFiles, type DraftFiles, type DraftLimits, type Finding } from "#registry/draft-files.ts";
 import { textScan } from "#registry/text-scan.ts";
 
 /** What publishing would make immutable. */
@@ -18,6 +18,8 @@ export interface ValidatedDraft {
   manifest: ResourceManifest;
   revisionDigest: RevisionDigest;
   tree: TreeManifest;
+  /** When the tree is not laid out as the directory is. */
+  layout?: Layout;
 }
 
 export type DraftReport = {
@@ -30,13 +32,35 @@ export type DraftReport = {
 
 const inManifest = (rule: string, pointer = ""): Finding => ({ path: DRAFT_MANIFEST, rule, pointer });
 
+/** How a package is laid out of which the directory has only the files, or none (M6-ADR-0078). */
+export interface Layout {
+  /** The folder of the package that the directory's files go into. Empty for the package itself. */
+  into: string;
+  /** Files that Studio writes itself, by their path in the package. */
+  made: ReadonlyMap<string, Uint8Array>;
+}
+export const pathIn = ({ into }: Layout, path: string) => [into, path].filter((part) => part !== "").join("/");
+export const madeEntries = ({ made }: Layout): TreeEntry[] => [...made].map(([path, bytes]) => ({ type: "file", path, blobDigest: blobDigest(bytes), sizeBytes: bytes.length, executable: false }));
+
+function laidOut({ entries, read, paths, problems, exclusions, ...found }: DraftFiles, layout: Layout): DraftFiles {
+  const at = <T extends { path: string }>(list: readonly T[]): T[] => list.map((one) => ({ ...one, path: pathIn(layout, one.path) }));
+  const above = layout.into.split("/").map((_, index, names) => names.slice(0, index + 1).join("/"));
+  const all = (list: readonly TreeEntry[]) => [...at(list), ...madeEntries(layout)];
+  return {
+    ...found, entries: entries && all(entries), read: all(read), problems: at(problems), exclusions: at(exclusions),
+    paths: paths && { files: new Set([...[...paths.files].map((path) => pathIn(layout, path)), ...layout.made.keys()]), directories: new Set([...[...paths.directories].map((path) => pathIn(layout, path)), ...above]) },
+  };
+}
+
 /** Files that stand in a directory without a manifest of their own (M5-ADR-0070). */
 export interface GivenDraft {
   /** In the place of resource.yaml, which is not used then. */
   manifest: Omit<ResourceManifest, "treeDigest">;
-  /** Exactly these files and empty folders. */
+  /** Exactly these files and empty folders of the directory. With none, there need not be a directory. */
   paths: readonly string[];
-  /** Of what a person has seen of them. Anything else is PLAN_STALE. */
+  /** Without it the package is laid out as the directory is. */
+  layout?: Layout;
+  /** Of the package as a person has seen it. Anything else is PLAN_STALE. */
   treeDigest: TreeDigest;
 }
 
@@ -85,6 +109,8 @@ function licenseWarnings({ license }: ResourceManifest): Finding[] {
   return license.expression === undefined && license.file === undefined ? [inManifest("license.declaredWithoutTerms", "/license")] : [];
 }
 
+const NO_FILES: DraftFiles = { entries: [], read: [], paths: { files: new Set(), directories: new Set() }, manifest: null, problems: [], remarks: [], exclusions: [] };
+
 const NO_DIGEST = `sha256:${"0".repeat(64)}`;
 
 /** resource.yaml is a ResourceManifest whose treeDigest may be absent, and nothing else about it is looser. */
@@ -102,7 +128,12 @@ export function parseDraftManifest(source: string | Uint8Array, maxBytes: number
  */
 export async function validateDraft(directory: string, limits: Partial<DraftLimits> = {}, given?: GivenDraft): Promise<DraftReport> {
   const allLimits = { ...DEFAULT_DRAFT_LIMITS, ...limits };
-  const { entries, paths, manifest: written, problems, exclusions } = await readDraftFiles(directory, allLimits, given && { pick: { paths: given.paths } });
+  const { layout } = given ?? {};
+  // What stands deeper in the package than here is still not too deep there.
+  const depth = layout?.into ? layout.into.split("/").length : 0;
+  const found = given?.paths.length === 0 ? NO_FILES : await readDraftFiles(directory, { ...allLimits, maxDepth: allLimits.maxDepth - depth }, given && { pick: { paths: given.paths } });
+  const { entries, paths, manifest: written, exclusions, ...rest } = layout ? laidOut(found, layout) : found;
+  const problems = [...rest.problems];
   const source = given ? canonicalBytes(given.manifest) : written;
   const warnings: Finding[] = [];
   if (given) {
@@ -139,7 +170,7 @@ export async function validateDraft(directory: string, limits: Partial<DraftLimi
     if (parsed?.statesDigest && parsed.manifest.treeDigest !== digest) problems.push(inManifest("draft.treeDigestMismatch", "/treeDigest"));
     if (parsed && problems.length === 0) {
       const manifest = revisionDigestInput({ ...parsed.manifest, treeDigest: digest });
-      return { ok: true, draft: { manifest, revisionDigest: revisionDigest(manifest), tree }, exclusions, warnings, problems };
+      return { ok: true, draft: { manifest, revisionDigest: revisionDigest(manifest), tree, ...(layout ? { layout } : {}) }, exclusions, warnings, problems };
     }
   }
   const error = refused ?? invalid(problems.map(({ rule, pointer = "", line, column }) => ({ pointer, rule, ...(line ? { line } : {}), ...(column ? { column } : {}) })), "ResourceDraft");

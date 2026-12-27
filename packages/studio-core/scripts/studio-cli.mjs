@@ -16,7 +16,7 @@ import {
   approveSource, catalogLibraries, changeLifecycle, createDraft, createProject, grantRead, initStudio, lookAtFiles, openDiskStore, openRelease, previewPublish, publishDraft, publishFiles, readGrants, readProjects, readSources, readStudio, rebuildRegistryIndex,
   registerProject, revokeGrant, searchRegistry, validateDraft, withdrawSource,
 } from "../src/registry/index.ts";
-import { addSelection, adoptProject, applyPlan, bindResource, exportProject, importProject, listProjects, locateProject, previewApply, previewExport, previewImport, recoverProject, trySelection, unbindResource } from "../src/project/index.ts";
+import { addSelection, adoptProject, applyPlan, bindResource, createProjectFrom, exportProject, importProject, listProjects, locateProject, previewApply, previewExport, previewImport, publishBundle, recoverProject, tryBundle, trySelection, unbindResource } from "../src/project/index.ts";
 import {
   MAX_HITS, NOTE_KINDS, NOTE_LINKS, NOTE_STATES, addNote, assignSession, backupContext, beginNewLog, deleteNote, deleteSession, listSessions, planContext, readEntryText, readGraph, readNotes, readRecorded, recordSession, removeSession, restoreContext,
   reviseNote, searchSessions, upgradeContext,
@@ -40,7 +40,8 @@ const USAGE = `Usage:
       shows what a backup holds and what of it is damaged, and with --apply makes a Studio of it in a new folder; the one that you use now stays as it is
       <backup>: its folder, or the one that it is in
       --studio: the Studio that you use now: what was deleted, revoked or withdrawn in it since stays so. --partly: of a damaged backup, all that is whole
-  studio project create --root <dir> --name <name> --studio <root>
+  studio project create --root <dir> --name <name> --studio <root> [--template <library>/<resource>]
+      --template: binds this template from the beginning; its files come when the first plan is applied
   studio project register --root <dir> --studio <root>
       for a directory that has the project.yaml of this Studio's project already, such as a clone
   studio project register --root <dir> --adopt --studio <root> [--apply]
@@ -71,11 +72,15 @@ const USAGE = `Usage:
       --replace: the new one takes its place, and yours goes to .studio/replaced/; also gives a file back to Studio that was kept before
   studio apply <project> --digest <digest> --studio <root> [the other options of the preview]
       does what the preview with the same options showed, if that is still the same; the preview prints the whole command
-  studio resource keep <path>... --project <id> --studio <root> [--at <dir>] [--attempt <id>] [--new | --target <library>/<resource>] [what it says] [--version <version>] [--also <path>]... [--leave-out <path>]... [--digest <digest> --apply]
+  studio resource keep <path>... --project <id> --studio <root> [--at <dir>] [--attempt <id>] [--new | --target <library>/<resource>] [what it says] [--version <version>] [--also <path>]... [--leave-out <path>]... [--keep-folder | --drop-folder] [--digest <digest> --apply]
       shows what these files and folders of the project would be in your own library, shared by all your projects, and publishes just that with --apply; nothing is written into the project
       --attempt: the files of the result of it that you accepted, instead of those in the folder
       without --new or --target it is a new version of what came from the same place before; --also: what Git ignores comes along all the same
-      what it says: [--kind skill|knowledge|asset] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>] [--license <text>]
+      a template begins with these files in a new project: those of a folder that was named by itself directly, and others in the folder they are in now; --keep-folder or --drop-folder says otherwise
+      what it says: [--kind skill|knowledge|asset|template] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>] [--license <text>]
+  studio resource bundle <library>/<resource>... --project <id> --studio <root> [--at <dir>] [--target <library>/<resource>] [--name <text>] [--description <text>] [--version <version>] [--feature <library>/<resource>=<name>]... [--digest <digest> --apply]
+      shows these resources as one, a bundle in your own library, in versions that go together, and publishes just that with --apply; a project that binds it gets all of them
+      --target: a new version of this bundle, made of exactly these; --feature: what this one brings is a part, too
   studio resource create <dir> --library <id> [--kind <kind>] [--entry <path>] [--name <text>] [--slug <slug>] [--description <text>]
       writes the directory's resource.yaml from what is there, and says which of the options it needs
   studio resource validate <dir>
@@ -323,40 +328,44 @@ async function publish(directory, { studio, source }) {
 }
 
 const KEEP_WORDS = ["kind", "entry", "name", "slug", "description", "license", "version"];
-const KEEP_NEEDED = { ...NEEDED, kind: "--kind <kind>  There is no SKILL.md, so say what it is: knowledge or asset." };
+const KEEP_NEEDED = { ...NEEDED, kind: "--kind <kind>  There is no SKILL.md, so say what it is: knowledge, asset or template." };
 const AGAINST_LAST = { added: "new", changed: "changed" };
 /** Files of a project in the person's own library (M5-ADR-0070): shown first, and then exactly that. */
-async function keep(paths, { studio, project: projectId, at, attempt, new: isNew = false, target: [target] = [], also = [], "leave-out": without = [], digest, apply, ...given }) {
+async function keep(paths, { studio, project: projectId, at, attempt, new: isNew = false, target: [target] = [], also = [], "leave-out": without = [], digest, apply, "keep-folder": keepFolder, "drop-folder": dropFolder, ...given }) {
   const { projectId: found, root } = await placeOf(studio, projectId, at);
   const store = openDiskStore(studio);
   const work = async (place) => {
     const from = { ...place, projectId: found, paths, also };
     const { username: user } = userInfo();
     const look = await lookAtFiles({ studioRoot: studio, store, from, own: { paths: [homedir(), root], user }, ...(isNew ? { resource: null } : target ? { resource: parseKey(target) } : {}) });
+    const within = keepFolder ? look.base : dropFolder ? "" : look.within;
+    const isTemplate = (given.kind ?? look.words.kind) === "template";
     const isOut = (path) => without.some((one) => path === one || path.startsWith(`${one}/`));
     const [entries, problems, remarks] = [look.entries, look.problems, look.remarks].map((list) => list.filter(({ path }) => !isOut(path)));
-    const words = { ...look.words, ...given, ...(look.words.licenseFile && isOut(look.words.licenseFile) ? { licenseFile: null } : {}) };
+    const words = { ...look.words, ...(given.kind === "template" ? { entry: "template.yaml" } : {}), ...given, ...(look.words.licenseFile && isOut(look.words.licenseFile) ? { licenseFile: null } : {}) };
     const missing = ["kind", "entry", "slug", "description"].filter((name) => !words[name]);
-    const seen = blobDigest(canonicalBytes({ entries, words, basis: look.basis }));
+    const seen = blobDigest(canonicalBytes({ entries, words, basis: look.basis, ...(isTemplate ? { within } : {}) }));
     const { last } = look;
     const { permissionsRequested, dependencies } = look.carried;
-    const json = { base: look.base, words, missing, problems, remarks, leftOut: look.leftOut, entries, changes: look.changes, gone: look.gone, last, commit: look.commit, uncommitted: look.uncommitted, carried: look.carried, digest: seen };
+    const json = { base: look.base, ...(isTemplate ? { within } : {}), words, missing, problems, remarks, leftOut: look.leftOut, entries, changes: look.changes, gone: look.gone, last, commit: look.commit, uncommitted: look.uncommitted, carried: look.carried, digest: seen };
     const lines = [
       `${words.kind ?? "(no kind)"} ${words.slug || "(no slug)"} ${words.version}  ${oneLine(words.name)}${last ? `, after ${last.words.version}` : ", a new resource"}`,
       ...(words.description ? [`  ${summary(words.description)}`] : []), licenseLine({ status: words.license || words.licenseFile ? "declared" : "unknown", ...(words.license ? { expression: words.license } : {}), ...(words.licenseFile ? { file: words.licenseFile } : {}) }),
       `From ${look.base || "the project itself"}, ${look.commit === null ? "not in Git" : look.uncommitted.some((path) => !isOut(path)) ? "not all committed" : `commit ${look.commit}`}`,
-      ...listed("Files", entries.map(({ type, path, sizeBytes }) => (type === "directory" ? `${path}/` : `${path}  ${sizeBytes} bytes${look.changes[path] ? `, ${AGAINST_LAST[look.changes[path]]}` : ""}`))),
+      ...listed(isTemplate ? `Files, in a project ${within ? `in ${within}` : "at its root"}` : "Files", entries.map(({ type, path, sizeBytes }) => (type === "directory" ? `${path}/` : `${path}  ${sizeBytes} bytes${look.changes[path] ? `, ${AGAINST_LAST[look.changes[path]]}` : ""}`))),
       ...(look.gone.length > 0 ? listed(`Not in it any more, but in ${last.words.version}`, look.gone) : []),
       ...section("Keeps it from being published", problems), ...section("Look at these yourself", remarks), ...section("Not in it", look.leftOut),
       ...(permissionsRequested.length > 0 ? listed("Permissions it asks for", permissionsRequested) : []),
       ...(dependencies.length > 0 ? listed("Dependencies", dependencies.map(({ target: key, range }) => `${formatResourceKey(key)} ${range}`)) : []),
     ];
     if (missing.length > 0) return { code: 1, json, lines: [...lines, "Not everything is said yet. Add:", ...missing.map((name) => `  ${KEEP_NEEDED[name]}`)] };
+    const ownFiles = isTemplate && within === "" ? entries.filter(({ path }) => look.projectFiles.includes(path)).map(({ path }) => path) : [];
+    if (ownFiles.length > 0) return { code: 1, json, lines: [...lines, "These say how this very project is put together, and no template has them. Add:", ...ownFiles.map((path) => `  --leave-out ${path}`)] };
     if (problems.length > 0) return { code: 1, json, lines: [...lines, "Change these files, or leave them out: --leave-out <path>"] };
     if (!apply) return { code: 0, json, lines: [...lines, "Preview only: nothing was written. A version that is published stays, and cannot be changed. To publish it, add:", `  --digest ${seen} --apply`] };
     if (digest !== seen) throw new StudioError("PLAN_STALE", { changed: ["files"] }, { message: "This is not what the preview with that digest has shown. Look at it again." });
     const { status, record } = await publishFiles({
-      studioRoot: studio, store, from, target: { libraryId: look.target.libraryId, resourceId: look.target.resourceId ?? createId("resource") }, isNew: last === null, words, entries, basis: look.basis,
+      studioRoot: studio, store, from, target: { libraryId: look.target.libraryId, resourceId: look.target.resourceId ?? createId("resource") }, isNew: last === null, words, entries, basis: look.basis, within,
     });
     const name = `${formatResourceKey(record)}@${record.version}`;
     return { code: 0, json: { ...json, status, record }, lines: [...lines, status === "published" ? `Published as ${name}.` : `Nothing is new since ${name}, so nothing was published.`] };
@@ -647,6 +656,41 @@ async function preview(projectId, options) {
     code: hasConflicts ? 1 : 0, json: { result, slugs, problems, plan },
     lines: [...resolvedLines(result, releases, nameOf), ...planLines(plan, nameOf), ...(hasConflicts || plan.isCurrent ? [] : ["To do exactly this:", `  ${command}`]), last],
   };
+}
+
+/** Several resources as one (M6-ADR-0078): shown first, and then exactly that. */
+async function bundle(resources, { studio, project: projectId, at, target: [target] = [], feature = [], name, description, version, digest, apply }) {
+  const features = feature.map(parseAssignment);
+  const options = {
+    studioRoot: studio, store: openDiskStore(studio), projectId, at, solver: processSolver({ command: solverPath() }), bundle: target ? parseKey(target) : null,
+    selected: resources.map((resource) => ({ target: parseKey(resource), features: features.filter(({ key }) => key === resource).map(({ text }) => text) })),
+  };
+  const trial = await tryBundle(options);
+  const { parts, last, next, refused, along, result, problems, slugs, releases } = trial;
+  const keyOf = (resource) => formatResourceKey(resource);
+  const nameOf = (key) => trial.names[key] ?? key;
+  const before = new Set(last?.parts.map(({ resource }) => keyOf(resource)));
+  const isOtherShape = parts.length !== before.size || parts.some(({ resource }) => !before.has(keyOf(resource)));
+  const words = { name: name ?? last?.words.name, description: description ?? last?.words.description, version: version ?? (next ? isOtherShape ? next.minor : next.patch : "1.0.0") };
+  const seen = trial.digest && blobDigest(canonicalBytes({ parts, words: { ...words, name: words.name ?? null, description: words.description ?? null } }));
+  const json = { words, parts, last, refused, along, result, problems, slugs, digest: seen };
+  const versions = new Map(releases.map(({ manifest }) => [keyOf(manifest.identity), manifest.version]));
+  if (!trial.digest) {
+    const isProven = refused.length > 0 || (PROVEN.includes(result.error?.code) && !result.solverFailure);
+    return { code: isProven ? 1 : 3, json, lines: ["This cannot be a bundle.", ...refused.map((one) => `  ${oneLine(nameOf(keyOf(one.resource)))}  ${errorText(one.error)}`), ...(result.status === "failed" ? failedLines(result, problems, slugs) : [])] };
+  }
+  const lines = [
+    `bundle ${words.version}  ${oneLine(words.name ?? "(no name)")}${last ? `, after ${last.words.version}` : ", a new resource"}`,
+    ...listed("Parts", parts.map(({ resource, range }) => `${nameOf(keyOf(resource))}  ${range}, now ${versions.get(keyOf(resource))}`)),
+    ...(along.length > 0 ? listed("Comes along by itself", along.filter(({ resource }) => !parts.some((part) => keyOf(part.resource) === keyOf(resource))).map(({ resource, version: found }) => `${nameOf(keyOf(resource))}  ${found}`)) : []),
+  ];
+  const missing = ["name", "description"].filter((word) => !words[word]);
+  if (missing.length > 0) return { code: 1, json, lines: [...lines, "Not everything is said yet. Add:", ...missing.map((word) => `  --${word} <text>`)] };
+  if (!apply) return { code: 0, json, lines: [...lines, "Preview only: nothing was written. A version that is published stays, and cannot be changed. To publish it, add:", `  --digest ${seen} --apply`] };
+  if (digest !== seen) throw new StudioError("PLAN_STALE", {}, { message: "This is not what the preview with that digest has shown. Look at it again." });
+  const { status, record } = await publishBundle({ ...options, resourceId: options.bundle?.resourceId ?? createId("resource"), words, parts });
+  const release = `${formatResourceKey(record)}@${record.version}`;
+  return { code: 0, json: { ...json, status, record }, lines: [...lines, status === "published" ? `Published as ${release}.` : `Nothing is new since ${release}, so nothing was published.`] };
 }
 
 /** `library/resource=text`, or null. */
@@ -1526,8 +1570,9 @@ const COMMANDS = {
   backup: { operands: 0, needs: ["to", "studio"], may: [], run: backUp },
   restore: { operands: 1, needs: [], may: ["studio", "to", "partly", "apply"], check: (_, { to, apply }) => !apply || to !== undefined, run: restore },
   "project create": {
-    operands: 0, needs: ["root", "name", "studio"], may: [],
-    run: async (_, { root, name, studio }) => projectResult(await createProject({ studioRoot: studio, root, name })),
+    operands: 0, needs: ["root", "name", "studio"], may: ["template"],
+    check: (_, { template }) => template === undefined || parseKey(template) !== null,
+    run: async (_, { root, name, studio, template }) => projectResult(await (template ? createProjectFrom({ studioRoot: studio, store: openDiskStore(studio), root, name, template: parseKey(template) }) : createProject({ studioRoot: studio, root, name }))),
   },
   "project register": {
     operands: 0, needs: ["root", "studio"], may: ["adopt", "apply"],
@@ -1610,10 +1655,16 @@ const COMMANDS = {
     run: ([projectId], options) => apply(projectId, options),
   },
   "resource keep": {
-    operands: 1, optional: 999, needs: ["project", "studio"], may: ["at", "attempt", "new", "target", ...KEEP_WORDS, "also", "leave-out", "digest", "apply"],
-    check: (_, { new: isNew, target, kind, attempt, at, digest, apply = false }) => !(isNew && target) && (target === undefined || (target.length === 1 && parseKey(target[0]) !== null)) && (kind === undefined || ["skill", "knowledge", "asset"].includes(kind))
+    operands: 1, optional: 999, needs: ["project", "studio"], may: ["at", "attempt", "new", "target", ...KEEP_WORDS, "also", "leave-out", "keep-folder", "drop-folder", "digest", "apply"],
+    check: (_, { new: isNew, target, kind, attempt, at, "keep-folder": keepFolder, "drop-folder": dropFolder, digest, apply = false }) => !(isNew && target) && !(keepFolder && dropFolder) && (target === undefined || (target.length === 1 && parseKey(target[0]) !== null)) && (kind === undefined || ["skill", "knowledge", "asset", "template"].includes(kind))
       && (attempt === undefined || (isId("attempt", attempt) && at === undefined)) && apply === (digest !== undefined),
     run: keep,
+  },
+  "resource bundle": {
+    operands: 1, optional: 999, needs: ["project", "studio"], may: ["at", "target", "name", "description", "version", "feature", "digest", "apply"],
+    check: (resources, { target, feature = [], digest, apply = false }) => resources.every(parseKey) && (target === undefined || (target.length === 1 && parseKey(target[0]) !== null)) && apply === (digest !== undefined)
+      && feature.every((text) => resources.includes(parseAssignment(text)?.key)),
+    run: bundle,
   },
   "resource create": {
     operands: 1, needs: ["library"], may: ["kind", "entry", "name", "slug", "description"],
@@ -2082,8 +2133,8 @@ const COMMANDS = {
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };
 const OPTIONS = {
-  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly"].map((name) => [name, { type: "boolean" }])),
-  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries", "attempt", "version", "license"].map((name) => [name, { type: "string" }])),
+  ...Object.fromEntries(["json", "preview", "irreversible", "verify", "all", "pin", "no-pin", "apply", "adopt", "restart", "follow-up", "no-follow-up", "yaml", "processes-gone", "discard", "yes", "yes-for-run", "no", "unmerged", "passed", "failed", "go-on", "new", "partly", "keep-folder", "drop-folder"].map((name) => [name, { type: "boolean" }])),
+  ...Object.fromEntries(["name", "path", "root", "studio", "source", "allow", "reason", "kind", "library", "project", "reads", "expires", "entry", "slug", "description", "range", "mount", "mode", "digest", "to", "replaced", "at", "branch", "session", "node", "quote", "text", "state", "limit", "cursor", "budget", "fixed", "reserve", "margin", "from", "revision", "commit", "model", "note", "file", "retries", "attempt", "version", "license", "template"].map((name) => [name, { type: "string" }])),
   ...Object.fromEntries(["feature", "target", "criterion", "include", "task", "again", "lock", "exclude", "also", "leave-out", "into", ...Object.values(LINK_OPTIONS), ...CHOICES].map((name) => [name, { type: "string", multiple: true }])),
 };
 

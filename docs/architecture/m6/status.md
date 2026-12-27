@@ -102,3 +102,26 @@
 GitHub 上第一次（`0d2edab8`，运行 52073574123）：两个 Node 的全量、求解器和 `e2e/studio-walk.mjs` 通过。`e2e/studio.mjs` 停在恢复以后，手机的截图没有拍到，都是脚本的原因，已改。改正以后（`eaa1a207`，运行 52075081860）四项都通过：全量 5863 项，两个 Node 各通过 5784、0 失败、79 跳过；浏览器里含刷新、手机、Studio 关着时恢复。
 
 NOT RUN：真实的 U 盘、网络盘、云盘；断电；Windows；真实的 Studio。没有人试用过。
+
+## ST-606 组合包和模板的画面（待审计，2026-12-27）
+
+决定见 [ADR-0078](adr/0078-bundles-and-templates-on-the-screen.md)。数据库、发布、锁和收据的格式、扩展接口都没有改。
+
+已实现：资源库里勾几样存成组合包，改它的内容得到新版本；从项目或已接受的结果做模板；新项目从模板开始；项目里和资源的页面上按各自的样子显示。命令行多了 `resource bundle`、`resource keep --kind template`、`project create --template`。
+
+| 验收 | 证据 |
+|---|---|
+| S01、S05 | `packages/studio-core/test/project-bundle.test.mjs`：能一起用的版本、功能带来的、放不到一起、包含自己、私有库；`registry-keep.test.mjs`：模板的内容和新版本 |
+| M01 | `project-plan.test.mjs`、`project-bundle.test.mjs`：组合包里的素材和模板放进项目、更新、克隆、拿走；与项目自己的并存；撞在一起时事先说 |
+| R01、P03 | 相同内容不发布；密钥和 `project.yaml` 不进模板 |
+| U02 | `components/studio/bundle-form.test.mjs`、`app/api/studio/bundle.test.mjs`；浏览器：`e2e/studio-bundles.mjs`，**还没有运行** |
+
+与规范或已有决定不同的：
+
+| 编号 | 矛盾 | 处理 |
+|---|---|---|
+| C-162 | M2-ADR-0031：依赖都放进 `.studio/resources/`。组合包里的素材因此没有用，模板永远不会放出来 | 改计划：素材放进 `assets/<简称>`，模板放进项目一次。以前加过这种组合包的项目，下次预览会看到这些文件 |
+| C-163 | M5-ADR-0073 第 6 条：项目已有的不能勾 | 能勾，用来存成组合包；勾上以后才加进项目的仍自动取消 |
+| C-164 | 规范第 7.1 节：模板有参数校验 | 没有参数；`template.yaml` 只有版本号，不读出更多 |
+
+NOT RUN：构建、浏览器、全量、截图，都等 GitHub；真实的 Studio。没有人试用过。

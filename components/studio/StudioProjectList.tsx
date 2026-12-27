@@ -7,6 +7,8 @@ import { FolderIcon, MoreIcon, PencilIcon, PinIcon, PinOffIcon, TrashIcon } from
 import { SidebarMenu, type SidebarMenuAnchor, type SidebarMenuItem } from "../SidebarMenu";
 import { Batches, ErrorText, KindIcon, LineForm, Notice, StateMessage, UpIcon, WarningIcon } from "./StudioParts";
 import type { OpenedResource } from "./StudioPanel";
+import { Parts } from "./StudioResource";
+import { Disclosure } from "./StudioTaskParts";
 import { asClientError, studioApi, StudioCallError, type ApplyAnswer, type BindRequest, type BindingOverview, type ClientError, type ReadyProject, type StudioPreview } from "./studio-client";
 import { forgetRun, type ApplyRun } from "./studio-runs";
 import { bindingRows, nameOf, removedKeys, typedFolder, type BindingRow } from "./studio-view";
@@ -37,6 +39,8 @@ interface Props {
   isChatRunning: boolean;
   onSessionReloaded: () => void;
 }
+/** More parts than this begin closed. */
+const MAX_OPEN_PARTS = 6;
 type Edit = { key: string; field: "range" | "mount"; initial: string };
 type Failure = { key: string; error: ClientError; yaml?: string };
 
@@ -100,9 +104,11 @@ export function StudioProjectList({ cwd, project, error, preview, previewError, 
   const itemsFor = (row: BindingRow): SidebarMenuItem[] => {
     const { key, binding: { range, updateMode, mount }, newer, isUnreadable } = row;
     const isPinned = updateMode === "pinned";
+    // It is used once, so there is nothing about its version that would change anything.
+    const isDone = row.binding.kind === "template" && row.binding.lockedVersion !== null;
     return [
       ...(newer ? [{ type: "item" as const, id: "update", label: t("studio.updateTo", { version: newer.version }), icon: <UpIcon size={13} />, onSelect: () => update(row) }] : []),
-      ...(isUnreadable ? [] : [
+      ...(isUnreadable || isDone ? [] : [
         { type: "item" as const, id: "pin", label: t(isPinned ? "studio.unpin" : "studio.pin"), icon: isPinned ? <PinOffIcon /> : <PinIcon />, onSelect: () => void bind(key, { isPinned: !isPinned }) },
         { type: "item" as const, id: "range", label: t("studio.range"), icon: <PencilIcon />, note: range, onSelect: () => startEdit({ key, field: "range", initial: range }) },
         ...(mount.mode === "managed-asset" ? [{ type: "item" as const, id: "mount", label: t("studio.folder"), icon: <FolderIcon />, note: mount.path, onSelect: () => startEdit({ key, field: "mount", initial: mount.path }) }] : []),
@@ -141,6 +147,11 @@ export function StudioProjectList({ cwd, project, error, preview, previewError, 
                 )}
                 <button type="button" className="studio-icon-button" data-studio-focus={`more:${row.key}`} title={t("sidebar.moreActions")} aria-label={`${t("sidebar.moreActions")}: ${row.name}`} aria-haspopup="menu" aria-expanded={menu?.row.key === row.key} onClick={(event) => openMenu(row, event)}><MoreIcon size={16} /></button>
               </div>
+              {row.binding.parts && row.binding.parts.length > 0 && (
+                <div className="studio-inside">
+                  <Disclosure label={t("studio.bundle.count", { count: row.binding.parts.length })} defaultOpen={row.binding.parts.length <= MAX_OPEN_PARTS}><Parts items={row.binding.parts} names={names} onOpen={onOpen} /></Disclosure>
+                </div>
+              )}
               {edit?.key === row.key ? (
                 <EditLine
                   key={`${edit.field}:${edit.initial}`} edit={edit} isBusy={busyKey === row.key} failure={failure?.key === row.key ? failure : null}
@@ -183,6 +194,7 @@ function RowMain({ row, onOpen }: { row: BindingRow; onOpen: Props["onOpen"] }) 
           {version && <span dir="ltr">{version}</span>}
           {binding.updateMode === "pinned" && <span className="studio-tag" title={t("studio.pinned")}><PinIcon size={11} label={t("studio.pinned")} /></span>}
           {isWaiting && <span className="studio-tag is-waiting">{t(binding.lockedVersion === null ? "studio.notApplied" : "studio.changesWaiting")}</span>}
+          {binding.kind === "template" && binding.lockedVersion !== null && !isWaiting && <span>{t("studio.template.yours")}</span>}
           {isUnreadable && <span className="studio-tag is-warning"><WarningIcon />{t("studio.unreadable")}</span>}
         </span>
       </span>

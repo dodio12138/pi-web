@@ -77,7 +77,7 @@ async function readSkill(root: string): Promise<Read> {
 }
 
 /** Empty when nothing of the text can be in a slug. A letter with an accent stays, without it. */
-const slugOf = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-/, "").slice(0, 64).replace(/-$/, "");
+export const slugOf = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-/, "").slice(0, 64).replace(/-$/, "");
 
 interface Described {
   kind?: ResourceKind;

@@ -7,17 +7,21 @@ import { DEFAULT_DECODE_LIMITS } from "#protocol/decode.ts";
 import { parseYamlDocument } from "#protocol/document.ts";
 import { StudioError } from "#protocol/errors.ts";
 import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
-import { formatResourceKey, type StudioId } from "#protocol/ids.ts";
-import type { ResourceKind } from "#protocol/manifest.ts";
+import { formatResourceKey, type ResourceKey, type StudioId } from "#protocol/ids.ts";
+import type { ResourceKind, ResourceManifest } from "#protocol/manifest.ts";
 import { assertOutsideAttempt } from "#protocol/person.ts";
 import type { Binding, ProjectManifest } from "#protocol/project.ts";
+import { bindingFor } from "#project/bindings.ts";
 import { hasPendingChange } from "#project/change-journal.ts";
 import { aboutFile, readProjectFiles } from "#project/files.ts";
 import { policyOf } from "#project/policy.ts";
-import { type Project, PROJECT_FILE, readProjects, realRoot } from "#registry/projects.ts";
-import { readCatalogSnapshot, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
+import { type Project, PROJECT_FILE, type Registration, createProject, readProjects, realRoot } from "#registry/projects.ts";
+import { type FoundResource, searchRegistry } from "#registry/registry-index.ts";
+import { readCatalogSnapshot, type CatalogMemory, type CatalogOptions, type SnapshotProblem } from "#registry/snapshot.ts";
+import { readSources } from "#registry/sources.ts";
 import { readStudio } from "#registry/studio.ts";
 import { RangeCache, newChoices } from "#resolver/domain.ts";
+import type { SnapshotRelease } from "#resolver/types.ts";
 
 export interface LocateOptions {
   studioRoot: string;
@@ -76,6 +80,56 @@ export async function listProjects(studioRoot: string): Promise<ListedProject[]>
   }));
 }
 
+/** What a release needs, or may bring along. */
+export interface NeededResource {
+  resource: ResourceKey;
+  /** Null when the project cannot read it. */
+  name: string | null;
+  kind: ResourceKind | null;
+  /** The one that is locked with it, or else the best one that it lets in. Null when there is none. */
+  version: string | null;
+}
+type ReleasesOf = ReadonlyMap<string, SnapshotRelease[]>;
+const bySnapshot = (releases: readonly SnapshotRelease[]): ReleasesOf => Map.groupBy(releases, ({ manifest: { identity } }) => formatResourceKey(identity) as string);
+
+function neededIn(release: ResourceManifest, project: ProjectManifest, releases: ReleasesOf): NeededResource[] {
+  const ranges = new RangeCache();
+  return release.dependencies.filter(({ type }) => type !== "conflict").map(({ target: { libraryId, resourceId }, range }) => {
+    const resource = { libraryId, resourceId };
+    const choices = newChoices({ sources: [], releases: releases.get(formatResourceKey(resource)) ?? [], policy: policyOf(project) }, project, resource);
+    const best = choices.find(({ version, exclusions }) => exclusions.length === 0 && ranges.matches(version, range));
+    const shown = (best ?? choices[0])?.manifest;
+    return { resource, name: shown?.metadata.name ?? null, kind: shown?.kind ?? null, version: best?.version ?? null };
+  });
+}
+
+/** What this release needs, as the project would get it today. */
+export async function readNeeds({ studioRoot, store, projectId, directory, memory }: CatalogOptions & LocateOptions & { projectId: StudioId<"project">; memory?: CatalogMemory }, release: ResourceManifest): Promise<NeededResource[]> {
+  if (release.dependencies.length === 0) return [];
+  const { manifest } = await readProjectFiles(studioRoot, projectId, directory);
+  const { snapshot } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId, memory });
+  return neededIn(release, manifest, bySnapshot(snapshot.releases));
+}
+
+/** The templates that a project which is made now could begin with: it can read what all can, and nothing else. */
+export async function listTemplates({ studioRoot, store }: CatalogOptions): Promise<FoundResource[]> {
+  const libraries = [...new Set((await readSources(studioRoot)).filter(({ type }) => type === "local").map(({ libraryId }) => libraryId))];
+  return (await searchRegistry({ studioRoot, store, libraries, kind: "template" })).resources;
+}
+
+/**
+ * `createProject()` with this template bound from the beginning, in the one
+ * file that makes the folder a project: there is no moment with one and
+ * without the other. Its files come with the first plan that is applied.
+ */
+export async function createProjectFrom({ studioRoot, store, root, name, template }: CatalogOptions & { root: string; name: string; template: ResourceKey }): Promise<Registration & { manifest: ProjectManifest }> {
+  if (!(await listTemplates({ studioRoot, store })).some((found) => formatResourceKey(found) === formatResourceKey(template))) throw new StudioError("NOT_FOUND_OR_DENIED", {});
+  return createProject({ studioRoot, root, name, async bindingsFor(manifest) {
+    const { snapshot } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId: null });
+    return [bindingFor({ ...snapshot, releases: bySnapshot(snapshot.releases).get(formatResourceKey(template)) ?? [] }, manifest, { target: template }).binding];
+  } });
+}
+
 export interface BindingOverview extends Binding {
   /** Null when the project cannot read the resource, or no longer. */
   slug: string | null;
@@ -90,6 +144,8 @@ export interface BindingOverview extends Binding {
   newer: { version: string; isInRange: boolean } | null;
   /** Of the locked release, or else of the best one; null when neither can be read. */
   isLicenseUnknown: boolean | null;
+  /** Only of a bundle. */
+  parts?: NeededResource[];
 }
 export interface ProjectOverview {
   hasLock: boolean;
@@ -111,7 +167,7 @@ const isInterrupted = (root: string) => hasPendingChange(root).catch((error: unk
 export async function readProjectOverview({ studioRoot, store, projectId, directory }: CatalogOptions & LocateOptions & { projectId: StudioId<"project"> }): Promise<ProjectOverview> {
   const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId, directory);
   const { snapshot, problems } = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId });
-  const releases = Map.groupBy(snapshot.releases, ({ manifest: { identity } }) => formatResourceKey(identity));
+  const releases = bySnapshot(snapshot.releases);
   const ranges = new RangeCache();
   const bindings = manifest.bindings.map((binding): BindingOverview => {
     const key = formatResourceKey(binding.target);
@@ -123,10 +179,16 @@ export async function readProjectOverview({ studioRoot, store, projectId, direct
     const best = choices.find(({ exclusions }) => exclusions.length === 0);
     const used = locked ? choices.find(({ revisionDigest }) => revisionDigest === locked.revisionDigest) : best;
     const shown = used ?? choices[0];
+    const partsOf = (bundle: ResourceManifest) => {
+      const parts = neededIn(bundle, manifest, releases);
+      if (!locked) return parts.filter(({ resource }) => bundle.dependencies.some(({ type, target }) => type === "required" && formatResourceKey(target) === formatResourceKey(resource)));
+      const versions = new Map(locked.dependencies.map(({ targetInstanceId }) => lock!.instances.find((instance) => instance.instanceId === targetInstanceId)!).map((instance) => [formatResourceKey(instance) as string, instance.version]));
+      return parts.flatMap((part) => { const version = versions.get(formatResourceKey(part.resource)); return version ? [{ ...part, version }] : []; });
+    };
     return {
       ...binding, slug: shown?.manifest.identity.slug ?? null, name: shown?.manifest.metadata.name ?? null, kind: shown?.manifest.kind ?? null, lockedVersion: locked?.version ?? null, bestVersion: best?.version ?? null,
       newer: locked && best && semver.gt(best.version, locked.version) ? { version: best.version, isInRange: ranges.matches(best.version, binding.range) } : null,
-      isLicenseUnknown: used ? used.manifest.license.status === "unknown" : null,
+      isLicenseUnknown: used ? used.manifest.license.status === "unknown" : null, ...(shown?.manifest.kind === "bundle" ? { parts: partsOf(shown.manifest) } : {}),
     };
   });
   return { hasLock: lock !== null, isInterrupted: await isInterrupted(project.root), bindings, problems };

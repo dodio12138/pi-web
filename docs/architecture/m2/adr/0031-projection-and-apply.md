@@ -22,7 +22,7 @@
 |---|---|---|
 | `managed-asset` 绑定的资源 | 整棵树放在 `mount.path` 之下 | Studio：以后更新、删除 |
 | `seed` 绑定的模板 | 模板的 `files/` 之下的文件，放在 `mount.path`，没有就是项目根目录 | 第一次应用之后归项目：不改、不重建、不删除 |
-| 锁中其余的一切，包括依赖 | `.studio/resources/<slug>-<版本>-<revision 摘要的前 12 位>/`，整棵树，文件只读 | Studio：不再改变 |
+| 锁中其余的一切，包括依赖；组合包里的素材和模板除外（[M6-ADR-0078](../../m6/adr/0078-bundles-and-templates-on-the-screen.md)） | `.studio/resources/<slug>-<版本>-<revision 摘要的前 12 位>/`，整棵树，文件只读 | Studio：不再改变 |
 
 1. 资源的绑定都有 `mount` 时，不再另放一份；有一个绑定是 `agent-only`，就也放一份。
 2. 资源目录在 `.studio/staging/resources/` 中建好，改一次名就位，所以有这个名字的就是完整的。一代（generation）只是一份清单，没有变的发布不再复制，路径也不变。

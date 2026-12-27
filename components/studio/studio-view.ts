@@ -17,7 +17,7 @@ const detailsOf = ({ details }: ClientError) => (details ?? {}) as { reason?: st
 export type StudioText = { text: string; /** Studio's own words, where they say more than `text`. */ detail?: string };
 
 /** Codes whose text says all there is to say. The others also show Studio's message, which names versions, files or places. */
-const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "mount.collision", "range.notNodeSemver", "bindings.handWritten", "CANCELLED", "session.changed", "note.changed", "note.cycle", "note.tooLong",
+const COMPLETE = new Set(["NETWORK", "busy", "unreachable", "storageFull", "PLAN_STALE", "RECOVERY_REQUIRED", "NOT_FOUND_OR_DENIED", "path", "mount.collision", "bundle.private", "bundle.inItself", "range.notNodeSemver", "bindings.handWritten", "CANCELLED", "session.changed", "note.changed", "note.cycle", "note.tooLong",
   "project.elsewhere", "task.changed", "task.notInReview", "result.another", "workflow.changed", "workflow.notAgain", "approval.anotherOperation", "approval.late", "approval.refused", "repository.none", "repository.noCommit", "repository.projectNotCommitted", "repository.notLocked", "start.elsewhere", "start.model", "start.credentials", "start.room", "releaseDigest", "version.notHigher"]);
 const ERROR_KEYS: Record<string, MessageKey> = {
   NETWORK: "studio.error.network",
@@ -46,6 +46,8 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "file.text": "studio.error.notText",
   path: "studio.error.path",
   "mount.collision": "studio.error.samePlace",
+  "bundle.private": "studio.bundle.private",
+  "bundle.inItself": "studio.bundle.inItself",
   "range.notNodeSemver": "studio.error.range",
   "bindings.handWritten": "studio.error.handWritten",
   "project.elsewhere": "studio.task.elsewhere",
@@ -148,7 +150,8 @@ export function bindingRows(bindings: readonly BindingOverview[], preview: Studi
     return {
       key, binding, name: nameOf(key, names), version: binding.lockedVersion ?? next.get(key) ?? binding.bestVersion,
       isWaiting: waiting.has(key), isUnreadable: binding.slug === null,
-      newer: binding.updateMode === "pinned" ? null : binding.newer,
+      // A template is used once: a newer one would change no file.
+      newer: binding.updateMode === "pinned" || binding.kind === "template" ? null : binding.newer,
     };
   });
 }

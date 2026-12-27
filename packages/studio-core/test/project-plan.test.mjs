@@ -94,6 +94,39 @@ test("ST-203: a mounted resource goes into the project, and every other one whol
   assert.match(directory, /^\.studio\/resources\/guide-1\.0\.0-a{188}-[0-9a-f]{12}$/);
 });
 
+test("ST-606: the assets and templates of a bundle go into the project, once, and by the rules of any other", () => {
+  const kit = { kind: "bundle", mode: "agent-only", files: { "bundle.yaml": "x" } };
+  const part = (spec) => ({ ...spec, isDependency: true });
+  const of = (resources, more) => planInput({ resources: { kit, ...resources }, ...more });
+  const hero = part(asset({ a: "new", b: "new" }));
+  const input = of({ hero, base: part(template({ "m.gd": "m" })), guide: part({ files: { "SKILL.md": "x" } }) });
+  const plan = planFor(input);
+  assert.deepEqual(outcomes(plan), { "assets/hero/a": "create", "assets/hero/b": "create", "m.gd": "create" });
+  assert.deepEqual(plan.directories.map(({ directory }) => directory.split("/")[2].split("-")[0]), ["guide", "kit"], "and not a second time where only agents look");
+  assert.deepEqual(projectionOf(input, wantedOf(input)).receipts.map(({ path, bindingId: by, ownership, mountPath }) => [path, by === bindingId("kit"), ownership, mountPath]), [["assets/hero/a", true, "managed", "assets/hero"], ["assets/hero/b", true, "managed", "assets/hero"], ["m.gd", true, "owned", null]]);
+
+  // What a person kept of an asset is no template's file, and the other way round.
+  const receipts = { "assets/hero/a": ["old", "kit", "owned", "assets/hero"], "assets/hero/b": ["old", "kit", "managed", "assets/hero"], "m.gd": ["m", "kit", "owned", null] };
+  const base = { base: part(template({ "m.gd": "m2", "n.gd": "n" }, { version: "2.0.0" })) };
+  const later = planFor(of({ hero, ...base }, { before: { kit, hero, base: part(template({ "m.gd": "m" })) }, receipts }), { "assets/hero/a": "mine", "assets/hero/b": "old", "m.gd": "mine" });
+  assert.deepEqual([outcomes(later), later.notes.map(({ code }) => code).sort()], [{ "assets/hero/b": "replace" }, ["keptFileOutdated", "templateNotReapplied"]]);
+  // The asset has left the bundle: what was kept of it is forgotten, and not taken for a template's.
+  assert.deepEqual(pathsIn(of(base, { before: { kit, hero, ...base }, receipts })), ["owned m.gd"]);
+  // Another template that comes with a new version of the bundle has its first time then. A file of long ago is only in its way.
+  const more = of({ ...base, second: part(template({ "m.gd": "s", "s.gd": "s" })) }, { before: { kit, ...base }, receipts: { "m.gd": ["m", "kit", "owned", null] } });
+  assert.deepEqual(outcomes(planFor(more, { "m.gd": "mine" })), { "m.gd": "file.exists", "s.gd": "create" });
+  // Without the lock the receipts still say that it was applied.
+  assert.deepEqual(outcomes(planFor((() => { const one = of({ base: part(template({ "m.gd": "m" })) }, { receipts: {} }); one.projection.receipts = projectionOf(one, wantedOf(one)).receipts; return one; })(), {})), {});
+
+  // What the project binds itself goes where that says, also when that is nowhere among its files.
+  const own = planInput({ resources: { kit, hero: asset({ a: "new" }, { at: "art" }) } });
+  const heroId = own.lock.instances.find(({ instanceId }) => own.releases.get(instanceId).manifest.kind === "asset").instanceId;
+  own.lock.instances.find(({ instanceId }) => instanceId !== heroId).dependencies = [{ targetInstanceId: heroId, range: "*", type: "required" }];
+  assert.deepEqual(outcomes(planFor(own)), { "art/a": "create" });
+  own.manifest.bindings.find(({ bindingId: id }) => id === bindingId("hero")).mount = { mode: "agent-only" };
+  assert.deepEqual(outcomes(planFor(own)), {});
+});
+
 test("ST-203: files that cannot all be there are refused, whatever is there now", () => {
   const two = (first, second) => ({ one: asset(first, { at: "x" }), two: asset(second, { at: "x" }) });
   const cases = {

@@ -12,15 +12,16 @@ import { refusedNameRule } from "#protocol/file-names.ts";
 import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
 import { createId, type ResourceKey, type StudioId } from "#protocol/ids.ts";
 import type { ReleaseRecord, ResourceKind, ResourceManifest, TreeEntry } from "#protocol/manifest.ts";
-import { assertRelativePath } from "#protocol/path.ts";
+import { assertRelativePath, foldPath } from "#protocol/path.ts";
 import { assertOutsideAttempt } from "#protocol/person.ts";
 import { digestOf } from "#protocol/sha256.ts";
 import { readDocument, readTree, type ContentStore } from "#registry/content-store.ts";
 import { DEFAULT_DRAFT_LIMITS, DRAFT_MANIFEST, readDraftFiles, type Finding } from "#registry/draft-files.ts";
-import { MAIN_ENTRY, parseDraftManifest, validateDraft } from "#registry/draft.ts";
+import { type GivenDraft, type Layout, MAIN_ENTRY, madeEntries, parseDraftManifest, pathIn, validateDraft } from "#registry/draft.ts";
 import { readableLibraries } from "#registry/grants.ts";
 import { readResource, type ReleaseState } from "#registry/lifecycle.ts";
 import { type FrontMatter, describeFiles, skillWords } from "#registry/new-draft.ts";
+import { LOCK_FILE, PROJECT_FILE } from "#registry/projects.ts";
 import { publishDraft } from "#registry/publish.ts";
 import { readCatalog, readManifest } from "#registry/snapshot.ts";
 import { ownSource, ownSources, readSources, type Source } from "#registry/sources.ts";
@@ -30,6 +31,21 @@ import type { OwnWords } from "#registry/text-scan.ts";
 export const LARGE_FILE_BYTES = 20 * 1024 * 1024;
 /** Where a release of a task's result says which one it was. */
 export const ORIGIN = "dev.pi-web.studio/origin";
+
+/** What files can be made into from here. The other two kinds have none of their own. */
+const KEPT_KINDS: readonly ResourceKind[] = ["skill", "knowledge", "asset", "template"];
+/**
+ * What Studio writes into template.yaml and bundle.yaml. It is there because a
+ * package of these kinds begins with it. All that is known of the package stands
+ * in its manifest, and nothing reads more out of this file (M6-ADR-0078).
+ */
+const OWN_ENTRY = Buffer.from("schemaVersion: 1\n");
+/** `within`: of a template, the folder of a project that its files stand in. */
+export const layoutOf = (kind: ResourceKind, within = ""): Layout => ({
+  into: kind === "template" ? ["files", within].filter((part) => part !== "").join("/") : "",
+  made: new Map(kind === "template" || kind === "bundle" ? [[MAIN_ENTRY[kind]!, OWN_ENTRY]] : []),
+});
+const isProjectsOwn = (path: string) => [PROJECT_FILE, LOCK_FILE].includes(foldPath(path.split("/")[0]));
 
 /** The files, and what is known about where they come from. The caller has looked into Git. */
 export interface FilesFrom {
@@ -80,6 +96,10 @@ export interface FilesLook {
   base: string;
   /** What could be read. */
   entries: readonly TreeEntry[];
+  /** Those that say how this very project is put together. No template has them. */
+  projectFiles: string[];
+  /** Were it a template: the folder that its files stand in in a project, which is the common one or "". */
+  within: string;
   /** Against the release before. */
   changes: Record<string, "added" | "changed">;
   gone: string[];
@@ -147,9 +167,9 @@ async function ownManifest(directory: string, picked: readonly string[]): Promis
   }
 }
 
-const highest = (releases: readonly ReleaseState[]) => releases.reduce<ReleaseState | null>((best, one) => (best && semver.gt(best.entry.record.version, one.entry.record.version) ? best : one), null);
+export const highest = (releases: readonly ReleaseState[]) => releases.reduce<ReleaseState | null>((best, one) => (best && semver.gt(best.entry.record.version, one.entry.record.version) ? best : one), null);
 /** What may publish there for this project. */
-const sourceFor = (sources: readonly Source[], libraryId: string, projectId: string) =>
+export const sourceFor = (sources: readonly Source[], libraryId: string, projectId: string) =>
   sources.find((source) => source.libraryId === libraryId && source.allow.includes("publish") && (source.type === "local" || source.projectId === projectId));
 
 export const wordsOf = ({ kind, version, metadata: { name, description }, identity: { slug }, entrypoints, license }: Omit<ResourceManifest, "treeDigest">): KeepWords => ({
@@ -163,6 +183,14 @@ const mainKey = (kind: ResourceKind, entrypoints: Record<string, string> = {}): 
 const contentOf = (manifest: ResourceManifest) => digestOf(canonicalBytes({ ...without(manifest, "version", "provenance"), extensions: without(manifest.extensions ?? {}, ORIGIN) }));
 const without = (record: object, ...names: string[]) => Object.fromEntries(Object.entries(record).filter(([name]) => !names.includes(name)));
 const isSame = (one: unknown, other: unknown) => digestOf(canonicalBytes(one)) === digestOf(canonicalBytes(other));
+
+/** The words of a release, with its paths as they are in the folder that the files are from. */
+function wordsIn(manifest: ResourceManifest, layout: Layout): KeepWords {
+  const words = wordsOf(manifest);
+  return { ...words, licenseFile: words.licenseFile && pathOutOf(layout, words.licenseFile) };
+}
+/** Null for what does not stand below the folder that the files went into. */
+const pathOutOf = ({ into }: Layout, path: string) => (into === "" ? path : path.startsWith(`${into}/`) ? path.slice(into.length + 1) : null);
 
 interface Plan {
   directory: string;
@@ -189,7 +217,7 @@ async function madeOf({ studioRoot, store, from }: LookOptions): Promise<Resourc
 }
 
 /** What a new release takes from the one before it, or from resource.yaml, without a person having a word in it here. */
-function restOf(before: ResourceManifest | null): Plan["rest"] {
+export function restOf(before: ResourceManifest | null): Plan["rest"] {
   const main = before && mainKey(before.kind, before.entrypoints);
   const { metadata, dependencies = [], permissionsRequested = [], environment, license, provenance, extensions } = before ?? {};
   const kept = without(extensions ?? {}, ORIGIN);
@@ -265,14 +293,20 @@ export async function lookAtFiles(options: LookOptions): Promise<FilesLook> {
 
   const files = new Set(read.flatMap(({ type, path }) => (type === "file" ? [path] : [])));
   const said = await describeFiles(directory, [...files].filter((path) => !path.includes("/")), base === "" ? from.folder : base.slice(base.lastIndexOf("/") + 1));
-  const before = own ? wordsOf(own) : last ? wordsOf(last.manifest) : null;
+  const tree = last ? (await readTree(store, last.manifest.treeDigest)).entries : [];
+  // As the last one was made; or else a folder that was picked is the template, and files stay in theirs.
+  const within = last?.manifest.kind === "template" ? base !== "" && tree.every(({ path }) => !path.startsWith("files/") || path.startsWith(`files/${base}/`)) ? base : "" : from.paths.length === 1 && from.paths[0] === base ? "" : base;
+  const layout = layoutOf(last?.manifest.kind ?? "asset", within);
+  const lastWords = last && wordsIn(last.manifest, layout);
+  const before = own ? wordsOf(own) : lastWords;
   const kind = last?.manifest.kind ?? before?.kind ?? said.kind ?? null;
   const [only, ...more] = files;
   const isEntry = (path: string) => files.has(path) || [...files].some((file) => file.startsWith(`${path}/`));
   // Of a single file nobody has to say which one it begins with.
   const entry = before && isEntry(before.entry) ? before.entry : kind && MAIN_ENTRY[kind] || (files.has("index.md") ? "index.md" : more.length === 0 ? only ?? null : null);
 
-  const old = new Map(last ? (await readTree(store, last.manifest.treeDigest)).entries.map((one) => [one.path, one]) : []);
+  const old = new Map(tree.flatMap((one) => { const path = pathOutOf(layout, one.path); return path === null ? [] : [[path, { ...one, path }]]; }));
+  const isMadeOtherwise = !isSame(tree.filter(({ path }) => pathOutOf(layout, path) === null), madeEntries(layout));
   const changes: FilesLook["changes"] = {};
   if (last) for (const one of read) if (!old.has(one.path)) changes[one.path] = "added"; else if (!isSame(old.get(one.path), one)) changes[one.path] = "changed";
   const there = new Set([...read, ...problems].map(({ path }) => path));
@@ -283,21 +317,22 @@ export async function lookAtFiles(options: LookOptions): Promise<FilesLook> {
   const saidBefore = await skillBefore(store, old.get("SKILL.md"));
   const follow = (name: "name" | "description" | "license", now: string | undefined) => {
     if (own || !last) return before?.[name] || now;
-    const said = wordsOf(last.manifest)[name];
+    const said = lastWords![name];
     return now !== undefined && said === saidBefore[name] ? now : said;
   };
   return {
     base, entries: read, changes, gone, problems: [...plan.problems, ...problems], leftOut: exclusions.filter(({ rule }) => rule !== "exclude.manifestSource"),
+    projectFiles: read.flatMap(({ path }) => (isProjectsOwn(path) ? [path] : [])), within,
     // Of SKILL.md: why something that it says about itself was not taken.
     remarks: [...said.problems.filter(({ rule }) => rule !== "frontMatter.missing"), ...remarks, ...read.flatMap((one) => (one.type === "file" && one.sizeBytes > LARGE_FILE_BYTES ? [{ path: one.path, rule: "file.large" }] : []))],
     words: {
-      // Only these three can be published from here.
-      kind: kind && (["skill", "knowledge", "asset"] as ResourceKind[]).includes(kind) ? kind : null, entry,
+      // A folder with a template.yaml is laid out as a package already, and not as a project: whether it is to be one all the same, only a person can say.
+      kind: kind && KEPT_KINDS.includes(kind) && (kind !== "template" || last) ? kind : null, entry,
       name: follow("name", last ? said.said.name : said.name) ?? null, description: follow("description", said.description) || null,
       slug: before?.slug ?? (said.slug || null), version: next ? isOtherShape ? next.minor : next.patch : own?.version ?? "1.0.0",
       license: follow("license", said.license.expression) ?? "", licenseFile: said.license.file ?? (before?.licenseFile && files.has(before.licenseFile) ? before.licenseFile : null),
     },
-    next, target, last: last && { key: { libraryId: last.record.libraryId, resourceId: last.record.resourceId }, words: wordsOf(last.manifest), isOtherwise: !isSame(restOf(last.manifest), rest), isFound: last.isFound },
+    next, target, last: last && { key: { libraryId: last.record.libraryId, resourceId: last.record.resourceId }, words: lastWords!, isOtherwise: isMadeOtherwise || !isSame(restOf(last.manifest), rest), isFound: last.isFound },
     carried: { dependencies: rest.carried.dependencies!, permissionsRequested: rest.carried.permissionsRequested! },
     commit: from.commit, uncommitted: uncommittedIn(from, base, read), basis: basisOf(plan, from),
   };
@@ -313,6 +348,8 @@ export interface PublishFilesOptions extends Omit<LookOptions, "resource" | "own
   entries: readonly TreeEntry[];
   /** Of the look. */
   basis: string;
+  /** Of a template: the folder of a project that its files are to stand in: the common one of the look, or "". */
+  within?: string;
 }
 export interface KeptRelease {
   /** `unchanged`: this was published before, by this very request or because nothing is new. */
@@ -329,10 +366,13 @@ const stale = (what: string) => new StudioError("PLAN_STALE", { changed: ["files
  */
 export async function publishFiles(options: PublishFilesOptions): Promise<KeptRelease> {
   assertOutsideAttempt();
-  const { studioRoot, store, from, target, isNew, words, entries, basis } = options;
-  const tree = createTreeManifest([...entries]);
+  const { studioRoot, store, from, target, isNew, entries, basis, within = "" } = options;
+  const layout = layoutOf(options.words.kind, within);
+  const words = { ...options.words, licenseFile: options.words.licenseFile && pathIn(layout, options.words.licenseFile) };
+  if (options.words.kind === "template" && within === "" && entries.some(({ path }) => isProjectsOwn(path))) throw invalid([{ pointer: "/entries", rule: "template.projectFile" }], "Files");
+  const tree = createTreeManifest([...entries.map((entry) => ({ ...entry, path: pathIn(layout, entry.path) })), ...madeEntries(layout)]);
   const digest = treeDigest(tree);
-  if (!tree.entries.some(({ type }) => type === "file")) throw invalid([{ pointer: "/entries", rule: "paths.none" }], "Files");
+  if (!entries.some(({ type }) => type === "file")) throw invalid([{ pointer: "/entries", rule: "paths.none" }], "Files");
   for (const name of ["name", "description"] as const) if (words[name].trim() === "") throw invalid([{ pointer: `/words/${name}`, rule: "text.blank" }], "Words");
   const libraryId = target.libraryId ?? ownSources(await readSources(studioRoot))[0]?.libraryId;
   if (libraryId) {
@@ -355,21 +395,29 @@ export async function publishFiles(options: PublishFilesOptions): Promise<KeptRe
   // As the look said it: nothing of a new resource is settled there but what its own resource.yaml says.
   const seen = isNew && plan.own?.identity.resourceId === target.resourceId ? { ...plan, target: { ...plan.target, resourceId: target.resourceId } } : plan;
   if (basisOf(seen, from) !== basis) throw stale("Something else that would be published has changed.");
+  if (within !== "" && within !== plan.base) throw invalid([{ pointer: "/within", rule: "path.otherFolder" }], "Files");
   const paths = new Set(tree.entries.map(({ path }) => path));
-  const given = (library: StudioId<"library">) => ({
-    paths: [...paths], treeDigest: digest,
+  const given = (library: StudioId<"library">): GivenDraft => ({
+    paths: entries.map(({ path }) => path), layout, treeDigest: digest,
     manifest: manifestOf(plan, from, commit, { libraryId: library, resourceId: target.resourceId }, words, (path) => paths.has(path) || [...paths].some((file) => file.startsWith(`${path}/`))),
   });
   if (plan.last && contentOf(plan.last.manifest) === contentOf({ ...given(plan.last.record.libraryId).manifest, treeDigest: digest })) return { status: "unchanged", record: plan.last.record };
 
-  let source = libraryId && sourceFor(await readSources(studioRoot), libraryId, from.projectId);
+  return publishGiven({ studioRoot, store, projectId: from.projectId, libraryId, directory: plan.directory, given });
+}
+
+/** Publishes to this library, or to the person's own, which is made for the first one. */
+export async function publishGiven({ studioRoot, store, projectId, libraryId, directory, given }: Pick<LookOptions, "studioRoot" | "store"> & {
+  projectId: StudioId<"project">; libraryId: StudioId<"library"> | undefined; directory: string; given: (libraryId: StudioId<"library">) => GivenDraft;
+}): Promise<KeptRelease> {
+  let source = libraryId && sourceFor(await readSources(studioRoot), libraryId, projectId);
   if (libraryId && !source) throw new StudioError("PERMISSION_DENIED", { reason: "policy" }, { message: "Nothing is published to this library from here." });
   if (!source) {
     // A library that would then be empty is not made.
-    const report = await validateDraft(plan.directory, {}, given(createId("library")));
+    const report = await validateDraft(directory, {}, given(createId("library")));
     if (!report.ok) throw report.error;
     source = await ownSource(studioRoot);
   }
-  const { status, record } = await publishDraft({ draft: plan.directory, studioRoot, store, sourceId: source.sourceId, given: given(source.libraryId) });
+  const { status, record } = await publishDraft({ draft: directory, studioRoot, store, sourceId: source.sourceId, given: given(source.libraryId) });
   return { status: status === "published" ? "published" : "unchanged", record };
 }

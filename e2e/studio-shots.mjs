@@ -59,6 +59,12 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
     const first = join(place, "shots", name, "新文件夹");
     mkdirSync(first);
     writeSession(agentDir, `first-${name}`, first);
+    const kit = join(place, "shots", name, "码头");
+    put(kit, { "project.godot": "[application]\n", "场景/码头.gd": "extends Node\n", "场景/灯.gd": "extends Node\n" });
+    writeSession(agentDir, `kit-${name}`, kit);
+    const start = join(place, "shots", name, "新游戏");
+    mkdirSync(start);
+    writeSession(agentDir, `start-${name}`, start);
   }
   // One asks, one is at work, one was never opened, and one is not there any more.
   const begun = [];
@@ -117,6 +123,56 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       if (width < 500) await page.getByRole("button", { name: "显示侧边栏" }).filter({ visible: true }).first().click();
       await page.getByRole("button", { name: "设置", exact: true }).filter({ visible: true }).first().click();
       if (width < 500) await page.getByRole("dialog", { name: "设置", exact: true }).getByRole("button", { name: "常规" }).first().click();
+    };
+    /** Several as one, files as a template, and what both look like in a project. */
+    const together = async (names) => {
+      const publish = panel.locator('[data-studio-focus="put-publish"][aria-disabled="false"]').filter({ visible: true });
+      const say = (label, text) => panel.getByLabel(label, { exact: true }).filter({ visible: true }).fill(text);
+      await send("project", "POST", { cwd: join(place, "shots", name, "码头"), action: "create", name: "码头" });
+      await open(`kit-${name}`);
+      await view(1);
+      for (const one of ["painter", "waves", "harbour"]) await tick(names[one]).click();
+      await button("下一步").click();
+      await button("存成组合包…").click();
+      await say("名称", "港口全套");
+      await say("做什么用", "船、海浪和码头，一次带齐。");
+      await publish.waitFor();
+      await shot("a-bundle");
+      await publish.click();
+      await button("加入项目").click();
+      await button("已在项目中").waitFor();
+      await shot("page-of-a-bundle");
+      await button("更改").click();
+      await tick(names.harbour).click();
+      await tick(names.lamps).click();
+      await shot("choosing-its-parts");
+      await button("下一步").click();
+      await publish.waitFor();
+      await shot("its-next-version");
+      await button("丢掉").click();
+
+      await button("放进资源库…").click();
+      for (const one of ["场景", "project.godot", "project.yaml"]) await tick(one).click();
+      await button("下一步").click();
+      await button("模板").click();
+      await say("名称", "码头开局");
+      await say("做什么用", "一个场景和两盏灯。");
+      await publish.waitFor();
+      await shot("a-template");
+      await publish.click();
+      await button("加入项目").waitFor();
+      await open(`start-${name}`);
+      await panel.getByRole("combobox", { name: "模板", exact: true }).selectOption({ label: "码头开局" });
+      await shot("beginning-with-a-template");
+      await button("设为项目").click();
+      await panel.locator('.studio-apply[aria-disabled="false"]').click();
+      await button("都已就位").waitFor();
+      await view(1);
+      await button("加入项目: 港口全套").click();
+      await button("已在项目中: 港口全套").waitFor();
+      await view(0);
+      await panel.locator(".studio-inside").filter({ visible: true }).waitFor();
+      await shot("both-in-a-project");
     };
     /** The row of the backups in each of its states. Some last too short to be seen, so what the server would say is made up here. */
     const backups = async () => {
@@ -267,6 +323,8 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       await panel.locator('[data-studio-focus="select-add"][aria-disabled="false"]').click();
       await button("应用").waitFor();
       await shot("preview-of-them");
+
+      await together(names).catch((error) => { console.warn(`Pictures, ${name}, bundles: ${error.message}`); });
 
       await firstSteps().catch(async (error) => {
         console.warn(`Pictures, ${name}, first steps: ${error.message}`);

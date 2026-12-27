@@ -2,12 +2,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
-import { binding, key, trial } from "./__fixtures__/previews.mjs";
+import { binding, key, target, trial } from "./__fixtures__/previews.mjs";
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const React = await jiti.import("react");
 const { createRoot } = await jiti.import("react-dom/client");
-const { useSelection } = await jiti.import("./useSelection.ts");
+const { NOT_READ, useSelection } = await jiti.import("./useSelection.ts");
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 /** The hook in a page of its own, with the pauses and the answers in the hands of the test. */
@@ -99,6 +99,22 @@ test("ST-503: a choice outlives the page, is looked at again on coming back, and
   await page.asked.at(-1).answer(200, trial());
   await page.show({ bindings: [binding(1, { range: "^2.0.0" })] });
   assert.equal(page.now().isPending, true);
+});
+
+test("ST-606: what the project has already can be chosen for a bundle, and stays chosen when the page has read the project again", async (t) => {
+  const page = await mounted(t);
+  await page.show({ bindings: NOT_READ });
+  await page.act((now) => { now.toggle(key(1), found(1)); now.toggle(key(2), found(2)); });
+  await page.reload();
+  await page.show({ bindings: [binding(1)] });
+  assert.deepEqual(page.keys(), [key(1), key(2)]);
+  await page.show({ bindings: [binding(1)] });
+  assert.deepEqual(page.keys(), [key(1), key(2)], "the same once more");
+  await page.show({ bindings: [binding(1), binding(2)] });
+  assert.deepEqual(page.keys(), [key(1)], "added meanwhile, so it has got what it was chosen for");
+  await page.settle();
+  await page.asked.at(-1).answer(200, trial({ digest: null, present: [target(1)] }));
+  assert.deepEqual([page.now().isPending, page.now().canAdd], [false, false]);
 });
 
 test("ST-503: adding sends the digest that was shown, and what was not added stays chosen", async (t) => {

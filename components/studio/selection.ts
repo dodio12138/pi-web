@@ -12,7 +12,7 @@ export interface Chosen {
   slug: string;
   /** Features that the person has switched on. */
   features: string[];
-  /** Where an asset goes, if the person has said so. */
+  /** Where an asset or a template goes, if the person has said so. */
   folder: string | null;
 }
 /** By key, in the order in which they were chosen. */
@@ -32,46 +32,52 @@ export function changeChosen(selection: Selection, key: string, change: Partial<
   const known = selection.get(key);
   return known ? new Map(selection).set(key, { ...known, ...change }) : selection;
 }
-/** Without what the project has by now. The very same when that is none of them. */
-export function withoutBound(selection: Selection, bindings: readonly Pick<BindingOverview, "target">[]): Selection {
-  const bound = new Set(bindings.map(({ target }) => keyOf(target)));
+/**
+ * Without what the project has got since `before`. What it had already may be
+ * chosen all the same, for a bundle (M6-ADR-0078). The very same when that is none of them.
+ */
+export function withoutBound(selection: Selection, bindings: readonly Pick<BindingOverview, "target">[], before: readonly Pick<BindingOverview, "target">[] = []): Selection {
+  const had = new Set(before.map(({ target }) => keyOf(target)));
+  const bound = new Set(bindings.map(({ target }) => keyOf(target)).filter((key) => !had.has(key)));
   const left = [...selection].filter(([key]) => !bound.has(key));
   return left.length === selection.size ? selection : new Map(left);
 }
 
-/** Where each chosen asset goes: as the person said, or into a folder that nothing else here has. */
+/** Where each chosen asset goes: as the person said, or into a folder that nothing else here has. A template goes into the project itself, which is "", unless they said otherwise. */
 export function foldersOf(selection: Selection, bindings: readonly Pick<BindingOverview, "mount">[]): Map<string, string> {
+  const templates = [...selection].filter(([, { kind }]) => kind === "template").map(([key, { folder }]) => [key, folder ?? ""] as const);
   const assets = [...selection].filter(([, { kind }]) => kind === "asset");
   const said = assets.flatMap(([, { folder }]) => folder ?? []);
   // On some disks two names that differ in case only are one.
   const taken = new Set([...bindings.flatMap(({ mount }) => (mount.mode === "managed-asset" ? [mount.path] : [])), ...said].map((path) => path.toLowerCase()));
-  return new Map(assets.map(([key, { folder, slug }]) => {
-    if (folder !== null) return [key, folder];
+  return new Map([...templates, ...assets.map(([key, { folder, slug }]) => {
+    if (folder !== null) return [key, folder] as const;
     let path = suggestedFolder(slug);
     for (let count = 2; taken.has(path.toLowerCase()); count += 1) path = `${suggestedFolder(slug)}-${count}`;
     taken.add(path.toLowerCase());
-    return [key, path];
-  }));
+    return [key, path] as const;
+  })]);
 }
 export const requestOf = (selection: Selection, folders: ReadonlyMap<string, string>): SelectRequest["selected"] => [...selection].map(([resource, { features }]) => {
   const mountPath = folders.get(resource);
-  return { resource, ...(features.length > 0 ? { features } : {}), ...(mountPath === undefined ? {} : { mountPath }) };
+  return { resource, ...(features.length > 0 ? { features } : {}), ...(mountPath ? { mountPath } : {}) };
 });
 
 // Studio's answer
 
 /**
  * `fits`: all of it can be added. `clash`: it is proved that it cannot.
- * `refused`: some cannot be had at all, whatever else is chosen. `noSolver` and
+ * `refused`: some cannot be had at all, whatever else is chosen. `present`: the
+ * project has all of them, so there is nothing to add. `noSolver` and
  * `unknown`: nobody knows, which must not look like any of the others.
  */
-export type Verdict = { state: "fits" | "clash" | "refused" | "noSolver" } | { state: "unknown"; error: ClientError };
-export function verdictOf({ failure, refused, digest }: SelectTrial): Verdict {
+export type Verdict = { state: "fits" | "clash" | "refused" | "present" | "noSolver" } | { state: "unknown"; error: ClientError };
+export function verdictOf({ failure, refused, digest, chosen, present }: SelectTrial): Verdict {
   if (failure?.explanation) return { state: "clash" };
   if (failure) return failure.solverFailure === "missing" ? { state: "noSolver" } : { state: "unknown", error: failure.error };
   const unread = refused.find(({ error }) => error.code === "SOURCE_INCOMPLETE");
   if (unread) return { state: "unknown", error: unread.error };
-  return { state: refused.length > 0 || digest === null ? "refused" : "fits" };
+  return { state: refused.length > 0 ? "refused" : chosen.length === 0 && present.length > 0 ? "present" : digest === null ? "refused" : "fits" };
 }
 
 /** The chosen ones among those that cannot all be had. None: it is the project itself that does not hold together. */

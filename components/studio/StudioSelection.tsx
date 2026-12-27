@@ -2,10 +2,11 @@ import { useId, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { Translate } from "@/lib/i18n/types";
 import { ConfigButton } from "../SettingsUi";
-import { CloseIcon, FolderIcon, PlusIcon, SpinnerIcon } from "../SidebarIcons";
+import { CheckIcon, CloseIcon, FolderIcon, PlusIcon, SpinnerIcon } from "../SidebarIcons";
+import type { BundleState } from "./bundle-form";
 import { byName, clashingIn, comersIn, licenseText, switchOf, verdictOf } from "./selection";
 import type { OpenedResource } from "./StudioPanel";
-import { BackRow, Batches, ErrorText, KindIcon, LineForm, Notice, Scroller, useTextDirection, WarningIcon } from "./StudioParts";
+import { BackRow, Batches, ErrorText, KindIcon, LineForm, Notice, Scroller, TemplateOnce, useTextDirection, WarningIcon } from "./StudioParts";
 import { Asked, CHANGE, Reasons, Sign } from "./StudioPreview";
 import type { SelectTrial } from "./studio-client";
 import { askedOf, errorText, keyOf, nameOf, reasonsOf, someNames, typedFolder } from "./studio-view";
@@ -13,7 +14,8 @@ import type { SelectionState } from "./useSelection";
 
 // What is chosen for the project (M5-ADR-0073): the line under the library, and
 // the page with what comes along, what does not go together, and the button
-// that adds all of it.
+// that adds all of it. The parts of a bundle are a choice of the same kind
+// (StudioBundleForm.tsx).
 
 /** Names inside a sentence, each with a direction of its own. */
 const namesText = (names: readonly string[]): string => someNames(names.map((name) => `\u2068${name}\u2069`));
@@ -34,6 +36,7 @@ function Verdict({ selection }: { selection: SelectionState }) {
   switch (verdict.state) {
     case "clash": return warned(<span>{t("studio.context.conflict")}: <bdi>{someNames([...clashingIn(trial, chosen)].map((key) => nameOf(key, names)))}</bdi></span>);
     case "refused": return warned(<span>{errorText(trial.refused[0].error, t).text} <bdi>{someNames(trial.refused.map(({ resource }) => nameOf(keyOf(resource), names)))}</bdi></span>);
+    case "present": return <>{count}<span>{t("studio.inProject")}</span></>;
     case "noSolver": return warned(t("studio.noSolver"));
     case "unknown": return warned(errorText(verdict.error, t).text);
     case "fits": {
@@ -64,17 +67,32 @@ interface Props {
   onOpen: (resource: OpenedResource) => void;
   onFocus: (name: string) => void;
   onAdd: () => void;
+  /** Keeps them as one. */
+  onBundle: () => void;
   onOpenSettings: () => void;
 }
 
-export function StudioSelection({ selection, isShown, onBack, onClear, onOpen, onFocus, onAdd, onOpenSettings }: Props) {
+/** What stands in the way of an answer, or of adding, with the one thing to do about it. */
+export function SelectionNotices({ selection: { trial, isPending, error, addFailure, hasChanged, retry }, onOpenSettings }: Pick<Props, "selection" | "onOpenSettings">) {
   const { t } = useI18n();
-  const dir = useTextDirection();
-  const [editing, setEditing] = useState<string | null>(null);
-  const { chosen, folders, trial, isPending, error, isAdding, addFailure, hasChanged, canAdd, change, toggle } = selection;
-  const names = namesIn(selection);
   const verdict = trial && !isPending ? verdictOf(trial) : null;
-  const retry = <ConfigButton size="small" onClick={selection.retry}>{t("studio.retry")}</ConfigButton>;
+  const again = <ConfigButton size="small" onClick={retry}>{t("studio.retry")}</ConfigButton>;
+  return (
+    <>
+      {hasChanged && <Notice tone="warning">{t("studio.error.stale")}</Notice>}
+      {addFailure && <Notice tone="error"><ErrorText error={addFailure.error} yaml={addFailure.yaml} /></Notice>}
+      {error && <Notice tone="error" action={again}><ErrorText error={error} /></Notice>}
+      {verdict?.state === "unknown" && <Notice tone="error" action={again}><ErrorText error={verdict.error} /></Notice>}
+      {verdict?.state === "noSolver" && <Notice tone="warning" action={<ConfigButton size="small" onClick={onOpenSettings}>{t("common.settings")}</ConfigButton>}>{t("studio.noSolver")}</Notice>}
+    </>
+  );
+}
+
+/** The chosen ones, with all that Studio says of them together. `changes`: of a bundle, against the version before. */
+export function ChosenTogether({ selection, changes, children, onOpen, onFocus }: Pick<Props, "selection" | "onOpen" | "onFocus"> & { changes?: Pick<BundleState, "added" | "moved" | "gone">; children?: ReactNode }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const { chosen, folders, trial, isPending, change, toggle } = selection;
+  const names = namesIn(selection);
 
   const takeOut = (key: string) => {
     const keys = [...chosen.keys()];
@@ -90,38 +108,54 @@ export function StudioSelection({ selection, isShown, onBack, onClear, onOpen, o
   };
 
   return (
+    <div className="studio-preview" aria-busy={isPending || undefined}>
+      {trial && verdictOf(trial).state === "clash" && <Clash selection={selection} trial={trial} names={names} />}
+      {trial?.refused.filter(({ resource }) => !chosen.has(keyOf(resource))).map(({ resource, error }) => <Notice key={keyOf(resource)} tone="error"><bdi>{nameOf(keyOf(resource), names)}</bdi>: <ErrorText error={error} /></Notice>)}
+      <div>
+        {children}
+        <ul className="studio-list">
+          <Batches items={[...chosen]}>{([key, { kind }]) => (
+            <ChosenRow
+              key={key} resourceKey={key} kind={kind} name={nameOf(key, names)} selection={selection} folder={folders.get(key)} isEditing={editing === key} isNew={changes?.added.has(key)} moved={changes?.moved.get(key)}
+              onOpen={onOpen} onTakeOut={() => takeOut(key)} onEdit={() => setEditing(key)}
+              onFolder={(folder) => { if (folder !== null) change(key, { folder: folder || null }); setEditing(null); onFocus(`folder:${key}`); }}
+            />
+          )}</Batches>
+          {changes?.gone.map((key) => <li key={key}><div className="studio-row is-removed"><Sign {...CHANGE.removed} /><s className="studio-name" dir="auto">{nameOf(key, names)}</s></div></li>)}
+        </ul>
+      </div>
+      {trial && <Along selection={selection} trial={trial} names={names} onFeature={setFeature} />}
+      {trial && !trial.failure && <Asked {...askedOf(trial.releases)} />}
+    </div>
+  );
+}
+
+export function StudioSelection({ selection, isShown, onBack, onClear, onOpen, onFocus, onAdd, onBundle, onOpenSettings }: Props) {
+  const { t } = useI18n();
+  const dir = useTextDirection();
+  const { chosen, trial, isPending, isAdding, canAdd } = selection;
+  const isNothingNew = trial !== null && !isPending && verdictOf(trial).state === "present";
+  return (
     <div className="studio-fill" hidden={!isShown}>
       <Scroller isShown={isShown}>
         <BackRow title={t("studio.put.chosen", { count: chosen.size })} dir={dir} onBack={onBack}>
           <ConfigButton variant="ghost" className="studio-back-end" onClick={onClear}>{t("studio.select.clear")}</ConfigButton>
         </BackRow>
-        {hasChanged && <Notice tone="warning">{t("studio.error.stale")}</Notice>}
-        {addFailure && <Notice tone="error"><ErrorText error={addFailure.error} yaml={addFailure.yaml} /></Notice>}
-        {error && <Notice tone="error" action={retry}><ErrorText error={error} /></Notice>}
-        {verdict?.state === "unknown" && <Notice tone="error" action={retry}><ErrorText error={verdict.error} /></Notice>}
-        {verdict?.state === "noSolver" && <Notice tone="warning" action={<ConfigButton size="small" onClick={onOpenSettings}>{t("common.settings")}</ConfigButton>}>{t("studio.noSolver")}</Notice>}
-        <div className="studio-preview" aria-busy={isPending || undefined}>
-          {trial && verdictOf(trial).state === "clash" && <Clash selection={selection} trial={trial} names={names} />}
-          <ul className="studio-list">
-            <Batches items={[...chosen]}>{([key, { kind }]) => (
-              <ChosenRow
-                key={key} resourceKey={key} kind={kind} name={nameOf(key, names)} selection={selection} folder={folders.get(key)} isEditing={editing === key}
-                onOpen={onOpen} onTakeOut={() => takeOut(key)} onEdit={() => setEditing(key)}
-                onFolder={(folder) => { if (folder !== null) change(key, { folder }); setEditing(null); onFocus(`folder:${key}`); }}
-              />
-            )}</Batches>
-          </ul>
-          {trial && <Along selection={selection} trial={trial} names={names} onFeature={setFeature} />}
-          {trial && !trial.failure && <Asked {...askedOf(trial.releases)} />}
-        </div>
+        <SelectionNotices selection={selection} onOpenSettings={onOpenSettings} />
+        <ChosenTogether selection={selection} onOpen={onOpen} onFocus={onFocus} />
       </Scroller>
       <footer className="studio-footer">
         <div className="studio-width">
           {/* What is wrong stands above, where something can be done about it. Those who hear the page hear it here. */}
           <div className="studio-footer-status" role="status" dir={dir}>{isPending && !isAdding ? <SpinnerIcon className="sidebar-spin" /> : null}<span className="sr-only"><Verdict selection={selection} /></span></div>
-          <ConfigButton variant="primary" data-studio-focus="select-add" aria-disabled={!canAdd} aria-busy={isAdding || undefined} onClick={() => { if (canAdd) onAdd(); }}>
-            {isAdding && <SpinnerIcon className="sidebar-spin" />}{t("studio.add")}
-          </ConfigButton>
+          <div className="studio-footer-buttons">
+            {chosen.size > 1 && <ConfigButton variant={isNothingNew ? "primary" : "secondary"} data-studio-focus="select-bundle" aria-disabled={isAdding} onClick={() => { if (!isAdding) onBundle(); }}>{t("studio.bundle.keep")}</ConfigButton>}
+            {!isNothingNew && (
+              <ConfigButton variant="primary" data-studio-focus="select-add" aria-disabled={!canAdd} aria-busy={isAdding || undefined} onClick={() => { if (canAdd) onAdd(); }}>
+                {isAdding && <SpinnerIcon className="sidebar-spin" />}{t("studio.add")}
+              </ConfigButton>
+            )}
+          </div>
         </div>
       </footer>
     </div>
@@ -139,8 +173,8 @@ function Clash({ selection: { chosen }, trial, names }: { selection: SelectionSt
   );
 }
 
-function ChosenRow({ resourceKey, kind, name, selection: { chosen, trial }, folder, isEditing, onOpen, onTakeOut, onEdit, onFolder }: {
-  resourceKey: string; kind: string; name: string; selection: SelectionState; folder: string | undefined; isEditing: boolean;
+function ChosenRow({ resourceKey, kind, name, selection: { chosen, trial }, folder, isEditing, isNew = false, moved, onOpen, onTakeOut, onEdit, onFolder }: {
+  resourceKey: string; kind: string; name: string; selection: SelectionState; folder: string | undefined; isEditing: boolean; isNew?: boolean; moved?: { from: string; to: string };
   onOpen: Props["onOpen"]; onTakeOut: () => void; onEdit: () => void; onFolder: (folder: string | null) => void;
 }) {
   const { t } = useI18n();
@@ -149,13 +183,18 @@ function ChosenRow({ resourceKey, kind, name, selection: { chosen, trial }, fold
   const found = trial?.chosen.find(isThis);
   const refused = trial?.refused.find(isThis);
   const version = found?.version ?? null;
+  const isPresent = trial?.present.some((resource) => keyOf(resource) === resourceKey) === true;
+  const isTemplate = kind === "template";
   const isClashing = trial !== null && clashingIn(trial, chosen).has(resourceKey);
   const content = (
     <>
-      <KindIcon kind={kind} />
+      {isNew && <Sign {...CHANGE.added} />}
+      <KindIcon kind={kind || null} />
       <span className="studio-row-text">
         <span className="studio-name" dir="auto">{name}</span>
         <span className="studio-meta">
+          {isPresent && <span className="studio-tag"><CheckIcon size={11} />{t("studio.inProject")}</span>}
+          {moved && <span dir="ltr">{`${moved.from} → ${moved.to}`}</span>}
           {version && <span dir="ltr">{version}</span>}
           {version && version !== found?.newest && <span>{t("studio.select.newest", { version: found!.newest })}</span>}
           {isClashing && <span className="studio-tag is-warning"><WarningIcon />{t("studio.select.clashes")}</span>}
@@ -170,10 +209,11 @@ function ChosenRow({ resourceKey, kind, name, selection: { chosen, trial }, fold
         <button type="button" className="studio-icon-button" data-studio-focus={`out:${resourceKey}`} title={t("studio.select.takeOut")} aria-label={`${t("studio.select.takeOut")}: ${name}`} onClick={onTakeOut}><CloseIcon size={13} /></button>
       </div>
       {folder !== undefined && (isEditing ? (
-        <LineForm id={formId} label={t("studio.folderLabel")} submitLabel={t("studio.save")} initial={folder} isBusy={false} onSubmit={(value) => onFolder(typedFolder(value))} onCancel={() => onFolder(null)} />
+        <LineForm id={formId} label={t("studio.folderLabel")} submitLabel={t("studio.save")} initial={folder} empty={isTemplate ? t("studio.projectFolder") : undefined} isBusy={false} onSubmit={(value) => onFolder(typedFolder(value))} onCancel={() => onFolder(null)} />
       ) : (
-        <button type="button" className="studio-icon-button studio-select-folder" data-studio-focus={`folder:${resourceKey}`} title={t("studio.folder")} aria-label={`${t("studio.folderLabel")}: ${folder} (${name})`} onClick={onEdit}><FolderIcon size={13} /><span className="studio-path" dir="ltr">{folder}</span></button>
+        <button type="button" className="studio-icon-button studio-select-folder" data-studio-focus={`folder:${resourceKey}`} title={t("studio.folder")} aria-label={`${t("studio.folderLabel")}: ${folder || t("studio.projectFolder")} (${name})`} onClick={onEdit}><FolderIcon size={13} />{folder === "" ? <span>{t("studio.projectFolder")}</span> : <span className="studio-path" dir="ltr">{folder}</span>}</button>
       ))}
+      {isTemplate && folder !== undefined && <TemplateOnce className="studio-under-row" />}
       {refused && <div role="alert" className="studio-error studio-under-row"><ErrorText error={refused.error} /></div>}
     </li>
   );

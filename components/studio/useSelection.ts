@@ -30,30 +30,22 @@ export interface SelectionState {
   add: () => Promise<boolean>;
 }
 
-export function useSelection(cwd: string, bindings: readonly BindingOverview[], isShown: boolean): SelectionState {
-  const [chosen, setChosen] = useState<Selection>(() => keptSelection(cwd));
-  const [answer, setAnswer] = useState<{ id: string; trial: SelectTrial | null; error: ClientError | null } | null>(null);
+interface Answer<T> { id: string; trial: T | null; error: ClientError | null }
+/**
+ * What Studio says of this choice. `id` stands for all that the answer depends
+ * on and this page knows of; null for a choice of nothing. The answer before
+ * stays until there is another, and says so by `isPending`.
+ */
+export function useTrial<T extends SelectTrial>(id: string | null, isShown: boolean, ask: (signal: AbortSignal) => Promise<T>): Pick<SelectionState, "isPending" | "error" | "retry"> & { trial: T | null } {
+  const [answer, setAnswer] = useState<Answer<T> | null>(null);
   const [turn, setTurn] = useState(0);
-  const [isAdding, setAdding] = useState(false);
-  const [addFailure, setAddFailure] = useState<SelectionState["addFailure"]>(null);
-  const [hasChanged, setChanged] = useState(false);
-  const isBusy = useRef(false);
-
-  useEffect(() => { keepSelection(cwd, chosen); }, [cwd, chosen]);
-  // What the project has by now is chosen no longer.
-  useEffect(() => { setChosen((before) => withoutBound(before, bindings)); }, [bindings]);
-
-  const folders = useMemo(() => foldersOf(chosen, bindings), [chosen, bindings]);
-  /** All that the answer depends on and this page knows of. */
-  const selected = JSON.stringify(requestOf(chosen, folders));
-  const id = `${selected} ${JSON.stringify(bindings.map(({ target, range, features, updateMode, lockedVersion }) => [target, range, features, updateMode, lockedVersion]))}`;
-  const isEmpty = chosen.size === 0;
-
+  const latest = useRef(ask);
+  useEffect(() => { latest.current = ask; });
   useEffect(() => {
-    if (!isShown || isEmpty || isAdding) return;
+    if (!isShown || id === null) return;
     const own = new AbortController();
     const timer = setTimeout(() => {
-      studioApi.trySelection({ cwd, selected: JSON.parse(selected) }, own.signal).then(
+      latest.current(own.signal).then(
         (trial) => { if (!own.signal.aborted) setAnswer({ id, trial, error: null }); },
         (cause: unknown) => { if (!own.signal.aborted) setAnswer({ id, trial: null, error: asClientError(cause) }); },
       );
@@ -66,7 +58,40 @@ export function useSelection(cwd: string, bindings: readonly BindingOverview[], 
       own.abort();
       window.removeEventListener("focus", onReturn);
     };
-  }, [cwd, id, selected, isShown, isEmpty, isAdding, turn]);
+  }, [id, isShown, turn]);
+  const retry = useCallback(() => {
+    setAnswer(null);
+    setTurn((before) => before + 1);
+  }, []);
+  const isPending = id !== null && answer?.id !== id;
+  return { trial: id === null ? null : answer?.trial ?? null, isPending, error: id === null || isPending ? null : answer?.error ?? null, retry };
+}
+
+/** Before anybody has read what the project has. */
+export const NOT_READ: readonly BindingOverview[] = [];
+
+export function useSelection(cwd: string, bindings: readonly BindingOverview[], isShown: boolean): SelectionState {
+  const [chosen, setChosen] = useState<Selection>(() => keptSelection(cwd));
+  const [isAdding, setAdding] = useState(false);
+  const [addFailure, setAddFailure] = useState<SelectionState["addFailure"]>(null);
+  const [hasChanged, setChanged] = useState(false);
+  const isBusy = useRef(false);
+
+  useEffect(() => { keepSelection(cwd, chosen); }, [cwd, chosen]);
+  // What the project has got meanwhile is chosen no longer.
+  const known = useRef<readonly BindingOverview[] | null>(null);
+  useEffect(() => {
+    if (bindings === NOT_READ) return;
+    const before = known.current ?? bindings;
+    known.current = bindings;
+    setChosen((now) => withoutBound(now, bindings, before));
+  }, [bindings]);
+
+  const folders = useMemo(() => foldersOf(chosen, bindings), [chosen, bindings]);
+  const selected = JSON.stringify(requestOf(chosen, folders));
+  const isEmpty = chosen.size === 0;
+  const id = isEmpty ? null : `${selected} ${JSON.stringify(bindings.map(({ target, range, features, updateMode, lockedVersion }) => [target, range, features, updateMode, lockedVersion]))}`;
+  const { trial, isPending, error, retry } = useTrial(id, isShown && !isAdding, (signal) => studioApi.trySelection({ cwd, selected: JSON.parse(selected) }, signal));
 
   const write = useCallback((next: (before: Selection) => Selection) => {
     if (isBusy.current) return;
@@ -74,13 +99,7 @@ export function useSelection(cwd: string, bindings: readonly BindingOverview[], 
     setChanged(false);
     setChosen(next);
   }, []);
-  const retry = useCallback(() => {
-    setAnswer(null);
-    setTurn((before) => before + 1);
-  }, []);
 
-  const trial = isEmpty ? null : answer?.trial ?? null;
-  const isPending = !isEmpty && answer?.id !== id;
   const digest = trial && !isPending && verdictOf(trial).state === "fits" ? trial.digest : null;
   const add = async () => {
     if (digest === null || isBusy.current) return false;
@@ -106,7 +125,7 @@ export function useSelection(cwd: string, bindings: readonly BindingOverview[], 
   };
 
   return {
-    chosen, folders, trial, isPending, error: isEmpty || isPending ? null : answer?.error ?? null, isAdding, addFailure, hasChanged, canAdd: digest !== null && !isAdding,
+    chosen, folders, trial, isPending, error, isAdding, addFailure, hasChanged, canAdd: digest !== null && !isAdding,
     toggle: useCallback((key, resource) => write((before) => toggleChosen(before, key, resource)), [write]),
     change: useCallback((key, change) => write((before) => changeChosen(before, key, change)), [write]),
     clear: useCallback(() => write(() => NOTHING_CHOSEN), [write]),

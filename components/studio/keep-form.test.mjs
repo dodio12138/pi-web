@@ -11,7 +11,7 @@ const { enMessages } = await jiti.import("@/lib/i18n/messages/en");
 
 const file = (path, sizeBytes = 1) => ({ type: "file", path, blobDigest: `sha256:${path}`, sizeBytes, executable: false });
 const look = (more) => ({
-  base: "skills/p", entries: [file("SKILL.md"), file("a.md"), file("b/c.md")], changes: {}, gone: [], problems: [], remarks: [], leftOut: [], next: null, uncommitted: [], commit: "abc", basis: "sha256:b", carried: { dependencies: [], permissionsRequested: [] },
+  within: "", projectFiles: [], base: "skills/p", entries: [file("SKILL.md"), file("a.md"), file("b/c.md")], changes: {}, gone: [], problems: [], remarks: [], leftOut: [], next: null, uncommitted: [], commit: "abc", basis: "sha256:b", carried: { dependencies: [], permissionsRequested: [] },
   words: { kind: "skill", name: "P", slug: "p", description: "d", version: "1.0.0", entry: "SKILL.md", license: "", licenseFile: null }, target: { library: null, resource: null }, last: null, ...more,
 });
 const before = (more) => ({ last: { resource: "lib_1/res_1", words: { ...look().words, version: "1.2.0" }, isOtherwise: false, isFound: true, ...more }, words: { ...look().words, version: "1.2.1" }, target: { library: "lib_1", resource: "res_1" }, next: { minor: "1.3.0", patch: "1.2.1" } });
@@ -76,6 +76,20 @@ test("ST-505: what is sent is what the page shows, for a new resource and for a 
   assert.deepEqual([second.resource, second.library, second.isNew, second.attempt], ["res_1", "lib_1", false, "attempt_1"]);
   const own = look({ target: { library: "lib_2", resource: "res_2" } });
   assert.equal(orderOf(draft, own, stateOf(own, draft)).resource, "res_2", "the ID of the folder's own resource.yaml");
+});
+
+test("ST-606: a template keeps the paths of the project, never what is this project's alone, and as the last one was made", () => {
+  const found = look({ base: "", within: "", entries: [file("project.yaml"), file("src/main.gd")], projectFiles: ["project.yaml"], words: { ...look().words, kind: null, entry: null } });
+  const as = (more, where = found) => stateOf(where, { ...newKeepDraft(), said: { kind: "template" }, ...more });
+  const state = as();
+  assert.deepEqual([state.missing, state.words.entry, state.files, state.neverIn, state.within], [[], "template.yaml", ["src/main.gd"], ["project.yaml"], ""]);
+  assert.deepEqual(stateOf(found, { ...newKeepDraft(), said: { kind: "asset" } }).files, ["project.yaml", "src/main.gd"], "of a template only");
+  const inside = { ...found, base: "src", within: "src", entries: [file("main.gd")], projectFiles: [] };
+  assert.deepEqual([as({}, inside).within, as({ within: "" }, inside).within, stateOf(inside, newKeepDraft()).within], ["src", "", null]);
+  const order = (more) => orderOf({ ...newKeepDraft(), ...more }, inside, as(more, inside));
+  assert.deepEqual([order().within, order({ within: "" }).within, "within" in orderOf(newKeepDraft(), look(), stateOf(look(), newKeepDraft()))], ["src", "", false]);
+  const last = { ...inside, ...before(), changes: {}, last: { ...before().last, words: { ...look().words, kind: "template", entry: "template.yaml", version: "1.0.0" } }, words: { ...look().words, kind: "template" } };
+  assert.deepEqual([stateOf(last, { ...newKeepDraft(), within: "" }).within, stateOf(last, newKeepDraft()).isSame], ["src", true]);
 });
 
 test("ST-505: every rule has words, and one thing about a file is said once with its lines", () => {

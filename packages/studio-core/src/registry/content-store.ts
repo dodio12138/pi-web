@@ -11,7 +11,7 @@ import { withFileInsideRoot } from "#protocol/fs-path.ts";
 import type { TreeManifest } from "#protocol/manifest.ts";
 import type { BlobDigest, RevisionDigest, TreeDigest } from "#protocol/schema/common.ts";
 import { chunksOf, draftChanged, isReplaced } from "#registry/draft-files.ts";
-import type { ValidatedDraft } from "#registry/draft.ts";
+import type { Layout, ValidatedDraft } from "#registry/draft.ts";
 import { fileError } from "#storage/files.ts";
 
 /** Each kind is a space of its own: a blob is never answered for as a tree. */
@@ -121,6 +121,8 @@ export async function storeAll(store: ContentStore, all: readonly ContentSource[
   }
 }
 
+const NOT_MOVED: Layout = { into: "", made: new Map() };
+
 /** Puts a draft's blobs, tree and manifest into the store. */
 export async function storeDraft(store: ContentStore, directory: string, draft: ValidatedDraft): Promise<void> {
   const documents = ([["tree", draft.tree], ["manifest", draft.manifest]] as const).map(([kind, document]) => {
@@ -130,11 +132,13 @@ export async function storeDraft(store: ContentStore, directory: string, draft: 
   });
   if (documents[0].ref.digest !== draft.manifest.treeDigest || documents[1].ref.digest !== draft.revisionDigest) throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" });
 
+  const { into, made } = draft.layout ?? NOT_MOVED;
   const blobs = new Map<string, ContentSource>();
   for (const entry of draft.tree.entries) {
     if (entry.type !== "file") continue;
     const ref: ContentRef = { kind: "blob", digest: entry.blobDigest, sizeBytes: entry.sizeBytes };
-    blobs.set(entry.blobDigest, { ref, put: () => putFile(store, ref, directory, entry.path) });
+    const own = made.get(entry.path);
+    blobs.set(entry.blobDigest, { ref, put: () => (own ? store.put(ref, once(own)) : putFile(store, ref, directory, into === "" ? entry.path : entry.path.slice(into.length + 1))) });
   }
   await storeAll(store, [...blobs.values(), ...documents.map(({ ref, bytes }) => ({ ref, put: () => store.put(ref, once(bytes)) }))]);
 }

@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { backupPath } from "./studio-backup.mjs";
+import { bundleFolders, bundlesPath } from "./studio-bundles.mjs";
 import { createStudio, longChat, passageChat, publisher, writeModels, writeSession } from "./studio-fixtures.mjs";
 import { libraryFolders, libraryPath } from "./studio-library.mjs";
 import { PASSAGES, linksPath } from "./studio-links.mjs";
@@ -48,6 +49,7 @@ try {
   writeSession(agentDir, "talk", work, passageChat(PASSAGES));
   const folders = libraryFolders(place, agentDir);
   const choosing = selectFolders(place, agentDir);
+  const kits = bundleFolders(place, agentDir);
   forShots = shotFolders(place, agentDir);
   const chatFile = writeSession(agentDir, "long", game, longChat());
   const chatBytes = readFileSync(chatFile);
@@ -82,7 +84,7 @@ try {
   /** Tab until this is reached, as a person without a mouse does. */
   const tabTo = async (locator) => {
     // Once around the page, with every chat in the sidebar.
-    for (let presses = 0; presses < 200; presses += 1) {
+    for (let presses = 0; presses < 240; presses += 1) {
       if (await locator.evaluate((element) => element === document.activeElement)) return;
       await page.keyboard.press("Tab");
     }
@@ -370,6 +372,7 @@ try {
   await projectsPath({ page, base, place, studioRoot, work, tabTo, browser });
   await libraryPath({ page, base, place, studioRoot, folders, tabTo, browser });
   await selectPath({ page, base, place, studioRoot, folders: choosing, tabTo, browser });
+  await bundlesPath({ page, base, place, studioRoot, folders: kits, tabTo, browser });
   await backupPath({ page, base, place, studioRoot, tabTo, browser });
   await page.goto(`${base}/?session=long`);
   await toggle("project").click();

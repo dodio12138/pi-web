@@ -328,3 +328,62 @@ test("ACTUAL ST-505: killed at any step, publishing has left all of it or nothin
   }
   assert.deepEqual([...seen].sort(), [0, 1], "some were killed before it was there, and some after");
 });
+
+test("ST-606: files become a template, laid out as they will be in a project, and the entry file is Studio's", async (t) => {
+  const { root, look, requestOf, keep, open } = await setting(t, { ...FILES, "starter/src/main.gd": ["main\n", 0o755], "starter/LICENSE": "MIT\n", "starter/art": null, "project.yaml.bak": "x" });
+  const words = { kind: "template", entry: "template.yaml", description: "d" };
+  const treeOf = async (record) => (await open(record)).tree.entries.map(({ path, executable }) => (executable ? `${path} x` : path));
+  const before = stateOf(root);
+  // A folder that was picked is the template; files that were picked stay in their folders.
+  const seen = await look(["starter"]);
+  assert.deepEqual([seen.base, seen.within, seen.words.kind, seen.words.licenseFile], ["starter", "", null, "LICENSE"]);
+  const { record } = await publishFiles(requestOf(["starter"], seen, { words }));
+  assert.deepEqual(await treeOf(record), ["files/LICENSE", "files/art", "files/src/main.gd x", "template.yaml"]);
+  const opened = await open(record);
+  assert.deepEqual([opened.manifest.kind, opened.manifest.entrypoints, opened.manifest.license, await textOf(opened, "template.yaml"), await textOf(opened, "files/src/main.gd")], ["template", { template: "template.yaml" }, { status: "declared", file: "files/LICENSE" }, "schemaVersion: 1\n", "main\n"]);
+  assert.deepEqual(stateOf(root), before, "nothing of that is written into the project");
+  const some = await look(["docs/a.md", "docs/b.md"]);
+  assert.deepEqual([some.base, some.within], ["docs", "docs"]);
+  assert.deepEqual(await treeOf((await publishFiles(requestOf(["docs/a.md", "docs/b.md"], some, { words, within: "docs" }))).record), ["files/docs/a.md", "files/docs/b.md", "template.yaml"]);
+  await assertCodeAsync(publishFiles(requestOf(["starter"], await look(["starter"], { resource: null }), { words, within: "../x" })), "INVALID_SCHEMA");
+  await assertCodeAsync(publishFiles(requestOf(["starter"], await look(["starter"], { resource: null }), { words, within: "docs" })), "INVALID_SCHEMA", "path.otherFolder");
+
+  // What says how this project is put together is no other project's, and Studio's own state never comes along.
+  const whole = await look(["project.yaml", "src"]);
+  assert.deepEqual([whole.projectFiles, whole.base, whole.within], [["project.yaml"], "", ""]);
+  await assertCodeAsync(keep(["project.yaml", "src"], { words }), "INVALID_SCHEMA", "template.projectFile");
+  assert.deepEqual(await treeOf((await keep(["project.yaml", "src"], { words, without: ["project.yaml"] })).record), ["files/src/main.gd", "template.yaml"]);
+});
+
+test("ST-606, R01, P03: a new version of a template is compared by the paths of the project, and the rules about keys hold", async (t) => {
+  const token = ["gh", "p_a1B2c3D4e5F6g7H8i9J0k1L2"].join("");
+  const { studioRoot, store, root, look, requestOf, keep, open } = await setting(t, { "starter/main.gd": "1\n", "starter/old.gd": "1\n", "starter/LICENSE": "MIT\n", "lib/a.gd": "a\n", "lib/b.gd": "b\n" });
+  const words = { kind: "template", entry: "template.yaml", description: "d" };
+  const { record } = await keep(["starter"], { words });
+  const same = await look(["starter"]);
+  assert.deepEqual([same.last.isFound, same.last.isOtherwise, same.changes, same.gone, same.words.kind, same.words.licenseFile, same.last.words.licenseFile], [true, false, {}, [], "template", "LICENSE", "LICENSE"]);
+  assert.deepEqual(await publishFiles(requestOf(["starter"], same)), { status: "unchanged", record });
+  writeFiles(root, { "starter/main.gd": "2\n", "starter/new.gd": "n\n", "starter/.env": "K=1\n", "starter/net.gd": `var t = "${token}"\n` });
+  rmSync(join(root, "starter/old.gd"));
+  const next = await look(["starter"]);
+  assert.deepEqual([next.changes, next.gone, next.words.version, rulesOf(next.problems)], [{ "main.gd": "changed", "new.gd": "added", "net.gd": "added" }, ["old.gd"], "1.1.0", [[".env", "secret.fileName"], ["net.gd", "secret.token", 1]]]);
+  await assertCodeAsync(publishFiles(requestOf(["starter"], next)), "INVALID_SCHEMA", "secret.token");
+  const { record: second } = await publishFiles(requestOf(["starter"], next, { without: ["net.gd"] }));
+  assert.deepEqual((await open(second)).tree.entries.map(({ path }) => path), ["files/LICENSE", "files/main.gd", "files/new.gd", "template.yaml"]);
+
+  // One whose files stand in a folder goes on like that.
+  const { record: lib } = await publishFiles(requestOf(["lib/a.gd", "lib/b.gd"], await look(["lib/a.gd", "lib/b.gd"]), { words, within: "lib" }));
+  writeFiles(root, { "lib/a.gd": "a2\n" });
+  const later = await look(["lib/a.gd", "lib/b.gd"], { resource: { libraryId: lib.libraryId, resourceId: lib.resourceId } });
+  assert.deepEqual([later.within, later.changes, later.gone], ["lib", { "a.gd": "changed" }, []]);
+  const whole = await look(["lib"], { resource: { libraryId: lib.libraryId, resourceId: lib.resourceId } });
+  assert.deepEqual([whole.within, whole.changes], ["lib", { "a.gd": "changed" }]);
+
+  // Made on the command line with more in it: that a new one has less is something new.
+  const manifest = { ...(await open(second)).manifest };
+  delete manifest.treeDigest;
+  delete manifest.provenance;
+  await publishDraft({ studioRoot, store, sourceId: second.sourceId, draft: draftDirectory(t, { files: { "template.yaml": "parameters: []\n", "README.md": "r", "files/main.gd": "2\n", "files/new.gd": "n\n", "files/LICENSE": "MIT\n" }, source: JSON.stringify({ ...manifest, version: "1.2.0" }) }) });
+  const after = await look(["starter"]);
+  assert.deepEqual([after.last.words.version, after.last.isOtherwise, after.gone, after.changes], ["1.2.0", true, [], { "net.gd": "added" }]);
+});

@@ -151,7 +151,7 @@ test("resources: a project finds and opens what it may read, and the rest is as 
 
   const open = ({ libraryId, resourceId, version }, status = 200, query = {}) => get("release", { cwd, ...query }, status, { library: libraryId, resource: resourceId, version });
   const opened = await open(shared);
-  assert.deepEqual(Object.keys(opened).sort(), ["lifecycle", "manifest", "record", "source", "tree"]);
+  assert.deepEqual(Object.keys(opened).sort(), ["lifecycle", "manifest", "needs", "record", "source", "tree"]);
   assert.deepEqual([opened.lifecycle, opened.manifest.identity.slug, opened.tree.entries.length], ["published", "pixel-art", 4]);
   assert.deepEqual(await open(shared, 200, { file: "SKILL.md" }), { file: { path: "SKILL.md", text: "# 像素\n" } });
   assert.equal((await open(shared, 200, { file: "whole.txt" })).file.text.length, 256 * 1024);

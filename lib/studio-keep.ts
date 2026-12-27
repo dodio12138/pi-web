@@ -23,6 +23,8 @@ export type KeepQuery =
   | (From & { action: "file"; path: string; last?: { resource: string; version: string; path: string } });
 export type KeepOrder = From & {
   action: "publish"; paths: string[]; also: string[]; resource: string; library: string | null; isNew: boolean; words: KeepWords; entries: TreeEntry[]; basis: string;
+  /** Of a template: the folder of a project that its files stand in. */
+  within?: string;
 };
 export type KeepRequest = { keep: KeepQuery | KeepOrder; studioRoot: string; projectId: StudioId<"project">; /** The project's folder. */ root: string };
 
@@ -104,7 +106,7 @@ export async function keepWork(request: KeepRequest, signal: AbortSignal): Promi
       };
     }
     const target = { libraryId: keep.library as StudioId<"library"> | null, resourceId: keep.resource as StudioId<"resource"> };
-    const { status, record } = await publishFiles({ studioRoot, store, from, target, isNew: keep.isNew, words: keep.words, entries: keep.entries, basis: keep.basis });
+    const { status, record } = await publishFiles({ studioRoot, store, from, target, isNew: keep.isNew, words: keep.words, entries: keep.entries, basis: keep.basis, within: keep.within });
     return { status, resource: formatResourceKey(record), version: record.version };
   });
 }

@@ -7,7 +7,7 @@ import { SpinnerIcon } from "../SidebarIcons";
 import { AddResource } from "./StudioLibrary";
 import type { OpenedResource } from "./StudioPanel";
 import { BackRow, Batches, Busy, ErrorText, Fold, KindIcon, kindLabel, StateMessage, WarningIcon } from "./StudioParts";
-import { asClientError, studioApi, type BindingOverview, type ClientError, type StudioRelease } from "./studio-client";
+import { asClientError, studioApi, type BindingOverview, type ClientError, type NeededResource, type StudioRelease } from "./studio-client";
 import { keyOf, MAX_OPEN_FILES, MAX_SHOWN_BYTES, nameOf, treeOf, type TreeNode } from "./studio-view";
 
 // One release: what it is for, what is in it, and what it asks of the project.
@@ -18,14 +18,17 @@ interface Props {
   names: ReadonlyMap<string, string>;
   /** What the project has of it. */
   binding: BindingOverview | undefined;
+  /** Of a bundle: another choice of its parts. */
   onNewVersion: (key: string, release: StudioRelease) => void;
+  /** A part, whose page leads back to this one. */
+  onOpen: (resource: OpenedResource) => void;
   onBack: () => void;
   onChanged: () => Promise<void>;
   onLearn: (names: Iterable<readonly [string, string]>) => void;
   onAnnounce: (text: string) => void;
 }
 
-export function StudioResource({ cwd, resource: { key, version }, names, binding, onNewVersion, onBack, onChanged, onLearn, onAnnounce }: Props) {
+export function StudioResource({ cwd, resource: { key, version }, names, binding, onNewVersion, onOpen, onBack, onChanged, onLearn, onAnnounce }: Props) {
   const { t } = useI18n();
   const [release, setRelease] = useState<StudioRelease | null>(null);
   const [error, setError] = useState<ClientError | null>(null);
@@ -40,12 +43,7 @@ export function StudioResource({ cwd, resource: { key, version }, names, binding
   }, [cwd, key, version]);
   useEffect(() => { void load(); }, [load]);
 
-  // A dependency is only an ID here. The list of all there is has the names.
-  const isNameMissing = release?.manifest.dependencies.some(({ target }) => !names.has(keyOf(target))) === true;
-  useEffect(() => {
-    if (!isNameMissing) return;
-    void studioApi.resources(cwd, "").then(({ resources }) => onLearn(resources.map((found) => [keyOf(found), found.name] as const)), () => {});
-  }, [cwd, isNameMissing, onLearn]);
+  useEffect(() => { if (release) onLearn(release.needs.flatMap(({ resource, name }) => (name === null ? [] : [[keyOf(resource), name] as const]))); }, [release, onLearn]);
 
   const title = release?.manifest.metadata.name ?? nameOf(key, names);
   return (
@@ -53,34 +51,44 @@ export function StudioResource({ cwd, resource: { key, version }, names, binding
       <BackRow title={title} onBack={onBack} />
       {error && <StateMessage action={<ConfigButton onClick={() => void load()}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></StateMessage>}
       {!release && !error && <Busy label={t("studio.loading")} />}
-      {release && <Release cwd={cwd} resourceKey={key} release={release} names={names} binding={binding} onNewVersion={onNewVersion} onChanged={onChanged} onAnnounce={onAnnounce} />}
+      {release && <Release cwd={cwd} resourceKey={key} release={release} names={names} binding={binding} onNewVersion={onNewVersion} onOpen={onOpen} onChanged={onChanged} onAnnounce={onAnnounce} />}
     </>
   );
 }
 
-function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onChanged, onAnnounce }: Pick<Props, "cwd" | "names" | "binding" | "onNewVersion" | "onChanged" | "onAnnounce"> & { resourceKey: string; release: StudioRelease }) {
+function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onOpen, onChanged, onAnnounce }: Pick<Props, "cwd" | "names" | "binding" | "onNewVersion" | "onOpen" | "onChanged" | "onAnnounce"> & { resourceKey: string; release: StudioRelease }) {
   const { t } = useI18n();
   const { manifest, tree } = release;
   const { kind, version, license, permissionsRequested, dependencies, metadata: { name, description }, identity: { slug } } = manifest;
-  const nodes = useMemo(() => treeOf(tree), [tree]);
-  const count = tree.entries.filter(({ type }) => type === "file").length;
+  const isBundle = kind === "bundle";
+  // As they will be in a project. What a template or a bundle begins with says nothing to a person.
+  const within = kind === "template" ? "files/" : "";
+  const shown = useMemo(() => ({ ...tree, entries: tree.entries.flatMap((entry) => (entry.path.startsWith(within) ? [{ ...entry, path: entry.path.slice(within.length) }] : [])) }), [tree, within]);
+  const nodes = useMemo(() => treeOf(shown), [shown]);
+  const count = shown.entries.filter(({ type }) => type === "file").length;
   const needs = dependencies.filter(({ type }) => type !== "conflict");
+  // The version that this project has of each, or else the one that it would get.
+  const versions = new Map([...release.needs, ...(binding?.lockedVersion === version ? binding.parts ?? [] : [])].map((need) => [keyOf(need.resource), need]));
   return (
     <div className="studio-release">
       <div className="studio-release-head">
         <span className="studio-meta"><KindIcon kind={kind} /><span aria-hidden="true">{t(kindLabel(kind))}</span><span dir="ltr">{version}</span></span>
-        {["skill", "knowledge", "asset"].includes(kind) && <ConfigButton variant="ghost" className="studio-back-end" onClick={() => onNewVersion(resourceKey, release)}>{t("studio.put.newVersion")}</ConfigButton>}
+        {kind !== "workflow" && <ConfigButton variant="ghost" className="studio-back-end" onClick={() => onNewVersion(resourceKey, release)}>{t(isBundle ? "studio.bundle.change" : "studio.put.newVersion")}</ConfigButton>}
         <AddResource cwd={cwd} resourceKey={resourceKey} name={name} kind={kind} slug={slug} isBound={binding !== undefined} onChanged={onChanged} onAnnounce={onAnnounce} />
       </div>
       {description && <p className="studio-text" dir="auto">{description}</p>}
-      <section className="studio-section">
-        <h4>{t("studio.files", { count })}</h4>
-        <Tree cwd={cwd} resourceKey={resourceKey} version={version} nodes={nodes} isOpen={count <= MAX_OPEN_FILES} />
-      </section>
-      <section className="studio-section">
-        <h4>{t("studio.license")}</h4>
-        <p className="studio-text">{license.status === "unknown" ? <span className="studio-tag is-warning"><WarningIcon />{t("studio.licenseUnknown")}</span> : <span dir="auto">{license.expression ?? license.file ?? t("studio.licenseDeclared")}</span>}</p>
-      </section>
+      {!isBundle && (
+        <section className="studio-section">
+          <h4>{t("studio.files", { count })}</h4>
+          <Tree cwd={cwd} resourceKey={resourceKey} version={version} nodes={nodes} within={within} isOpen={count <= MAX_OPEN_FILES} />
+        </section>
+      )}
+      {!isBundle && (
+        <section className="studio-section">
+          <h4>{t("studio.license")}</h4>
+          <p className="studio-text">{license.status === "unknown" ? <span className="studio-tag is-warning"><WarningIcon />{t("studio.licenseUnknown")}</span> : <span dir="auto">{license.expression ?? license.file ?? t("studio.licenseDeclared")}</span>}</p>
+        </section>
+      )}
       {permissionsRequested.length > 0 && (
         <section className="studio-section">
           <h4>{t("studio.asksFor")}</h4>
@@ -89,28 +97,47 @@ function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onCh
       )}
       {needs.length > 0 && (
         <section className="studio-section">
-          <h4>{t("studio.needs")}</h4>
-          <ul className="studio-changes">
-            {needs.map(({ target, range, type }) => <li key={`${keyOf(target)} ${range} ${type}`}><span className="studio-name" dir="auto">{nameOf(keyOf(target), names)}</span><span className="studio-meta"><span dir="ltr">{range}</span>{type === "optional" && <span>{t("studio.optional")}</span>}</span></li>)}
-          </ul>
+          <h4>{t(isBundle ? "studio.bundle.parts" : "studio.needs")}</h4>
+          <Parts items={needs.map(({ target, type }) => ({ ...versions.get(keyOf(target)) ?? { resource: target, name: null, kind: null, version: null }, isOptional: type === "optional" }))} names={names} onOpen={onOpen} />
         </section>
       )}
     </div>
   );
 }
 
-function Tree({ cwd, resourceKey, version, nodes, isOpen }: { cwd: string; resourceKey: string; version: string; nodes: readonly TreeNode[]; isOpen: boolean }) {
+/** What a release is made of, or needs: each by its name and version, and a press away. */
+export function Parts({ items, names, onOpen }: { items: readonly (NeededResource & { isOptional?: boolean })[]; names: ReadonlyMap<string, string>; onOpen: (resource: OpenedResource) => void }) {
+  const { t } = useI18n();
+  return (
+    <ul className="studio-files">
+      <Batches items={items}>{({ resource, name, kind, version, isOptional = false }) => {
+        const key = keyOf(resource);
+        const content = (
+          <>
+            <KindIcon kind={kind} />
+            <span className="studio-name" dir="auto">{name ?? nameOf(key, names)}</span>
+            <span className="studio-meta">{version ? <span dir="ltr">{version}</span> : <span className="studio-tag is-warning"><WarningIcon />{t("studio.unreadable")}</span>}{isOptional && <span>{t("studio.optional")}</span>}</span>
+          </>
+        );
+        return <li key={`${key} ${isOptional}`}>{version ? <button type="button" className="studio-part-row" data-studio-focus={`row:${key}`} onClick={() => onOpen({ key, version })}>{content}</button> : <div className="studio-part-row">{content}</div>}</li>;
+      }}</Batches>
+    </ul>
+  );
+}
+
+/** `within`: the folder of the release that these are in, which nobody sees. */
+function Tree({ cwd, resourceKey, version, nodes, within, isOpen }: { cwd: string; resourceKey: string; version: string; nodes: readonly TreeNode[]; within: string; isOpen: boolean }) {
   return (
     <ul className="studio-files">
       <Batches items={nodes}>{(node) => (node.children ? (
-        <Fold key={node.path} label={node.name} note={node.files} defaultOpen={isOpen}><Tree cwd={cwd} resourceKey={resourceKey} version={version} nodes={node.children} isOpen={isOpen} /></Fold>
-      ) : <TreeFile key={node.path} cwd={cwd} resourceKey={resourceKey} version={version} node={node} />)}</Batches>
+        <Fold key={node.path} label={node.name} note={node.files} defaultOpen={isOpen}><Tree cwd={cwd} resourceKey={resourceKey} version={version} nodes={node.children} within={within} isOpen={isOpen} /></Fold>
+      ) : <TreeFile key={node.path} cwd={cwd} resourceKey={resourceKey} version={version} node={node} within={within} />)}</Batches>
     </ul>
   );
 }
 
 /** A file that may be text opens where it stands; the others are names only. */
-function TreeFile({ cwd, resourceKey, version, node: { name, path, sizeBytes = 0 } }: { cwd: string; resourceKey: string; version: string; node: TreeNode }) {
+function TreeFile({ cwd, resourceKey, version, within, node: { name, path, sizeBytes = 0 } }: { cwd: string; resourceKey: string; version: string; within: string; node: TreeNode }) {
   const { t } = useI18n();
   const [isOpen, setOpen] = useState(false);
   const [text, setText] = useState<string | null>(null);
@@ -122,7 +149,7 @@ function TreeFile({ cwd, resourceKey, version, node: { name, path, sizeBytes = 0
     setOpen(!isOpen);
     if (isOpen || text !== null) return;
     setError(null);
-    studioApi.releaseFile(cwd, resourceKey, version, path).then(({ file }) => setText(file.text), (cause: unknown) => setError(asClientError(cause)));
+    studioApi.releaseFile(cwd, resourceKey, version, `${within}${path}`).then(({ file }) => setText(file.text), (cause: unknown) => setError(asClientError(cause)));
   };
   return (
     <li>

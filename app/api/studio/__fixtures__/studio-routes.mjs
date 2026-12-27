@@ -22,7 +22,7 @@ export const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() },
 const load = (path) => jiti.import(`../${path}/route.ts`);
 export const ROUTES = {
   settings: await load("settings"), project: await load("project"), resources: await load("resources"), release: await load("resources/[library]/[resource]/[version]"),
-  bind: await load("bind"), unbind: await load("unbind"), select: await load("select"), preview: await load("preview"), apply: await load("apply"), session: await load("session"), tasks: await load("tasks"), library: await load("library"), projects: await load("projects"), backup: await load("backup"),
+  bind: await load("bind"), unbind: await load("unbind"), select: await load("select"), bundle: await load("bundle"), preview: await load("preview"), apply: await load("apply"), session: await load("session"), tasks: await load("tasks"), library: await load("library"), projects: await load("projects"), backup: await load("backup"),
 };
 
 /** The folders that Pi Web may work in, instead of those of its sessions. */
@@ -63,6 +63,8 @@ export const requestsFor = (cwd) => {
     ["resources", { query: { cwd } }], ["release", { query: { cwd }, params: { library, resource, version: "1.0.0" } }],
     ["bind", write({ resource: NEW_KEY, apply: true })], ["unbind", write({ resource: NEW_KEY, apply: true })],
     ["select", write({ selected: [{ resource: NEW_KEY }], apply: false })], ["select", write({ selected: [{ resource: NEW_KEY }], apply: true, digest: `sha256:${"0".repeat(64)}` })],
+    ["bundle", write({ bundle: null, selected: [{ resource: NEW_KEY }], apply: false })],
+    ["bundle", write({ bundle: null, selected: [{ resource: NEW_KEY }], apply: true, resource: "res_x", words: { name: "", description: "", version: "" }, parts: [{ resource: NEW_KEY, range: "*" }] })],
     ["session", write({ session: "none", action: "add", apply: true })], ["session", write({ session: "none", action: "view", leaf: "a", window: 1000, lock: [], exclude: [] })],
     ["session", write({ session: "none", action: "entry", leaf: "a", entry: "a", isPartly: false, window: 1000, lock: [], exclude: [] })],
     ["session", write({ session: "none", action: "addNote", apply: true, note: "note_x", on: { entry: "a" }, change: {} })],

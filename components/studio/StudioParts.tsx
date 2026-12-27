@@ -140,19 +140,25 @@ export function Fold({ label, note, defaultOpen, children }: { label: string; no
   );
 }
 
+/** What a person should know of a template before they have it. */
+export function TemplateOnce({ className = "" }: { className?: string }) {
+  return <p className={`studio-aside ${className}`} dir={useTextDirection()}>{useI18n().t("studio.template.once")}</p>;
+}
+
 /** One line of text to change in place: Enter or the button saves, Escape gives up. */
-export function LineForm({ id, label, submitLabel, initial, isBusy, error, mono = true, onSubmit, onCancel }: {
-  id: string; label: string; submitLabel: string; initial: string; isBusy: boolean; error?: ReactNode; mono?: boolean; onSubmit: (value: string) => void; onCancel?: () => void;
+export function LineForm({ id, label, submitLabel, initial, isBusy, error, mono = true, empty, onSubmit, onCancel }: {
+  id: string; label: string; submitLabel: string; initial: string; isBusy: boolean; error?: ReactNode; mono?: boolean; /** What it means to write nothing. Without it something has to be written. */ empty?: string; onSubmit: (value: string) => void; onCancel?: () => void;
 }) {
   const { t } = useI18n();
   const [value, setValue] = useState(initial);
   const text = value.trim();
+  const canSubmit = !isBusy && (text !== "" || empty !== undefined);
   return (
     <form
       className="studio-line-form"
       onSubmit={(event) => {
         event.preventDefault();
-        if (text && !isBusy) onSubmit(text);
+        if (canSubmit) onSubmit(text);
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing || !onCancel) return;
@@ -164,11 +170,11 @@ export function LineForm({ id, label, submitLabel, initial, isBusy, error, mono 
       <label htmlFor={id}>{label}</label>
       <div className="studio-line-form-row">
         <input
-          id={id} value={value} autoFocus spellCheck={false} autoCapitalize="off" autoCorrect="off" dir={mono ? "ltr" : "auto"}
+          id={id} value={value} placeholder={empty} autoFocus spellCheck={false} autoCapitalize="off" autoCorrect="off" dir={mono ? "ltr" : "auto"}
           className={mono ? "studio-input is-mono" : "studio-input"} aria-describedby={error ? `${id}-error` : undefined} aria-invalid={error ? true : undefined}
           onChange={(event) => setValue(event.target.value)} onFocus={(event) => event.target.select()}
         />
-        <ConfigButton type="submit" variant="primary" aria-disabled={isBusy || !text}>{submitLabel}</ConfigButton>
+        <ConfigButton type="submit" variant="primary" aria-disabled={!canSubmit}>{submitLabel}</ConfigButton>
         {onCancel && <ConfigButton variant="ghost" onClick={onCancel}>{t("sidebar.cancel")}</ConfigButton>}
       </div>
       {error && <div id={`${id}-error`} role="alert" className="studio-error">{error}</div>}

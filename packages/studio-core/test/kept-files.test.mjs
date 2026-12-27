@@ -102,7 +102,7 @@ test("ST-505: the command line shows it first, and publishes only what it has sh
   assert.deepEqual([shown.words.name, shown.entries.map(({ path }) => path), shown.uncommitted, shown.last], ["painter", ["SKILL.md", "extra.md"], [], null]);
   assert.deepEqual([bytesOf(root), readdirSync(join(studioRoot, ".studio")).sort()], before);
   assert.match(await studio(args), /Preview only: nothing was written\. A version that is published stays/);
-  for (const wrong of [["--apply"], ["--digest", shown.digest], ["--new", "--target", "lib_x/res_x"], ["--kind", "template"]]) assert.match(await studio([...args, ...wrong], 2), /^Usage/);
+  for (const wrong of [["--apply"], ["--digest", shown.digest], ["--new", "--target", "lib_x/res_x"], ["--kind", "bundle"], ["--keep-folder", "--drop-folder"]]) assert.match(await studio([...args, ...wrong], 2), /^Usage/);
   await studio([...args, "--digest", `sha256:${"0".repeat(64)}`, "--apply"], 3);
   assert.match(await studio([...args, "--digest", shown.digest, "--apply", "--name", "Other"], 3), /PLAN_STALE/, "another word is something else");
   assert.match(await studio([...args, "--digest", shown.digest, "--apply"]), /Published as lib_/);
@@ -112,4 +112,11 @@ test("ST-505: the command line shows it first, and publishes only what it has sh
   assert.match(await studio([...args, "--digest", same.digest, "--apply"]), /Nothing is new since lib_/);
   put(root, { "docs/one.md": "1\n", "docs/two.md": "2\n" });
   assert.match(await studio(["resource", "keep", "docs", "--project", projects.a, "--studio", studioRoot], 1), /--kind <kind>[^]*--entry[^]*--description/);
+  // A template: where its files will be is part of what was shown.
+  const template = ["resource", "keep", "docs/one.md", "docs/two.md", "--project", projects.a, "--studio", studioRoot, "--kind", "template", "--description", "d"];
+  const [kept, dropped] = [await studio([...template, "--json"]), await studio([...template, "--drop-folder", "--json"])];
+  assert.deepEqual([kept.within, dropped.within, kept.digest === dropped.digest], ["docs", "", false]);
+  assert.match(await studio(template), /Files, in a project in docs:/);
+  assert.match(await studio([...template, "--digest", kept.digest, "--apply"]), /Published as lib_/);
+  assert.match(await studio(["resource", "keep", "docs", "project.yaml", "--project", projects.a, "--studio", studioRoot, "--kind", "template", "--description", "d"], 1), /--leave-out project\.yaml/);
 });

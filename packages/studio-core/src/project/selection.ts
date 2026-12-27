@@ -8,17 +8,17 @@ import { canonicalBytes } from "#protocol/canonical.ts";
 import { blobDigest, lockDigest } from "#protocol/digest.ts";
 import { MAX_ISSUES, StudioError, type PublicError } from "#protocol/errors.ts";
 import { formatResourceKey, type ResourceKey } from "#protocol/ids.ts";
-import type { ResourceKind, ResourceManifest } from "#protocol/manifest.ts";
-import type { Binding, ProjectLock } from "#protocol/project.ts";
+import type { ResourceKind, ResourceManifest, TreeManifest } from "#protocol/manifest.ts";
+import type { Binding, ProjectLock, ProjectManifest } from "#protocol/project.ts";
 import { digestOf } from "#protocol/sha256.ts";
 import { openLocked } from "#project/apply.ts";
 import { bindingFor, writeBindings, type WantedBinding } from "#project/bindings.ts";
 import { readLockFile, readManifestFile, type ManifestFile, type ProjectPlace } from "#project/files.ts";
-import { misplacedOf } from "#project/plan.ts";
+import { misplacedOf, placedIn } from "#project/plan.ts";
 import { policyOf } from "#project/policy.ts";
-import { projectionFile } from "#project/records.ts";
+import { projectionFile, type Projection } from "#project/records.ts";
 import { namesIn, resolveWith, slugOf, type ResolutionPreview } from "#project/resolution.ts";
-import { readCatalogSnapshot, type CatalogMemory, type CatalogOptions } from "#registry/snapshot.ts";
+import { readCatalogSnapshot, type CatalogMemory, type CatalogOptions, type SnapshotReport } from "#registry/snapshot.ts";
 import type { ResolveOptions } from "#resolver/resolve.ts";
 
 /** Without a range: which version it is follows from all that has to go together. */
@@ -67,6 +67,7 @@ export interface SelectionTrial extends ResolutionPreview {
 }
 
 const keyOf = ({ libraryId, resourceId }: ResourceKey): ResourceKey => ({ libraryId, resourceId });
+const NO_FILES: TreeManifest = { schemaVersion: 1, entries: [] };
 const isPrerelease = (version: string) => semver.prerelease(version) !== null;
 
 /** What the new lock has because of these resources, and whatever else it changes the version of. */
@@ -99,13 +100,18 @@ function offeredBy({ identity, dependencies }: ResourceManifest, features: reado
   return [...found].map(([feature, resources]) => ({ by: keyOf(identity), feature, resources }));
 }
 
-interface Prepared { file: ManifestFile; wanted: Binding[]; trial: SelectionTrial }
-
-async function prepare({ studioRoot, store, projectId, at, selected, solver, signal, memory }: SelectionOptions): Promise<Prepared> {
-  const file = await readManifestFile({ studioRoot, projectId, at });
-  const { manifest } = file;
-  const lock = (await readLockFile(file.project))?.lock ?? null;
-  const report = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId, signal, memory });
+/** What the chosen ones are tried with. */
+interface Beside {
+  file: ManifestFile;
+  /** Of `file`, or another one that is to be. */
+  manifest: ProjectManifest;
+  lock: ProjectLock | null;
+  /** Only asked for when files have to stand somewhere. */
+  projection: () => Promise<Projection | null>;
+  report: SnapshotReport;
+}
+/** Also for a bundle, which is no project's (bundle.ts). */
+export async function tryTogether({ studioRoot, store, projectId, selected, solver, signal }: Omit<SelectionOptions, "memory" | "at">, { file, manifest, lock, projection, report }: Beside): Promise<{ wanted: Binding[]; trial: SelectionTrial }> {
   const { snapshot } = report;
   const releasesOf = Map.groupBy(snapshot.releases, ({ manifest: { identity } }) => formatResourceKey(identity) as string);
 
@@ -140,20 +146,22 @@ async function prepare({ studioRoot, store, projectId, at, selected, solver, sig
   const versions = new Map(instances.map((instance) => [formatResourceKey(instance) as string, instance.version]));
   const wanted = [...fresh].map(([key, { binding }]): Binding => (versions.has(key) ? { ...binding, range: `^${versions.get(key)}` as Binding["range"] } : binding));
 
-  // Two folders that cannot both be, or one that is not the project's to fill. The project's own come first, so that it is said of a chosen one.
-  if (result.status === "resolved" && wanted.some(({ mount }) => mount.mode !== "agent-only")) {
+  // Two folders that cannot both be, or one that is not the project's to fill, also what a bundle puts there. The project's own come first, so that it is said of a chosen one.
+  if (result.status === "resolved") {
     const all = { ...manifest, bindings: [...manifest.bindings, ...wanted] };
-    const byId = new Map(all.bindings.map((binding, index) => [binding.bindingId, { index, isMounted: binding.mount.mode !== "agent-only" }]));
-    const roots = [...result.lock.roots].sort((a, b) => byId.get(a.bindingId)!.index - byId.get(b.bindingId)!.index);
-    const mounted = instances.filter(({ instanceId }) => roots.some((root) => root.instanceId === instanceId && byId.get(root.bindingId)!.isMounted));
-    const opened = await openLocked({ studioRoot, store, projectId }, { instances: mounted });
-    const misplaced = misplacedOf({
-      manifest: all, before: lock, lock: { ...result.lock, roots }, releases: new Map(mounted.map(({ instanceId }, index) => [instanceId, opened.releases[index]])),
-      projection: (await projectionFile.read(file.project.root))?.content ?? null,
-    });
-    for (const { bindingId, target } of wanted) {
-      const issues = misplaced.filter((one) => one.bindingId === bindingId).map(({ issue }) => issue);
-      if (issues.length > 0) refused.push({ resource: target, error: new StudioError("PLAN_INVALID", { issues: issues.slice(0, MAX_ISSUES) }, { message: "Its files cannot be there. Choose another folder." }).toPublic() });
+    const manifests = new Map(instances.map(({ instanceId }, index) => [instanceId, preview.releases[index].manifest]));
+    const order = new Map<string, number>(all.bindings.map(({ bindingId }, index) => [bindingId, index]));
+    const next = { ...result.lock, roots: [...result.lock.roots].sort((a, b) => order.get(a.bindingId)! - order.get(b.bindingId)!) };
+    const placed = placedIn(all, next, (id) => manifests.get(id)!);
+    if (placed.some((one) => wanted.some(({ bindingId }) => bindingId === one.bindingId))) {
+      const mounted = instances.filter(({ instanceId }) => placed.some((one) => one.instanceId === instanceId));
+      const opened = new Map((await openLocked({ studioRoot, store, projectId }, { instances: mounted })).releases.map((release, index) => [mounted[index].instanceId, release]));
+      const releases = new Map([...manifests].map(([id, release]) => [id, opened.get(id) ?? { manifest: release, tree: NO_FILES }]));
+      const misplaced = misplacedOf({ manifest: all, before: lock, lock: next, releases, projection: await projection() });
+      for (const { bindingId, target } of wanted) {
+        const issues = misplaced.filter((one) => one.bindingId === bindingId).map(({ issue }) => issue);
+        if (issues.length > 0) refused.push({ resource: target, error: new StudioError("PLAN_INVALID", { issues: issues.slice(0, MAX_ISSUES) }, { message: "Its files cannot be there. Choose another folder." }).toPublic() });
+      }
     }
   }
 
@@ -172,7 +180,16 @@ async function prepare({ studioRoot, store, projectId, at, selected, solver, sig
     bindings: wanted.map(({ target, range, features, updateMode, mount }) => ({ target, range, features, updateMode, mount })),
   }));
   const names = (nameOf: (release: ResourceManifest) => string) => namesIn([told, result.status === "failed" ? result : null], preview.releases, snapshot, nameOf);
-  return { file, wanted, trial: { ...preview, ...told, digest, slugs: names(slugOf), names: names(({ metadata: { name } }) => name) } };
+  return { wanted, trial: { ...preview, ...told, digest, slugs: names(slugOf), names: names(({ metadata: { name } }) => name) } };
+}
+
+async function prepare({ studioRoot, store, projectId, at, signal, memory, ...options }: SelectionOptions): Promise<{ file: ManifestFile; wanted: Binding[]; trial: SelectionTrial }> {
+  const file = await readManifestFile({ studioRoot, projectId, at });
+  const { manifest } = file;
+  const lock = (await readLockFile(file.project))?.lock ?? null;
+  const report = await readCatalogSnapshot({ studioRoot, store, policy: policyOf(manifest), projectId, signal, memory });
+  const projection = async () => (await projectionFile.read(file.project.root))?.content ?? null;
+  return { file, ...await tryTogether({ studioRoot, store, projectId, signal, ...options }, { file, manifest, lock, projection, report }) };
 }
 
 /** What these resources come to in the project. Writes nothing. */

@@ -438,7 +438,6 @@ textarea.studio-input.is-tall { min-height: 92px; }
 
 /* Several for the project (M5-ADR-0073): the same box before each row of the library. */
 .studio-row > .studio-tick { margin-inline-start: 0; }
-.studio-row > span.studio-tick { cursor: default; }
 .studio-select-list :is(.studio-line-form, .studio-under-row) { padding-inline: calc(var(--studio-target) + 37px) 8px; }
 .studio-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; overflow-wrap: anywhere; }
 .studio-verdict svg { flex-shrink: 0; }
@@ -447,6 +446,17 @@ textarea.studio-input.is-tall { min-height: 92px; }
 .studio-select-along > li { align-items: center; min-height: var(--studio-target); }
 .studio-select-along .studio-meta { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .studio-select-along .studio-name { flex: 0 1 auto; }
+
+/* Bundles and templates (M6-ADR-0078). What is in a bundle stands under it, quieter than what was chosen by itself. */
+.studio-inside { padding-inline-start: 29px; padding-bottom: 4px; }
+.studio-inside .studio-fold-head { width: auto; color: var(--text-muted); font-size: 11px; }
+.studio-part-row { box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--studio-target); padding: 0 6px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; text-align: start; }
+button.studio-part-row:hover { background: var(--bg-hover); }
+.studio-inside .studio-part-row { color: var(--text-muted); font-size: 12px; }
+.studio-part-row .studio-meta { flex-shrink: 0; }
+.studio-bundle-head { margin: 0; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.studio-gate-template { width: 280px; max-width: 100%; align-items: center; }
+.studio-release-head > .studio-under-row { flex-basis: 100%; padding: 0; }
 
 @media (max-width: 640px), (pointer: coarse) {
   textarea.studio-input.is-wide { min-height: 44px; padding-block: 10px; }

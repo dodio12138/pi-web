@@ -11,10 +11,10 @@ import { readFileInsideRoot, resolveInsideRoot } from "#protocol/fs-path.ts";
 import type { StudioId } from "#protocol/ids.ts";
 import { lockIssues } from "#protocol/lock.ts";
 import type { ProjectLock, ProjectManifest } from "#protocol/project.ts";
-import { PROJECT_FILE, assertOfStudio, readProject, realRoot, type Project } from "#registry/projects.ts";
+import { LOCK_FILE, PROJECT_FILE, assertOfStudio, readProject, realRoot, type Project } from "#registry/projects.ts";
 import { readStudio } from "#registry/studio.ts";
 
-export const LOCK_FILE = "project.lock.yaml";
+export { LOCK_FILE };
 /** A program writes the lock, with every release that is needed, so it may be longer than what a person writes. */
 const LOCK_LIMITS: DecodeLimits = { maxBytes: 16 * 1024 * 1024, maxDepth: DEFAULT_DECODE_LIMITS.maxDepth, maxNodes: 1_000_000 };
 

@@ -6,9 +6,9 @@ import { seenName } from "@/lib/studio-seen";
 import { PatchDiffFiles } from "../MessageView";
 import { ConfigButton } from "../SettingsUi";
 import { formatBytes } from "../debug-panel-state";
-import { ChevronIcon, PlusIcon, SpinnerIcon, TrashIcon } from "../SidebarIcons";
+import { ChevronIcon, FolderIcon, PlusIcon, SpinnerIcon, TrashIcon } from "../SidebarIcons";
 import { Tick } from "./StudioKeepPick";
-import { BackRow, Batches, Busy, ErrorText, KindIcon, kindLabel, Notice, Scroller, useTextDirection, WarningIcon } from "./StudioParts";
+import { BackRow, Batches, Busy, ErrorText, KindIcon, kindLabel, Notice, Scroller, TemplateOnce, useTextDirection, WarningIcon } from "./StudioParts";
 import { Disclosure } from "./StudioTaskParts";
 import { asClientError, keepApi, type ClientError, type KeepFile, type KeepLook } from "./studio-client";
 import { FOUND, OWN, byFile, draftName, orderOf, ruleKey, stateOf, toggleFiles, type KeepDraft, type KeepState, type KeepWords, type Missing, type Said } from "./keep-form";
@@ -40,17 +40,16 @@ function useLook(cwd: string, { from, paths, also, resource, sent }: KeepDraft, 
   return { look: answer?.look ?? null, error: answer?.error ?? null, isCurrent: answer !== null && answer.key === key && answer.error === null, again };
 }
 
-const MISSING: Record<Missing, MessageKey> = {
+export const MISSING: Record<Missing, MessageKey> = {
   files: "studio.put.needs.files", kind: "studio.put.needs.kind", name: "studio.put.needs.name", description: "studio.put.needs.description", entry: "studio.put.needs.entry", slug: "studio.put.needs.slug", version: "studio.put.needs.version", higher: "studio.put.needs.higher",
 };
-const KINDS = ["skill", "knowledge", "asset"] as const;
+const KINDS = ["skill", "knowledge", "asset", "template"] as const;
 
 export function StudioKeepForm({ cwd, project, draft, names, isShown, error: refused, onChange, onBack, onDiscard, onPublish }: {
   cwd: string; project: string; draft: KeepDraft; names: ReadonlyMap<string, string>; isShown: boolean; /** Why the last try to publish it did not work. */ error: ClientError | null;
   onChange: (draft: KeepDraft) => void; onBack: () => void; onDiscard: () => void; onPublish: (draft: KeepDraft, order: ReturnType<typeof orderOf>) => void;
 }) {
   const { t } = useI18n();
-  const dir = useTextDirection();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const { look, error, isCurrent, again } = useLook(cwd, draft, isShown, refused);
@@ -99,33 +98,45 @@ export function StudioKeepForm({ cwd, project, draft, names, isShown, error: ref
               </div>
             )}
             <Words look={look} state={state} id={id} field={field} wrong={wrong} onSay={say} />
-            <Files cwd={cwd} draft={draft} look={look} state={state} onToggle={toggle} onTake={(path) => onChange({ ...draft, also: [...draft.also, look.base === "" ? path : `${look.base}/${path}`] })}>{wrong("files")}</Files>
+            <Files cwd={cwd} draft={draft} look={look} state={state} onToggle={toggle} onTake={(path) => onChange({ ...draft, also: [...draft.also, look.base === "" ? path : `${look.base}/${path}`] })} onWithin={(within) => onChange({ ...draft, within })}>{wrong("files")}</Files>
             <Facts project={project} draft={draft} look={look} state={state} names={names} />
           </div>
         )}
       </Scroller>
       {look && state && (
-        <footer className="studio-footer studio-put-footer">
-          <div className="studio-width">
-            <div className="studio-footer-status" role="status" dir={dir}>
-              {refused ? <span className="studio-error"><ErrorText error={refused} /></span> : isBusy ? t("studio.goesOn") : state.isSame ? t("studio.put.same", { version: look.last!.words.version }) : wrong("version") || wrong("higher") || null}
-            </div>
-            <div className="studio-put-go">
-              {!state.isSame && (
-                <label className="studio-put-version">
-                  <span>{t("studio.put.version")}{look.last && <span className="studio-dim" dir="ltr"> {look.last.words.version} →</span>}</span>
-                  <input className="studio-input is-mono" dir="ltr" readOnly={isBusy} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={state.words.version ?? ""} {...field(needs("higher") ? "higher" : "version")} data-put="version" onChange={(event) => say({ version: event.target.value })} />
-                  <span>{t("studio.put.stays")}</span>
-                </label>
-              )}
-              <ConfigButton variant="primary" className={isBusy ? "studio-order is-busy" : "studio-order"} data-studio-focus="put-publish" aria-disabled={!isCurrent || isBusy || isStopped || state.isSame} aria-busy={isBusy || (!isCurrent && !error) || undefined} onClick={publish}>
-                {(isBusy || (!isCurrent && !error)) && <SpinnerIcon className="sidebar-spin" />}<bdi>{t("studio.put.publish")}</bdi>
-              </ConfigButton>
-            </div>
-          </div>
-        </footer>
+        <PutFooter
+          status={refused ? <span className="studio-error"><ErrorText error={refused} /></span> : isBusy ? t("studio.goesOn") : state.isSame ? t("studio.put.same", { version: look.last!.words.version }) : wrong("version") || wrong("higher") || null}
+          version={state.words.version ?? ""} last={look.last?.words.version ?? null} isSame={state.isSame} isBusy={isBusy} isWaiting={!isCurrent && !error} canPublish={isCurrent && !isStopped} field={field(needs("higher") ? "higher" : "version")}
+          onVersion={(version) => say({ version })} onPublish={publish}
+        />
       )}
     </div>
+  );
+}
+
+/** The end of a page that puts something into the library: the version, and the one button that does it. */
+export function PutFooter({ status, version, last, isSame, isBusy, isWaiting, canPublish, field, onVersion, onPublish }: {
+  status: ReactNode; version: string; /** The version before. */ last: string | null; isSame: boolean; isBusy: boolean; isWaiting: boolean; canPublish: boolean; field: object; onVersion: (version: string) => void; onPublish: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <footer className="studio-footer studio-put-footer">
+      <div className="studio-width">
+        <div className="studio-footer-status" role="status" dir={useTextDirection()}>{status}</div>
+        <div className="studio-put-go">
+          {!isSame && (
+            <label className="studio-put-version">
+              <span>{t("studio.put.version")}{last !== null && <span className="studio-dim" dir="ltr"> {last} →</span>}</span>
+              <input className="studio-input is-mono" dir="ltr" readOnly={isBusy} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={version} {...field} data-put="version" onChange={(event) => onVersion(event.target.value)} />
+              <span>{t("studio.put.stays")}</span>
+            </label>
+          )}
+          <ConfigButton variant="primary" className={isBusy ? "studio-order is-busy" : "studio-order"} data-studio-focus="put-publish" aria-disabled={!canPublish || isBusy || isSame} aria-busy={isBusy || isWaiting || undefined} onClick={onPublish}>
+            {(isBusy || isWaiting) && <SpinnerIcon className="sidebar-spin" />}<bdi>{t("studio.put.publish")}</bdi>
+          </ConfigButton>
+        </div>
+      </div>
+    </footer>
   );
 }
 
@@ -151,6 +162,25 @@ function InTheWay({ problems, files, onLeaveOut }: { problems: readonly Said[]; 
   );
 }
 
+/** What it is called, and what it is for. */
+export function Naming({ id, name, description, field, wrong, onSay }: { id: string; name: string; description: string; field: (name: Missing) => object; wrong: (name: Missing) => ReactNode; onSay: (words: Partial<KeepWords>) => void }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <section className="studio-field">
+        <label htmlFor={`${id}-name-field`}>{t("studio.put.name")}</label>
+        <input id={`${id}-name-field`} className="studio-input is-wide" dir="auto" maxLength={256} value={name} {...field("name")} onChange={(event) => onSay({ name: event.target.value })} />
+        {wrong("name")}
+      </section>
+      <section className="studio-field">
+        <label htmlFor={`${id}-description-field`}>{t("studio.put.description")}</label>
+        <textarea id={`${id}-description-field`} className="studio-input is-wide" dir="auto" rows={2} maxLength={4096} value={description} {...field("description")} onChange={(event) => onSay({ description: event.target.value })} />
+        {wrong("description")}
+      </section>
+    </>
+  );
+}
+
 function Words({ look, state: { words, files }, id, field, wrong, onSay }: { look: KeepLook; state: KeepState; id: string; field: (name: Missing) => object; wrong: (name: Missing) => ReactNode; onSay: (words: Partial<KeepWords>) => void }) {
   const { t } = useI18n();
   const canBeSkill = look.entries.some(({ path }) => path === "SKILL.md");
@@ -160,22 +190,14 @@ function Words({ look, state: { words, files }, id, field, wrong, onSay }: { loo
       {look.last ? null : (
         <section className="studio-field">
           <h4 id={`${id}-kind-label`}>{t("studio.kinds")}</h4>
-          <div role="group" aria-labelledby={`${id}-kind-label`} className="studio-choices is-start">
+          <div role="group" aria-labelledby={`${id}-kind-label`} className="studio-choices is-start is-wrapping">
             {kinds.map((kind, index) => <button key={kind} type="button" aria-pressed={words.kind === kind} {...(index === 0 ? field("kind") : {})} aria-invalid={undefined} onClick={() => onSay({ kind })}><KindIcon kind={kind} /><span aria-hidden="true">{t(kindLabel(kind))}</span></button>)}
           </div>
           {wrong("kind")}
+          {words.kind === "template" && <TemplateOnce />}
         </section>
       )}
-      <section className="studio-field">
-        <label htmlFor={`${id}-name-field`}>{t("studio.put.name")}</label>
-        <input id={`${id}-name-field`} className="studio-input is-wide" dir="auto" maxLength={256} value={words.name ?? ""} {...field("name")} onChange={(event) => onSay({ name: event.target.value })} />
-        {wrong("name")}
-      </section>
-      <section className="studio-field">
-        <label htmlFor={`${id}-description-field`}>{t("studio.put.description")}</label>
-        <textarea id={`${id}-description-field`} className="studio-input is-wide" dir="auto" rows={2} maxLength={4096} value={words.description ?? ""} {...field("description")} onChange={(event) => onSay({ description: event.target.value })} />
-        {wrong("description")}
-      </section>
+      <Naming id={id} name={words.name ?? ""} description={words.description ?? ""} field={field} wrong={wrong} onSay={onSay} />
       {words.kind === "knowledge" && files.length > 1 && (
         <section className="studio-field">
           <label htmlFor={`${id}-entry-field`}>{t("studio.put.entry")}</label>
@@ -201,7 +223,7 @@ function Words({ look, state: { words, files }, id, field, wrong, onSay }: { loo
   );
 }
 
-function Files({ cwd, draft, look, state, onToggle, onTake, children }: { cwd: string; draft: KeepDraft; look: KeepLook; state: KeepState; onToggle: (files: string[]) => void; onTake: (path: string) => void; children: ReactNode }) {
+function Files({ cwd, draft, look, state, onToggle, onTake, onWithin, children }: { cwd: string; draft: KeepDraft; look: KeepLook; state: KeepState; onToggle: (files: string[]) => void; onTake: (path: string) => void; onWithin: (within: string) => void; children: ReactNode }) {
   const { t } = useI18n();
   const nodes = useMemo(() => treeOf({ schemaVersion: 1, entries: [...look.entries] }), [look.entries]);
   const remarks = useMemo(() => {
@@ -211,12 +233,21 @@ function Files({ cwd, draft, look, state, onToggle, onTake, children }: { cwd: s
   }, [look.remarks]);
   const size = state.entries.reduce((sum, entry) => sum + (entry.type === "file" ? entry.sizeBytes : 0), 0);
   const ignored = look.leftOut.filter(({ rule }) => rule === "exclude.gitIgnored");
-  const shared = { cwd, draft, look, remarks, out: new Set(draft.without), isOpen: look.entries.length <= MAX_OPEN_FILES, onToggle };
+  const shared = { cwd, draft, look, remarks, out: new Set([...draft.without, ...state.neverIn]), never: new Set(state.neverIn), isOpen: look.entries.length <= MAX_OPEN_FILES, onToggle };
   return (
     <section className="studio-section">
       <h4 tabIndex={-1} data-put="files">{t("studio.files", { count: state.files.length })}<span className="studio-fold-note" dir="ltr">{formatBytes(size)}</span></h4>
       {children}
-      <Nodes nodes={nodes} {...shared} />
+      {state.within === null || look.base === "" ? <Nodes nodes={nodes} {...shared} /> : (
+        // Where they stand in a project: in this folder, or without it.
+        <ul className="studio-files studio-tree"><li>
+          <div className={state.within === "" ? "studio-tree-row is-out" : "studio-tree-row"}>
+            <Tick label={t("studio.template.keepFolder", { folder: seenName(look.base) })} state={state.within !== ""} isDisabled={look.last !== null} onChange={() => onWithin(state.within === "" ? look.base : "")} />
+            <span className="studio-file"><span className="studio-kind"><FolderIcon size={14} /></span><span className="studio-path" dir="ltr">{seenName(look.base)}/</span></span>
+          </div>
+          <div className={state.within === "" ? undefined : "studio-tree-inside"}><Nodes nodes={nodes} {...shared} /></div>
+        </li></ul>
+      )}
       {look.gone.length > 0 && <ul className="studio-files studio-tree">{look.gone.map((path) => <li key={path}><div className="studio-tree-row is-gone"><span className="studio-sign is-deleted" role="img" aria-label={t("studio.removed")}>−</span><span className="studio-path" dir="ltr">{seenName(path)}</span></div></li>)}</ul>}
       {ignored.length > 0 && (
         <Disclosure label={t("studio.put.ignoredFiles", { count: ignored.length })}>
@@ -229,7 +260,7 @@ function Files({ cwd, draft, look, state, onToggle, onTake, children }: { cwd: s
   );
 }
 
-interface NodesProps { cwd: string; draft: KeepDraft; look: KeepLook; remarks: ReadonlyMap<string, Said[]>; out: ReadonlySet<string>; isOpen: boolean; onToggle: (files: string[]) => void }
+interface NodesProps { cwd: string; draft: KeepDraft; look: KeepLook; remarks: ReadonlyMap<string, Said[]>; out: ReadonlySet<string>; /** Those that stay out whatever is pressed. */ never: ReadonlySet<string>; isOpen: boolean; onToggle: (files: string[]) => void }
 const Nodes = ({ nodes, ...shared }: NodesProps & { nodes: readonly TreeNode[] }) => <ul className="studio-files studio-tree"><Batches items={nodes}>{(node) => (node.children ? <FolderNode key={node.path} node={node} {...shared} /> : <FileNode key={node.path} node={node} {...shared} />)}</Batches></ul>;
 const below = (node: TreeNode): string[] => (node.children ? node.children.length === 0 ? [node.path] : node.children.flatMap(below) : [node.path]);
 
@@ -250,7 +281,7 @@ function FolderNode({ node, ...shared }: NodesProps & { node: TreeNode }) {
 }
 
 /** A file opens where it stands: what is new in it, or all of it. */
-function FileNode({ node: { name, path, sizeBytes = 0 }, cwd, draft, look, remarks, out, onToggle }: NodesProps & { node: TreeNode }) {
+function FileNode({ node: { name, path, sizeBytes = 0 }, cwd, draft, look, remarks, out, never, onToggle }: NodesProps & { node: TreeNode }) {
   const { t } = useI18n();
   const [isOpen, setOpen] = useState(false);
   const [file, setFile] = useState<KeepFile | null>(null);
@@ -274,12 +305,12 @@ function FileNode({ node: { name, path, sizeBytes = 0 }, cwd, draft, look, remar
   return (
     <li>
       <div className={isIn ? "studio-tree-row" : "studio-tree-row is-out"}>
-        <Tick label={seenName(name)} state={isIn} onChange={() => onToggle([path])} />
+        <Tick label={seenName(name)} state={isIn} isDisabled={never.has(path)} onChange={() => onToggle([path])} />
         <button type="button" className="studio-file" aria-expanded={isOpen} onClick={() => setOpen(!isOpen)}>
           <ChevronIcon size={12} className="studio-chevron" />
           {last && <span className={`studio-sign is-${change ?? "same"}`} role={change && "img"} aria-label={change && t(change === "added" ? "studio.added" : "studio.changed")}>{change === "added" ? "+" : change ? "~" : ""}</span>}
           <span className="studio-path" dir="ltr">{seenName(name)}</span>
-          <span className="studio-fold-note" dir="ltr">{formatBytes(sizeBytes)}</span>
+          {never.has(path) ? <span className="studio-fold-note">{t("studio.template.ownFile")}</span> : <span className="studio-fold-note" dir="ltr">{formatBytes(sizeBytes)}</span>}
         </button>
       </div>
       {isIn && remarks.get(path)?.map((one) => <p key={one.rule} className="studio-put-remark"><WarningIcon /><span>{t(ruleKey(one))}{one.lines.length > 0 && <span className="studio-dim" dir="ltr"> :{one.lines.join(", ")}</span>}</span></p>)}

@@ -181,7 +181,7 @@ await permit();                                           // 使用读到的内�
 
 ```ts
 import {
-  addSelection, adoptProject, applyChanges, applyPlan, bindResource, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, previewResolution, readAppliedSkills, readProjectFiles, readProjectOverview, recoverChanges, recoverProject, trySelection, unbindResource, withProjectLock,
+  addSelection, adoptProject, applyChanges, applyPlan, bindResource, createProjectFrom, exportProject, importProject, locateProject, previewApply, previewExport, previewImport, previewResolution, publishBundle, readAppliedSkills, readProjectFiles, readProjectOverview, recoverChanges, recoverProject, tryBundle, trySelection, unbindResource, withProjectLock,
 } from "studio-core/project";
 
 const { project, manifest, lock } = await readProjectFiles(studioRoot, projectId); // lock 为 null 表示还没有；损坏的锁会报错
@@ -194,6 +194,8 @@ await unbindResource({ studioRoot, projectId, target, apply: true }); // 资源�
 const selection = { studioRoot, store, projectId, solver, selected: [{ target }, { target: asset, mountPath: "assets/hero" }] };
 const trial = await trySelection(selection);                      // 几个一起选会怎样：chosen、along（带上什么、谁需要）、offered（没带的可选依赖）、refused；什么都不写
 if (trial.digest) await addSelection({ ...selection, digest: trial.digest }); // 一次全部绑定；与试的时候不同就是 PLAN_STALE
+const bundle = await tryBundle({ studioRoot, store, projectId, solver, bundle: null, selected: [{ target }, { target: asset }] }); // 几样存成一个会是什么：parts（每样的范围）、refused；不看项目已有的
+await createProjectFrom({ studioRoot, store, root, name, template }); // 新项目，从一开始就绑定这个模板；文件要等应用
 
 const options = { studioRoot, store, projectId, mode: { type: "install" }, solver };
 const { result, slugs, releases, problems, plan } = await previewApply(options); // 什么都不写；只要解析结果时用 previewResolution
@@ -532,7 +534,7 @@ npm run --silent studio -- resource keep <路径>… --project <项目 ID> --stu
 npm run --silent studio -- resource keep <路径>… --project <项目 ID> --studio <根目录> --digest <摘要> --apply
 ```
 
-加 `--attempt <尝试 ID>` 取的是已接受的结果里的文件，不是文件夹里现在的。同一处再来一次就是新版本。画面上的“放进资源库”做同样的事。
+加 `--attempt <尝试 ID>` 取的是已接受的结果里的文件，不是文件夹里现在的。`--kind template` 把这些文件做成模板，新项目从它们开始；`resource bundle` 把几样资源存成一个组合包，同样先看再发布。同一处再来一次就是新版本。画面上的“放进资源库”做同样的事。
 
 从发布好的 Skill 到放进项目：
 
@@ -593,7 +595,8 @@ npm run --silent studio -- project export <项目 ID> --to <新目录> --studio 
 npm run --silent studio -- project import <目录> --studio <根目录> [--preview]
 npm run --silent studio -- resolve <项目 ID> --preview --studio <根目录> [--mode install|update|update-all|frozen] [--target <库 ID>/<资源 ID>]… [--keep <路径>]… [--replace <路径>]… [--beside <路径>]…   # --target 只用于 update，必须有
 npm run --silent studio -- apply <项目 ID> --digest <计划的摘要> --studio <根目录> [--mode …] [--target …]… [--keep …]… [--replace …]… [--beside …]…   # 选项与预览时相同
-npm run --silent studio -- resource keep <路径>… --project <项目 ID> --studio <根目录> [--at <目录>] [--attempt <尝试 ID>] [--new | --target <库 ID>/<资源 ID>] [--kind skill|knowledge|asset] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>] [--license <许可>] [--version <版本>] [--also <路径>]… [--leave-out <路径>]… [--digest <摘要> --apply]
+npm run --silent studio -- resource keep <路径>… --project <项目 ID> --studio <根目录> [--at <目录>] [--attempt <尝试 ID>] [--new | --target <库 ID>/<资源 ID>] [--kind skill|knowledge|asset|template] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>] [--license <许可>] [--version <版本>] [--also <路径>]… [--leave-out <路径>]… [--keep-folder | --drop-folder] [--digest <摘要> --apply]
+npm run --silent studio -- resource bundle <库 ID>/<资源 ID>… --project <项目 ID> --studio <根目录> [--at <目录>] [--target <库 ID>/<资源 ID>] [--name <名称>] [--description <说明>] [--version <版本>] [--feature <库 ID>/<资源 ID>=<名称>]… [--digest <摘要> --apply]   # 几样存成一个组合包；--target：它的新版本
 npm run --silent studio -- resource create <目录> --library <库 ID> [--kind <类型>] [--entry <路径>] [--name <名称>] [--slug <slug>] [--description <说明>]
 npm run --silent studio -- resource validate <目录>
 npm run --silent studio -- source approve <库 ID，新库写 new> --allow publish,lifecycle --studio <根目录> [--project <项目 ID>]   # 打印来源和库的 ID

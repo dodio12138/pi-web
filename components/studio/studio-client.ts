@@ -1,8 +1,8 @@
-import type { BindingChange, BindingOverview, ConflictChoices, FileOperation, LocatedProject, ProjectOverview, ProjectPlan, SelectionTrial } from "@/packages/studio-core/src/project/index";
+import type { BindingChange, BindingOverview, BundleTrial, BundleWords, ConflictChoices, FileOperation, LocatedProject, NeededResource, ProjectOverview, ProjectPlan, SelectionTrial } from "@/packages/studio-core/src/project/index";
 import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from "@/packages/studio-core/src/index";
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
-import type { NamedProject } from "@/lib/studio-service";
+import type { NamedProject, OfferedTemplate } from "@/lib/studio-service";
 import type { ProjectCount, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
 import type { BackupJobView } from "@/lib/studio-backup-job";
 import type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, KeepQuery } from "@/lib/studio-keep";
@@ -16,7 +16,7 @@ export type { NamedProject, ProjectCount };
 export type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, ViewOf };
 export type { Passage, TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
 export type TaskContent = TaskDetail["content"];
-export type { BindingOverview, FileOperation, FoundResource, ProjectOverview, ProjectPlan, SearchReport };
+export type { BindingOverview, BundleWords, FileOperation, FoundResource, NeededResource, OfferedTemplate, ProjectOverview, ProjectPlan, SearchReport };
 
 export interface StudioSettingsView {
   enabled: boolean;
@@ -33,7 +33,8 @@ export interface StudioSettingsChange {
 }
 
 export type StudioProject =
-  | Exclude<LocatedProject, { state: "elsewhere" | "ready" }>
+  | (Extract<LocatedProject, { state: "none" }> & { /** That the folder could begin with. Only when there are any. */ templates?: OfferedTemplate[] })
+  | Exclude<LocatedProject, { state: "elsewhere" | "ready" | "none" }>
   | ({ state: "elsewhere" | "ready"; projectId: string; name: string } & ProjectOverview);
 export type ReadyProject = Extract<StudioProject, { bindings: unknown }>;
 
@@ -71,6 +72,7 @@ export interface StudioRelease {
   lifecycle: Lifecycle;
   manifest: ResourceManifest;
   tree: TreeManifest;
+  needs: NeededResource[];
 }
 export interface BindRequest {
   cwd: string;
@@ -91,6 +93,21 @@ export interface SelectTrial extends Pick<SelectionTrial, "digest" | "present" |
   releases: ReleaseSummary[];
   failure: Extract<ResolveResult, { status: "failed" }> | null;
 }
+
+/** Several as one: what the bundle would be, or publishing exactly that. `bundle`: the one to make a new version of. */
+export interface BundleRequest {
+  cwd: string;
+  bundle: string | null;
+  selected: { resource: string; features?: string[] }[];
+}
+export interface BundleOrder extends Omit<BundleRequest, "cwd"> {
+  action: "bundle";
+  /** The ID of the bundle, which for a new one the page has made up. */
+  resource: string;
+  words: BundleWords;
+  parts: { resource: string; range: string }[];
+}
+export type BundleAnswer = SelectTrial & { bundle: Pick<BundleTrial, "parts" | "last" | "next"> };
 
 /** `session`: Pi's ID of the open chat. */
 interface ChatRequest { cwd: string; session: string }
@@ -134,13 +151,19 @@ async function call<T>(path: string, init?: { method: "POST" | "PUT"; body: obje
 }
 
 const post = <T>(path: string, body: object, signal?: AbortSignal) => call<T>(path, { method: "POST", body, signal });
+/** A trial that does not work out is an answer, too. */
+const trial = <T extends SelectTrial>(path: string, body: object, signal: AbortSignal) => post<T>(path, { ...body, apply: false }, signal).catch((cause: unknown): T => {
+  const answer = cause instanceof StudioCallError ? cause.body as Partial<T> | null : null;
+  if (answer?.failure) return answer as T;
+  throw cause;
+});
 const query = (values: Record<string, string>) => new URLSearchParams(values).toString();
 
 export const studioApi = {
   settings: () => call<StudioSettingsView>("settings"),
   changeSettings: (body: StudioSettingsChange) => call<StudioSettingsView>("settings", { method: "PUT", body }),
   project: (cwd: string) => call<StudioProject>(`project?${query({ cwd })}`),
-  createProject: (cwd: string, name: string) => post<object>("project", { cwd, action: "create", name }),
+  createProject: (cwd: string, name: string, template: string | null) => post<object>("project", { cwd, action: "create", name, ...(template === null ? {} : { template }) }),
   registerProject: (cwd: string) => post<object>("project", { cwd, action: "register" }),
   recoverProject: (cwd: string) => post<{ status: string }>("project", { cwd, action: "recover" }),
   resources: (cwd: string, text: string) => call<SearchReport>(`resources?${query({ cwd, ...(text ? { q: text } : {}) })}`),
@@ -148,12 +171,8 @@ export const studioApi = {
   releaseFile: (cwd: string, key: string, version: string, file: string) => call<{ file: { path: string; text: string } }>(`resources/${key}/${encodeURIComponent(version)}?${query({ cwd, file })}`),
   bind: (body: BindRequest) => post<BindingChange>("bind", { ...body, apply: true }),
   unbind: (cwd: string, resource: string) => post<BindingChange>("unbind", { cwd, resource, apply: true }),
-  /** One that does not work out is an answer, too. */
-  trySelection: (body: SelectRequest, signal: AbortSignal) => post<SelectTrial>("select", { ...body, apply: false }, signal).catch((cause: unknown): SelectTrial => {
-    const trial = cause instanceof StudioCallError ? cause.body as Partial<SelectTrial> | null : null;
-    if (trial?.failure) return trial as SelectTrial;
-    throw cause;
-  }),
+  trySelection: (body: SelectRequest, signal: AbortSignal) => trial<SelectTrial>("select", body, signal),
+  tryBundle: (body: BundleRequest, signal: AbortSignal) => trial<BundleAnswer>("bundle", body, signal),
   addSelection: (body: SelectRequest & { digest: string }) => post<{ status: string }>("select", { ...body, apply: true }),
   preview: (body: PlanRequest) => post<StudioPreview>("preview", body),
   apply: (body: ApplyRequest) => post<ApplyAnswer>("apply", body),
@@ -201,7 +220,10 @@ export const keepApi = {
   folder: (cwd: string, attempt: string | undefined, folder: string, signal: AbortSignal) => library<KeepFolder>(cwd, { action: "folder", attempt, folder }, signal),
   look: (cwd: string, query: Omit<Extract<KeepQuery, { action: "look" }>, "action">, signal: AbortSignal) => library<KeepLook>(cwd, { action: "look", ...query }, signal),
   file: (cwd: string, query: Omit<Extract<KeepQuery, { action: "file" }>, "action">) => library<KeepFile>(cwd, { action: "file", ...query }),
-  publish: (cwd: string, order: KeepOrder) => library<KeepDone>(cwd, order),
+  publish(cwd: string, order: KeepOrder | BundleOrder): Promise<KeepDone> {
+    if (order.action === "publish") return library<KeepDone>(cwd, order);
+    return post<KeepDone>("bundle", { cwd, ...order, action: undefined, apply: true });
+  },
 };
 
 const choicesBody = (choices: Choices): { choices?: ConflictChoices } => {
