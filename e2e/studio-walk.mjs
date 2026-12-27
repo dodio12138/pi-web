@@ -258,6 +258,8 @@ try {
   await page.goto(`${base}/?session=${chat}`);
   await composer.waitFor();
   await openSettings();
+  // They open where they were left.
+  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "General", exact: true }).click();
   await page.getByRole("switch", { name: "Use Studio" }).click();
   await panel.waitFor({ state: "detached" });
   await page.keyboard.press("Escape");
