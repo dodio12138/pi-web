@@ -7,6 +7,11 @@ import test from "node:test";
 import { defineDatabase, migrateDatabase, openDatabase, rebuildDatabase, restoreDatabase } from "../src/storage/index.ts";
 import { assertCode, assertCodeAsync } from "./helpers.mjs";
 import { notes, one, race, startWorker, temporaryDirectory, wrappedDriver } from "./support/databases.mjs";
+import { keptContext } from "../src/context/database.ts";
+import { keptExecution } from "../src/execution/database.ts";
+import { digestOf } from "../src/protocol/sha256.ts";
+import { registryIndex } from "../src/registry/registry-index.ts";
+import { latestVersion, schemaOf } from "../src/storage/definition.ts";
 
 async function atVersion(t, version, authority) {
   const directory = temporaryDirectory(t);
@@ -310,4 +315,10 @@ test("O01: an authoritative or foreign database is never rebuilt", async (t) => 
   const other = defineDatabase({ ...index(1), applicationId: 5 });
   await assertCodeAsync(rebuildDatabase({ path, definition: other, populate: () => {} }), "INVALID_SCHEMA", "database.wrongApplication");
   assert.equal(content(path), before);
+});
+
+// A database is damaged when it is not made as its migrations make it now (M6-ADR-0081), so every Node, with its own SQLite, has to make the same.
+test("whatever SQLite comes with Node, the migrations make the same tables", () => {
+  const made = Object.entries({ execution: keptExecution.definition, context: keptContext.definition, index: registryIndex }).map(([name, definition]) => [name, latestVersion(definition), digestOf(Buffer.from(schemaOf(definition, latestVersion(definition)))).slice(0, 19)]);
+  assert.deepEqual(made, [["execution", 7, "sha256:503831b7c838"], ["context", 2, "sha256:6023eb538d9f"], ["index", 1, "sha256:18e1831ecdb5"]]);
 });

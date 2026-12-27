@@ -80,11 +80,12 @@ export function assertApplication(connection: SqlConnection, definition: Databas
   if (found !== definition.applicationId) throw invalid([{ pointer: "", rule: "database.wrongApplication" }], documentType(definition));
 }
 
-const SCHEMA = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name";
+/** SQLite puts quotes around a table's name when it is renamed, which another version of it may do in another way. */
+const schemaIn = (connection: SqlConnection): string => JSON.stringify(connection.all<{ sql: string | null }>("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").map((row) => ({ ...row, sql: row.sql?.replaceAll('"', "") ?? null })));
 /** By the migrations, which are frozen; each version once. */
 const schemas = new WeakMap<DatabaseDefinition["migrations"], Map<number, string>>();
 /** All that a database of this version holds in tables, indexes, triggers and views, as its migrations make it. */
-function schemaOf(definition: DatabaseDefinition, version: number): string {
+export function schemaOf(definition: DatabaseDefinition, version: number): string {
   const known = schemas.get(definition.migrations) ?? new Map<number, string>();
   const made = known.get(version);
   if (made !== undefined) return made;
@@ -92,7 +93,7 @@ function schemaOf(definition: DatabaseDefinition, version: number): string {
   try {
     connection.exec(CREATE_HISTORY);
     for (const { sql } of definition.migrations.slice(0, version)) connection.exec(sql);
-    const schema = JSON.stringify(connection.all(SCHEMA));
+    const schema = schemaIn(connection);
     if (Object.isFrozen(definition.migrations)) schemas.set(definition.migrations, known.set(version, schema));
     return schema;
   } finally {
@@ -122,7 +123,7 @@ export function inspectHistory(connection: SqlConnection, definition: DatabaseDe
   if (history.some((row, index) => row.checksum !== expected[index])) {
     throw new StudioError("INTEGRITY_FAILED", { reason: "digestMismatch" }, { message: "A migration that was already applied has changed since." });
   }
-  if (JSON.stringify(connection.all(SCHEMA)) !== schemaOf(definition, found)) throw damaged("The database holds tables, indexes, triggers or views that Studio did not make, or lacks some of its own.");
+  if (schemaIn(connection) !== schemaOf(definition, found)) throw damaged("The database holds tables, indexes, triggers or views that Studio did not make, or lacks some of its own.");
   return found;
 }
 
