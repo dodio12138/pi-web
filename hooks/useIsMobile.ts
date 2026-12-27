@@ -4,6 +4,9 @@ import { useSyncExternalStore } from "react";
 
 // Mobile breakpoint shared with app/globals.css (max-width: 640px).
 const MOBILE_QUERY = "(max-width: 640px)";
+// Below this the right panel lies over the chat instead of beside it
+// (SPLIT_PANEL_MIN_WIDTH in lib/panel-layout.ts, and app/globals.css).
+const PANEL_OVER_CHAT_QUERY = "(max-width: 959px)";
 // Narrow phones keep secondary toolbar actions behind the More button.
 const NARROW_MOBILE_QUERY = "(max-width: 480px)";
 // Touch-sized rows: a phone, or any screen whose pointer is a finger. The
@@ -26,6 +29,8 @@ const subscribeMobile = (cb: () => void) => subscribeToQuery(MOBILE_QUERY, cb);
 const getMobileSnapshot = () => queryMatches(MOBILE_QUERY);
 const subscribeNarrowMobile = (cb: () => void) => subscribeToQuery(NARROW_MOBILE_QUERY, cb);
 const getNarrowMobileSnapshot = () => queryMatches(NARROW_MOBILE_QUERY);
+const subscribePanelOverChat = (cb: () => void) => subscribeToQuery(PANEL_OVER_CHAT_QUERY, cb);
+const getPanelOverChatSnapshot = () => queryMatches(PANEL_OVER_CHAT_QUERY);
 const subscribeTouchRows = (cb: () => void) => subscribeToQuery(TOUCH_ROWS_QUERY, cb);
 const getTouchRowsSnapshot = () => queryMatches(TOUCH_ROWS_QUERY);
 
@@ -40,6 +45,11 @@ function getServerSnapshot(): boolean {
  */
 export function useIsMobile(): boolean {
   return useSyncExternalStore(subscribeMobile, getMobileSnapshot, getServerSnapshot);
+}
+
+/** Returns true when an open right panel covers the chat, on a phone or in a narrow window. */
+export function useIsPanelOverChat(): boolean {
+  return useSyncExternalStore(subscribePanelOverChat, getPanelOverChatSnapshot, getServerSnapshot);
 }
 
 /** Returns true when the compact mobile toolbar should collapse extra actions. */

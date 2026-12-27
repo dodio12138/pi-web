@@ -45,6 +45,9 @@ export function shotFolders(place, agentDir) {
     writeSession(agentDir, `shot-${name}`, folder);
     const choosing = join(place, "shots", name, "港口");
     mkdirSync(choosing);
+    const first = join(place, "shots", name, "新文件夹");
+    mkdirSync(first);
+    writeSession(agentDir, `first-${name}`, first);
     writeSession(agentDir, `choice-${name}`, choosing, passageChat([PASSAGE, "再在码头上挂三盏灯。"]));
     return [name, folder];
   }));
@@ -104,6 +107,45 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await button("放进资源库…").click();
       if (inside) await button(new RegExp(`^${first}`)).click();
       await tick(inside ?? first).click();
+    };
+    /** The first steps, in a folder that is nothing yet, with the Studio that things can be chosen from. */
+    const firstSteps = async () => {
+      const dialog = page.getByRole("dialog", { name: "设置", exact: true });
+      const toggle = dialog.getByRole("switch", { name: "使用 Studio" });
+      await send("settings", "PUT", { enabled: false });
+      await page.goto(`${base}/?session=first-${name}`);
+      await page.getByText("Ready.", { exact: true }).first().waitFor();
+      if (width < 500) await page.getByRole("button", { name: "显示侧边栏" }).filter({ visible: true }).first().click();
+      await page.getByRole("button", { name: "设置", exact: true }).filter({ visible: true }).first().click();
+      if (width < 500) await dialog.getByRole("button", { name: "常规" }).first().click();
+      await toggle.click();
+      const begin = dialog.getByRole("button", { name: "打开 Studio", exact: true });
+      await begin.scrollIntoViewIfNeeded();
+      await shot("switched-on");
+      await begin.click();
+      await button("设为项目").waitFor();
+      await shot("not-a-project");
+      await button("设为项目").click();
+      await button("打开资源库").waitFor();
+      await shot("empty-project");
+      await view(1);
+      await button(/^加入项目: 画船/).click();
+      await button("预览改动").waitFor();
+      await shot("added-in-the-library");
+      await view(3);
+      await button("新任务").click();
+      await panel.locator('[data-field="objective"]').fill("把船灯擦亮");
+      await button("一条由你来看").click();
+      await panel.locator("[data-check]").fill("看得见倒影");
+      const models = (url) => url.pathname === "/api/models";
+      await page.route(models, (route) => route.fulfill({ json: { models: {}, modelList: [], defaultModel: null } }));
+      await button("开始…").click();
+      await button("选择模型服务").waitFor();
+      await shot("no-model");
+      await page.unrouteAll({ behavior: "wait" });
+      await open(`shot-${name}`);
+      await button("设置").waitFor();
+      await shot("of-another-studio");
     };
     try {
       await context.addInitScript((kept) => { for (const [key, value] of Object.entries(kept)) localStorage.setItem(key, value); }, { ...storage, "pi-quote-selection-enabled": "true" });
@@ -187,6 +229,12 @@ export async function studioShots({ browser, base, place, studioRoot, folders, t
       await panel.locator('[data-studio-focus="select-add"][aria-disabled="false"]').click();
       await button("应用").waitFor();
       await shot("preview-of-them");
+
+      await firstSteps().catch(async (error) => {
+        console.warn(`Pictures, ${name}, first steps: ${error.message}`);
+        await page.unrouteAll({ behavior: "wait" });
+        await send("settings", "PUT", { enabled: true, studioRoot: choice });
+      });
 
       // Tasks and the chat that they are from: three, of which the last waits for both.
       const write = (id, title, on = []) => send("tasks", "POST", {

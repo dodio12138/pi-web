@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { refreshProjects } from "./studio-projects";
+import { forgetTasks } from "./studio-watch";
 import { studioApi, type StudioSettingsChange, type StudioSettingsView } from "./studio-client";
 
 export { useNewElsewhere } from "./studio-projects";
@@ -25,7 +27,16 @@ function subscribe(listener: () => void) {
 }
 
 export const readStudioSettings = () => studioApi.settings().then(publish);
-export const changeStudioSettings = (change: StudioSettingsChange) => studioApi.changeSettings(change).then(publish);
+export const changeStudioSettings = async (change: StudioSettingsChange) => {
+  const before = settings?.studioRoot;
+  const next = publish(await studioApi.changeSettings(change));
+  // What waits in the projects of the Studio before is nothing to this one.
+  if (before && next.studioRoot !== before) {
+    forgetTasks();
+    if (next.enabled) void refreshProjects();
+  }
+  return next;
+};
 /** Null until they were read, and when they cannot be. */
 export const useStudioSettings = (): StudioSettingsView | null => useSyncExternalStore(subscribe, () => settings, () => null);
 
@@ -63,7 +74,8 @@ export function useStudioTab({ ready, active, panelOpen, onRestore, onOff }: { r
       if (isOpen) window.sessionStorage.setItem(STUDIO_TAB_KEY, JSON.stringify({ active, panelOpen }));
       else window.sessionStorage.removeItem(STUDIO_TAB_KEY);
     } catch { /* storage is optional */ }
-  }, [isOpen, active, panelOpen]);
+    // Also when it was opened before the page had a folder.
+  }, [isOpen, active, panelOpen, ready]);
 
   // Switched off while the tab is there.
   useEffect(() => {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { ConfigButton } from "../SettingsUi";
 import { CheckIcon, ChevronIcon, SpinnerIcon } from "../SidebarIcons";
-import { Busy, ErrorText, Notice, Scroller } from "./StudioParts";
+import { Busy, ErrorText, Notice, Scroller, StateMessage } from "./StudioParts";
 import { askStudio } from "./studio-ask";
 import { asClientError, projectsApi, type ClientError, type NamedProject, type ProjectCount } from "./studio-client";
 import { countedNow, inOrder, refreshProjects, useListedProjects } from "./studio-projects";
@@ -24,6 +25,28 @@ export function ProjectSwitch({ name, hasNews, isOpen, onToggle }: { /** Null wh
 
 /** Goes to the folder of a project by Pi Web's own ways. */
 export type OpenProject = (cwd: string) => Promise<void>;
+
+/** To another project, and to what is asked for there. */
+async function goToProject(id: string, place: { task: string | null } | { head: true }, onOpenProject: OpenProject): Promise<void> {
+  const { cwd } = await projectsApi.open(id);
+  await onOpenProject(cwd);
+  // After the frame in which a new chat takes the caret.
+  requestAnimationFrame(() => askStudio({ cwd, ...place }));
+}
+
+/** In a work tree the project has no tasks: they are in the folder where it is registered. */
+export function TasksElsewhere({ project, error, onOpenProject }: { project: string; error: ClientError; onOpenProject: OpenProject }) {
+  const { t } = useI18n();
+  const [isBusy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<ClientError | null>(null);
+  const go = () => {
+    if (isBusy) return;
+    setBusy(true);
+    setFailure(null);
+    goToProject(project, { task: null }, onOpenProject).catch((cause: unknown) => setFailure(asClientError(cause))).finally(() => setBusy(false));
+  };
+  return <StateMessage action={<><ConfigButton variant="primary" aria-disabled={isBusy} aria-busy={isBusy || undefined} onClick={go}>{t("studio.context.note.open")}</ConfigButton>{failure && <p role="alert" className="studio-error"><ErrorText error={failure} /></p>}</>}><ErrorText error={error} /></StateMessage>;
+}
 
 export function StudioProjects({ here, isHome, cwd, isShown, onOpenProject, onClose, onFocus }: {
   /** The open project. `isHome`: from this very folder its tasks can be reached. */
@@ -62,11 +85,8 @@ export function StudioProjects({ here, isHome, cwd, isShown, onOpenProject, onCl
     setBusy(id);
     setFailure(null);
     try {
-      const to = await projectsApi.open(id);
-      await onOpenProject(to.cwd);
+      await goToProject(id, place, onOpenProject);
       onClose();
-      // After the frame in which a new chat takes the caret.
-      requestAnimationFrame(() => askStudio({ cwd: to.cwd, ...place }));
     } catch (cause) {
       setFailure(asClientError(cause));
       setBusy(null);

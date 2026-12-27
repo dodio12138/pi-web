@@ -38,7 +38,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { useFontPreferences } from "@/hooks/useFontPreferences";
 import { useI18n } from "@/hooks/useI18n";
 import { useBackToClose } from "@/hooks/useBackToClose";
-import { useIsMobile, useIsNarrowMobile } from "@/hooks/useIsMobile";
+import { useIsMobile, useIsNarrowMobile, useIsPanelOverChat } from "@/hooks/useIsMobile";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useAudio } from "@/hooks/useAudio";
@@ -337,6 +337,12 @@ export function AppShell() {
   useEffect(() => {
     if (!rightPanelOpen || isMobile) setRightPanelExpanded(false);
   }, [rightPanelOpen, isMobile]);
+  const isPanelOverChat = useIsPanelOverChat();
+  /** What was asked for is in the chat: the panel makes room, and stays where it is beside it. */
+  const uncoverChat = () => {
+    if (isPanelOverChat) setRightPanelOpen(false);
+    setRightPanelExpanded(false);
+  };
   const [mobileToolbarMoreOpen, setMobileToolbarMoreOpen] = useState(false);
   const [mobileMinimapOpen, setMobileMinimapOpen] = useState(false);
   const moreControlsLabel = mobileToolbarMoreOpen ? translate("chat.close") : translate("chat.moreControls");
@@ -464,12 +470,12 @@ export function AppShell() {
     leafId: shownLeafId,
     contextWindow: contextUsage?.contextWindow ?? null,
     isRunning: Boolean(selectedSession && runningSessionIds.has(selectedSession.id)),
-    /** On a phone the panel covers it. */
-    isCovered: isMobile,
+    /** On a phone, in a narrow window or drawn out, the panel covers it. */
+    isCovered: isPanelOverChat || rightPanelFullWidth,
     /** Scrolls to an entry, and says whether the chat shows it. */
     show: (entryId: string, onHandled: (found: boolean) => void) => {
       if (selectedSession) setSearchTarget({ sessionId: selectedSession.id, entryId, onHandled: (found) => {
-        if (found && isMobile) setRightPanelOpen(false);
+        if (found) uncoverChat();
         onHandled(found);
       } });
     },
@@ -603,6 +609,7 @@ export function AppShell() {
     setSettingsSection(section);
   }, [isMobile]);
   const openGeneralSettings = useCallback(() => openSettingsSection("general"), [openSettingsSection]);
+  const openModelsSettings = useCallback(() => openSettingsSection("models"), [openSettingsSection]);
 
   const handleSidebarToggle = useCallback(() => {
     if (isMobile) {
@@ -2017,9 +2024,7 @@ export function AppShell() {
   const openStudioChat = (sessionId: string, entryId: string | null) => {
     const session = sessionCatalog.find((item) => item.id === sessionId);
     if (!session) return false;
-    // On a phone, or drawn out, the panel covers it.
-    if (isMobile) setRightPanelOpen(false);
-    setRightPanelExpanded(false);
+    uncoverChat();
     handleSelectSession(session, false, entryId ?? undefined);
     return true;
   };
@@ -3680,7 +3685,7 @@ export function AppShell() {
           )}
           {studioOpen && (
             <div hidden={activeFileTabId !== STUDIO_TAB_ID} style={{ width: "100%", height: "100%" }}>
-              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={studioCwd} sessionId={studioRun ? null : selectedSession?.id ?? null} isRun={studioRun !== null} onOpenChat={openStudioChat} onOpenProject={openStudioProject} hasNews={hasStudioNews} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} chat={studioChat} />
+              <StudioPanel active={rightPanelOpen && activeFileTabId === STUDIO_TAB_ID} cwd={studioCwd} sessionId={studioRun ? null : selectedSession?.id ?? null} isRun={studioRun !== null} onOpenChat={openStudioChat} onOpenProject={openStudioProject} hasNews={hasStudioNews} onSessionReloaded={() => setSessionKey((key) => key + 1)} onOpenSettings={openGeneralSettings} onOpenModels={openModelsSettings} modelsKey={modelsRefreshKey} onOpenFolder={handleOpenFolderProject} chat={studioChat} />
             </div>
           )}
           {terminalTabs.map((tab) => (
@@ -3750,6 +3755,7 @@ export function AppShell() {
         projectTrust={projectTrust}
         onOpenTrustDialog={openProjectTrustDialog}
         onProjectTrustChanged={handleProjectTrustChanged}
+        onOpenStudio={showStudio}
       />
     )}
     {/* After Settings, so it opens above it (z-index 1100 over 1000) when Settings › MCP asks for it. */}

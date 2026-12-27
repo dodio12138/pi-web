@@ -1,7 +1,10 @@
 // A Studio with something of everything, for looking at the Studio tab: made
 // with the package itself, all of it synthetic (docs/agents/studio.md).
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createId } from "../packages/studio-core/src/index.ts";
@@ -158,4 +161,69 @@ export async function openStudioOnPhone(page) {
     if (isOpen) return;
     if (await more.getAttribute("aria-expanded") === "true") await more.tap();
   }
+}
+
+/** A server for one agent directory, which finds nothing of whoever runs the test. Returns its address, and how to end it. */
+export async function startServer({ root, mode, agentDir, home }) {
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)], {
+    cwd: root, env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" }, stdio: ["ignore", "inherit", "inherit"],
+  });
+  const stop = async () => {
+    if (server.exitCode !== null) return;
+    server.kill("SIGTERM");
+    const forceKill = setTimeout(() => server.kill("SIGKILL"), 10_000);
+    await once(server, "exit");
+    clearTimeout(forceKill);
+  };
+  try {
+    for (const deadline = Date.now() + 90_000; !(await fetch(`${base}/api/studio/settings`).then(({ ok }) => ok, () => false));) {
+      assert.ok(Date.now() < deadline && server.exitCode === null, "the server starts");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return { base, stop };
+}
+
+/** What a person types into a shell of their own, with a name of their own and nothing of this machine's settings. */
+export const shell = (command, cwd) => execFileSync("sh", ["-c", command], {
+  cwd, encoding: "utf8",
+  env: {
+    ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "init.defaultBranch", GIT_CONFIG_VALUE_0: "main", GIT_CONFIG_KEY_1: "commit.gpgsign", GIT_CONFIG_VALUE_1: "false",
+    GIT_AUTHOR_NAME: "e2e", GIT_AUTHOR_EMAIL: "e2e@localhost", GIT_COMMITTER_NAME: "e2e", GIT_COMMITTER_EMAIL: "e2e@localhost",
+  },
+});
+
+/** The tab, by what is on the screen. `next`: the one solid button that stands there, which is the next step. */
+export function studioOf(page) {
+  const panel = page.locator(".studio-panel");
+  const button = (name) => panel.getByRole("button", { name, exact: typeof name === "string" }).filter({ visible: true });
+  return {
+    panel, button,
+    said: (text) => panel.getByText(text).filter({ visible: true }).first().waitFor(),
+    view: (name) => panel.locator(".studio-segments button").nth(["project", "library", "context", "tasks"].indexOf(name)),
+    tick: (name) => panel.locator("label.studio-tick", { has: page.getByRole("checkbox", { name, exact: true }) }).filter({ visible: true }),
+    isNamed: (name) => page.waitForFunction((text) => document.querySelector('.studio-panel [data-studio-focus="projects"] .studio-name')?.textContent === text, name),
+    async next(name) {
+      await page.waitForFunction((wanted) => {
+        const solid = [...document.querySelectorAll(".studio-panel .config-button-primary")].filter((one) => one.getClientRects().length > 0 && one.getAttribute("aria-disabled") !== "true");
+        return solid.length === 1 && solid[0].textContent.trim() === wanted;
+      }, name);
+      return button(name);
+    },
+  };
+}
+
+/** Picks a folder by its path, as somebody does who knows where it is. */
+export async function pickFolder(page, path) {
+  const picker = page.locator(".directory-picker-panel").first();
+  await picker.locator("input.directory-picker-path").first().fill(path);
+  await picker.getByRole("button", { name: /^(Select this folder|选择此文件夹)$/ }).click();
 }

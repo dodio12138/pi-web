@@ -3,4 +3,5 @@
 export const TOUCH_ROWS_QUERY = "(max-width: 640px), (pointer: coarse)";
 export const useIsMobile = () => true;
 export const useIsNarrowMobile = () => true;
+export const useIsPanelOverChat = () => true;
 export const useTouchRows = () => true;

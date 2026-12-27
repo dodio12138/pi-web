@@ -52,6 +52,13 @@ export function acceptTasks(cwd: string, view: TasksView): void {
   set(cwd, { view, error: null });
 }
 
+/** Another Studio: nothing that is known, or on its way, is about it. */
+export function forgetTasks(): void {
+  turn += 1;
+  states.clear();
+  for (const listener of listeners) listener();
+}
+
 export const useTasks = (cwd: string | null): Watched => useSyncExternalStore(subscribe, () => (cwd && states.get(cwd)) || NOTHING, () => NOTHING);
 
 /** Whether this folder is a project whose tasks can be read: only then one can be written. */

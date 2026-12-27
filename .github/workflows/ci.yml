@@ -74,6 +74,9 @@ jobs:
       - run: node e2e/studio.mjs
         env:
           E2E_SERVER_MODE: start
+      - run: node e2e/studio-walk.mjs
+        env:
+          E2E_SERVER_MODE: start
       # Pictures of the Studio tab, for looking at it without building it here.
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}

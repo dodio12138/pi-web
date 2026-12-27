@@ -69,6 +69,8 @@ export const zhTWLocale: LocalePlugin = {
     "settings.studioName": "名稱",
     "settings.studioCreate": "在這裡新建",
     "settings.studioSolverMissing": "找不到求解程式，所以無法套用變更。在 Pi Web 的原始碼目錄裡建置：",
+    "settings.studioSolverElsewhere": "找不到求解程式，所以無法套用變更。它的位置寫在：",
+    "settings.studioOpen": "開啟 Studio",
     "settings.workspace": "工作區",
     "settings.workspaceDescription": "沒有指定位置時，新專案放在這裡，例如複製下來的倉庫、從頭建立的專案。與預設工作階段資料夾（~/pi-cwd）分開。新工作階段會告知 AI 這個位置，「在其他目錄繼續」也從這裡開啟。",
     "settings.workspaceNone": "未設定",

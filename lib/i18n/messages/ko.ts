@@ -69,6 +69,8 @@ export const koLocale: LocalePlugin = {
     "settings.studioName": "이름",
     "settings.studioCreate": "여기에 만들기",
     "settings.studioSolverMissing": "솔버를 찾지 못해 변경을 적용할 수 없습니다. Pi Web 소스 폴더에서 빌드하세요:",
+    "settings.studioSolverElsewhere": "솔버를 찾지 못해 변경을 적용할 수 없습니다. 솔버의 위치가 지정된 곳:",
+    "settings.studioOpen": "Studio 열기",
     "settings.workspace": "워크스페이스",
     "settings.workspaceDescription": "위치를 말하지 않았을 때 새 프로젝트가 들어가는 폴더입니다(복제한 저장소나 처음부터 시작한 프로젝트 등). 기본 세션 폴더(~/pi-cwd)와는 별개입니다. 새 세션에 이 위치를 알려 주며, “다른 폴더에서 계속”도 여기서 열립니다.",
     "settings.workspaceNone": "설정 안 됨",

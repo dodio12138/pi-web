@@ -6,10 +6,11 @@ import { ConfigButton } from "../SettingsUi";
 import { CheckIcon, PlusIcon, SpinnerIcon } from "../SidebarIcons";
 import { FOUND, draftName, isWorthKeeping, type KeepDraft } from "./keep-form";
 import { StudioContext, type OpenChat } from "./StudioContext";
+import { GateState } from "./StudioGate";
 import { StudioKeepForm } from "./StudioKeepForm";
 import { StudioKeepPick } from "./StudioKeepPick";
 import { StudioLibrary } from "./StudioLibrary";
-import { Busy, ErrorText, Scroller, StateMessage, WarningIcon } from "./StudioParts";
+import { Scroller, StateMessage, WarningIcon } from "./StudioParts";
 import { StudioPreviewView } from "./StudioPreview";
 import { StudioProjectList } from "./StudioProjectList";
 import { type OpenProject, ProjectSwitch, StudioProjects } from "./StudioProjects";
@@ -18,10 +19,11 @@ import { StudioSelection } from "./StudioSelection";
 import type { OpenChat as OpenAnyChat } from "./StudioTaskLinks";
 import { NEW_TASK, StudioTasks, TASK_LIST, type TaskPlace } from "./StudioTasks";
 import { takeAsk, useStudioAsk } from "./studio-ask";
-import { asClientError, studioApi, type ClientError, type KeepDone, type PlanIntent, type StudioPreview, type StudioRelease } from "./studio-client";
+import { type KeepDone, type PlanIntent, type StudioPreview, type StudioRelease } from "./studio-client";
 import { hasOthers, useCounted } from "./studio-projects";
 import { forgetRun, resumeApply, startApply, useApplyRun } from "./studio-runs";
-import { folderName, gateOf, keyOf, someNames, waitingCount, type Gate } from "./studio-view";
+import { folderName, gateOf, isNextInLibrary, keyOf, someNames, waitingCount } from "./studio-view";
+import { useStudioSettings } from "./studio-tab";
 import { refreshTasks, useTasks } from "./studio-watch";
 import { waitingKey } from "./task-view";
 import { useKeeps, type KeepPlace } from "./useKeeps";
@@ -64,6 +66,11 @@ interface Props {
   sessionId: string | null;
   onSessionReloaded: () => void;
   onOpenSettings: () => void;
+  onOpenModels: () => void;
+  /** Another number after the person was in the settings. */
+  modelsKey: number;
+  /** Asks for a folder, and begins a chat there. */
+  onOpenFolder: (opener: HTMLElement) => void;
   /** The open chat is that of a run: `cwd` is its project's, and it is no chat of that. */
   isRun?: boolean;
   onOpenChat: OpenAnyChat;
@@ -73,13 +80,14 @@ interface Props {
   chat: OpenChat;
 }
 
-/** Each folder has a state of its own, so nothing of one project can be shown for another, or done to it. */
+/** Each folder has a state of its own in each Studio, so nothing of one project can be shown for another, or done to it. */
 export function StudioPanel(props: Props) {
   const [view, setView] = useState<View>(() => savedPlace(props.cwd ?? "")?.view ?? "project");
-  return <StudioFolder key={props.cwd ?? ""} {...props} view={view} onView={setView} />;
+  const root = useStudioSettings()?.studioRoot ?? "";
+  return <StudioFolder key={JSON.stringify([root, props.cwd])} {...props} view={view} onView={setView} />;
 }
 
-function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, isRun = false, onOpenChat, onOpenProject, hasNews, chat, view, onView }: Props & { view: View; onView: (view: View) => void }) {
+function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSettings, onOpenModels, modelsKey, onOpenFolder, isRun = false, onOpenChat, onOpenProject, hasNews, chat, view, onView }: Props & { view: View; onView: (view: View) => void }) {
   const { t } = useI18n();
   const [saved] = useState(() => savedPlace(cwd ?? ""));
   const run = useApplyRun(cwd ?? "");
@@ -245,6 +253,8 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     setKnown(before);
     setIntent(next);
   };
+  // What was added in the library is not in the project's folder yet. How many there are is said by the number on the view's button.
+  const isNextShown = front === "library" && canPreview && !isApplying && !keeping && isNextInLibrary({ waiting, opened: opened.library?.key ?? null, hasChosen, bindings });
   const isPreviewShown = front === "project" && intent !== null && ready !== null;
 
   const list = (next: boolean) => {
@@ -296,14 +306,14 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
 
       {isListing && <StudioProjects here={here?.projectId ?? null} isHome={here?.state === "ready"} cwd={cwd} isShown={active} onOpenProject={onOpenProject} onClose={() => setListing(false)} onFocus={focusOn} />}
       {!ready || !cwd ? (
-        <Scroller isShown={active && !isListing}><GateState gate={gate} cwd={cwd} name={project && "name" in project ? project.name : null} error={error} onChanged={reload} onOpenSettings={onOpenSettings} /></Scroller>
+        <Scroller isShown={active && !isListing}><GateState gate={gate} cwd={cwd} name={project && "name" in project ? project.name : null} error={error} onChanged={reload} onOpenSettings={onOpenSettings} onOpenFolder={onOpenFolder} /></Scroller>
       ) : (
         <>
           <Scroller isShown={active && front === "project" && !isPreviewShown && !opened.project}>
             <StudioProjectList
               cwd={cwd} project={ready} error={error} preview={preview} previewError={previewError} names={names} run={run} isLoading={isLoading} isSolverMissing={isSolverMissing}
               onChanged={reload} onLearn={learn} onOpen={open} onUpdate={(key) => openPreview({ mode: "update", targets: [key] })}
-              onOpenSettings={onOpenSettings} onOpenLibrary={() => show("library")} onFocus={focusOn} sessionId={sessionId} onSessionReloaded={onSessionReloaded}
+              onOpenSettings={onOpenSettings} onOpenLibrary={() => show("library")} onFocus={focusOn} sessionId={sessionId} isChatRunning={chat.isRunning} onSessionReloaded={onSessionReloaded}
             />
           </Scroller>
           {opened.project && !isPreviewShown && (
@@ -341,8 +351,13 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
               onChange={keeps.change} onBack={() => goKeep(keeping.sent ? null : { id: keeping.id, page: "pick" })} onDiscard={() => { focusOn("put-new"); keeps.discard(keeping.id); }} onPublish={keeps.publish}
             />
           ))}
+          {isNextShown && (
+            <footer className="studio-footer"><div className="studio-width"><div className="studio-footer-buttons">
+              <ConfigButton variant="primary" data-studio-focus="library-next" onClick={() => { show("project"); openPreview({ mode: "install" }); }}>{t("studio.preview")}</ConfigButton>
+            </div></div></footer>
+          )}
           {/* What is tried out belongs to one chat, and ends with it. */}
-          <StudioTasks cwd={cwd} place={place} isShown={active && front === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} />
+          <StudioTasks cwd={cwd} project={ready.projectId} place={place} isShown={active && front === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} onOpenProject={onOpenProject} onOpenModels={onOpenModels} modelsKey={modelsKey} />
           {sessionId === null
             ? <Scroller isShown={active && front === "context"}><StateMessage>{t(isRun ? "studio.context.run" : "studio.context.empty")}</StateMessage></Scroller>
             : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && front === "context"} onAnnounce={setAnnouncement} />}
@@ -368,39 +383,4 @@ function MainButton({ waiting, isApplying, isKnown, isLoading, isFailed, onPrevi
       {waiting > 0 && <span className="studio-count" aria-hidden="true">{waiting}</span>}
     </ConfigButton>
   );
-}
-
-/** In place of both views, while the folder is no project that can be shown. */
-export function GateState({ gate, cwd, name, error, onChanged, onOpenSettings }: {
-  gate: Gate; cwd: string | null; name: string | null; error: ClientError | null; onChanged: () => Promise<void>; onOpenSettings: () => void;
-}) {
-  const { t } = useI18n();
-  const [isBusy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<ClientError | null>(null);
-  const act = async (work: () => Promise<unknown>) => {
-    if (isBusy) return;
-    setBusy(true);
-    setFailure(null);
-    try {
-      await work();
-      await onChanged();
-    } catch (cause) {
-      setFailure(asClientError(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const button = (label: string, work: () => Promise<unknown>) => <ConfigButton variant="primary" aria-disabled={isBusy} aria-busy={isBusy || undefined} onClick={() => void act(work)}>{label}</ConfigButton>;
-  const failed = failure && <p role="alert" className="studio-error"><ErrorText error={failure} /></p>;
-
-  switch (gate) {
-    case "loading": return <Busy label={t("studio.loading")} />;
-    case "noFolder": return <StateMessage>{t("studio.noFolder")}</StateMessage>;
-    case "none": return <StateMessage action={<>{button(t("studio.makeProject"), () => studioApi.createProject(cwd!, folderName(cwd!)))}{failed}</>}>{t("studio.notProject", { name: folderName(cwd!) })}</StateMessage>;
-    case "unregistered": return <StateMessage action={<>{button(t("studio.register"), () => studioApi.registerProject(cwd!))}{failed}</>}>{t("studio.unregistered", { name: name ?? folderName(cwd!) })}</StateMessage>;
-    case "otherStudio": return <StateMessage>{t("studio.otherStudio", { name: name ?? folderName(cwd!) })}</StateMessage>;
-    case "studioGone": return <StateMessage action={<ConfigButton onClick={onOpenSettings}>{t("common.settings")}</ConfigButton>}>{t("studio.error.unreachable")}</StateMessage>;
-    case "failed": return <StateMessage action={<ConfigButton onClick={() => void onChanged()}>{t("studio.retry")}</ConfigButton>}>{error && <ErrorText error={error} />}</StateMessage>;
-    case "ready": return null;
-  }
 }

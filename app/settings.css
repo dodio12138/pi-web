@@ -3076,6 +3076,9 @@ select.mcp-add-input {
   color: var(--text);
   font-size: 12px;
 }
+.settings-studio-open {
+  margin-top: 12px;
+}
 .settings-general-description.settings-studio-solver {
   margin: 12px 0 0;
 }

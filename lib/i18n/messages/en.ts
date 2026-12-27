@@ -69,6 +69,8 @@ export const enMessages = {
   "settings.studioName": "Name",
   "settings.studioCreate": "Create here",
   "settings.studioSolverMissing": "The solver was not found, so nothing can be applied. Build it in Pi Web's source folder:",
+  "settings.studioSolverElsewhere": "The solver was not found, so nothing can be applied. Its place is set in:",
+  "settings.studioOpen": "Open Studio",
   "settings.workspace": "Workspace",
   "settings.workspaceDescription": "The folder new projects go in when you name no place, such as a cloned repository or a project started from scratch. Apart from the default session folder (~/pi-cwd). New sessions are told about it, and “Continue in another folder” opens here.",
   "settings.workspaceNone": "Not set",

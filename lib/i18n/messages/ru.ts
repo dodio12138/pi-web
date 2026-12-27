@@ -69,6 +69,8 @@ export const ruLocale: LocalePlugin = {
     "settings.studioName": "Имя",
     "settings.studioCreate": "Создать здесь",
     "settings.studioSolverMissing": "Решатель не найден, поэтому применить изменения нельзя. Соберите его в папке исходного кода Pi Web:",
+    "settings.studioSolverElsewhere": "Решатель не найден, поэтому применить изменения нельзя. Его расположение задано в:",
+    "settings.studioOpen": "Открыть Studio",
     "settings.workspace": "Рабочая папка",
     "settings.workspaceDescription": "Папка для новых проектов, если место не указано: клонированный репозиторий или проект с нуля. Не связана с папкой сессий по умолчанию (~/pi-cwd). Новые сессии знают о ней, и «Продолжить в другой папке» открывается здесь.",
     "settings.workspaceNone": "Не задана",

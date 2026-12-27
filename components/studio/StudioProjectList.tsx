@@ -33,12 +33,14 @@ interface Props {
   onOpenLibrary: () => void;
   onFocus: (name: string) => void;
   sessionId: string | null;
+  /** The open chat cannot be reloaded before its answer is there. */
+  isChatRunning: boolean;
   onSessionReloaded: () => void;
 }
 type Edit = { key: string; field: "range" | "mount"; initial: string };
 type Failure = { key: string; error: ClientError; yaml?: string };
 
-export function StudioProjectList({ cwd, project, error, preview, previewError, names, run, isLoading, isSolverMissing, onChanged, onLearn, onOpen, onUpdate, onOpenSettings, onOpenLibrary, onFocus, sessionId, onSessionReloaded }: Props) {
+export function StudioProjectList({ cwd, project, error, preview, previewError, names, run, isLoading, isSolverMissing, onChanged, onLearn, onOpen, onUpdate, onOpenSettings, onOpenLibrary, onFocus, sessionId, isChatRunning, onSessionReloaded }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const [menu, setMenu] = useState<{ row: BindingRow; anchor: SidebarMenuAnchor; opener: HTMLElement } | null>(null);
@@ -47,7 +49,9 @@ export function StudioProjectList({ cwd, project, error, preview, previewError, 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   // What was taken out here, for as long as it can be put back as it was.
   const [taken, setTaken] = useState<ReadonlyMap<string, BindingOverview>>(new Map());
-  const rows = bindingRows(project.bindings, preview, names);
+  // Without the solver, or before the last change has come to its end, no other version can be worked out.
+  const canUpdate = !isSolverMissing && !project.isInterrupted;
+  const rows = bindingRows(project.bindings, preview, names).map((row) => (canUpdate || !row.newer?.isInRange ? row : { ...row, newer: null }));
   const removed = [...new Set([
     ...removedKeys(preview, project.bindings),
     ...(isLoading ? [...taken].filter(([key, { lockedVersion }]) => lockedVersion !== null && !rows.some((row) => row.key === key)).map(([key]) => key) : []),
@@ -119,7 +123,7 @@ export function StudioProjectList({ cwd, project, error, preview, previewError, 
       {isSolverMissing && <Notice tone="warning" action={<ConfigButton size="small" onClick={onOpenSettings}>{t("common.settings")}</ConfigButton>}>{t("studio.noSolver")}</Notice>}
       {previewError && !isSolverMissing && <Notice tone="error"><ErrorText error={previewError} /></Notice>}
       {run?.state === "failed" && <Notice tone="error" onClose={() => forgetRun(cwd)}><ErrorText error={run.error} /></Notice>}
-      {run?.state === "done" && <Applied key={run.answer.generationId} answer={run.answer} sessionId={sessionId} onSessionReloaded={onSessionReloaded} onFocus={onFocus} onClose={() => forgetRun(cwd)} />}
+      {run?.state === "done" && <Applied key={run.answer.generationId} answer={run.answer} sessionId={sessionId} isChatRunning={isChatRunning} onSessionReloaded={onSessionReloaded} onFocus={onFocus} onClose={() => forgetRun(cwd)} />}
       {project.problems.length > 0 && <Notice tone="warning"><ErrorText error={project.problems[0].error} /></Notice>}
 
       {rows.length === 0 && removed.length === 0 ? (
@@ -201,7 +205,7 @@ function EditLine({ edit, isBusy, failure, onSubmit, onCancel }: { edit: Edit; i
 }
 
 /** What is left to know after an apply. A chat keeps the Skills it began with until it is reloaded. */
-function Applied({ answer: { replaced, areSkillsChanged }, sessionId, onSessionReloaded, onFocus, onClose }: Pick<Props, "sessionId" | "onSessionReloaded" | "onFocus"> & { answer: ApplyAnswer; onClose: () => void }) {
+function Applied({ answer: { replaced, areSkillsChanged }, sessionId, isChatRunning, onSessionReloaded, onFocus, onClose }: Pick<Props, "sessionId" | "isChatRunning" | "onSessionReloaded" | "onFocus"> & { answer: ApplyAnswer; onClose: () => void }) {
   const { t } = useI18n();
   const [isBusy, setBusy] = useState(false);
   const [isReloaded, setReloaded] = useState(false);
@@ -225,7 +229,7 @@ function Applied({ answer: { replaced, areSkillsChanged }, sessionId, onSessionR
   };
   if (replaced === null && !isAboutSkills) return null;
   return (
-    <Notice onClose={onClose} action={isAboutSkills && sessionId && <ConfigButton size="small" aria-disabled={isBusy} aria-busy={isBusy || undefined} onClick={() => void reload(sessionId)}>{t("i18n.reloadSession")}</ConfigButton>}>
+    <Notice onClose={onClose} action={isAboutSkills && sessionId && !isChatRunning && <ConfigButton size="small" aria-disabled={isBusy} aria-busy={isBusy || undefined} onClick={() => void reload(sessionId)}>{t("i18n.reloadSession")}</ConfigButton>}>
       {isAboutSkills && <div>{t("studio.skillsChanged")}</div>}
       {replaced !== null && <div>{t("studio.replacedAt")} <code className="studio-inline-code" dir="ltr">{replaced}</code></div>}
       {error && <div role="alert" className="studio-error"><ErrorText error={error} /></div>}

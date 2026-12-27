@@ -20,8 +20,9 @@ const MODEL_KEY = "pi-web:studio-task-model";
 const nameOf = ({ provider, modelId }: { provider: string; modelId: string }) => `${provider}/${modelId}`;
 const remembered = () => { try { return getBrowserStorage()?.getItem(MODEL_KEY) ?? null; } catch { return null; } };
 
-function useModels(cwd: string) {
-  const [state, setState] = useState<{ options: ModelSelectorOption[]; first: string | null; error: ClientError | null } | null>(null);
+interface Models { options: ModelSelectorOption[]; first: string | null; error: ClientError | null }
+function useModels(cwd: string, turn: number) {
+  const [state, setState] = useState<Models | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     fetch(`/api/models?cwd=${encodeURIComponent(cwd)}`, { signal: controller.signal }).then((response) => readJsonOrThrow<Partial<ModelsData>>(response)).then(({ modelList = [], defaultModel }) => {
@@ -30,7 +31,7 @@ function useModels(cwd: string) {
       setState({ options, first: options.some((one) => nameOf(one) === last) ? last : defaultModel ? nameOf(defaultModel) : null, error: null });
     }).catch((cause: unknown) => { if (!controller.signal.aborted) setState({ options: [], first: null, error: asClientError(cause) }); });
     return () => controller.abort();
-  }, [cwd]);
+  }, [cwd, turn]);
   return state;
 }
 
@@ -40,10 +41,37 @@ const FIRST: Record<string, string> = {
 };
 const ruleOf = ({ details }: ClientError) => (details as { issues?: { rule: string }[] } | undefined)?.issues?.[0]?.rule ?? "";
 
-export function StudioTaskStart({ cwd, row, orders, isShown, onBack, onBegun }: { cwd: string; row: TaskRow; orders: Orders; isShown: boolean; onBack: () => void; onBegun: () => void }) {
+/** What stands in the way can be put right in the settings of the models. */
+export const isAboutModel = (why: string | null | undefined): boolean => why === "model" || why === "credentials";
+export function ToModels({ onPress }: { onPress: () => void }) {
+  const { t } = useI18n();
+  return <div><ConfigButton onClick={onPress}>{t("workspace.stepModel")}</ConfigButton></div>;
+}
+
+const hasNone = (models: Models | null): boolean => models !== null && models.error === null && models.options.length === 0;
+
+/** Which model does it. With none, or one that cannot be used, the way to where that is put right. */
+export function ModelChoice({ models, model, why, onChoose, onOpenModels }: { models: Models | null; model: string | null; why: string | null | undefined; onChoose: (model: string) => void; onOpenModels: () => void }) {
+  const { t } = useI18n();
+  if (models === null) return <Busy label={t("studio.loading")} />;
+  const { options, error } = models;
+  return (
+    <>
+      {hasNone(models) ? <p className="studio-aside">{t("chat.noAvailableModels")}</p> : (
+        <div className="studio-model">
+          <ModelSelector variant="field" placement="auto" options={options} value={options.find((one) => nameOf(one) === model) ?? null} ariaLabel={t("studio.task.model")} onChange={(provider, modelId) => onChoose(nameOf({ provider, modelId }))} />
+        </div>
+      )}
+      {(hasNone(models) || isAboutModel(why)) && <ToModels onPress={onOpenModels} />}
+      {error && <p role="alert" className="studio-error"><ErrorText error={error} /></p>}
+    </>
+  );
+}
+
+export function StudioTaskStart({ cwd, row, orders, isShown, modelsKey, onOpenModels, onBack, onBegun }: { cwd: string; row: TaskRow; orders: Orders; isShown: boolean; /** Another number: the person was at the settings of the models. */ modelsKey: number; onOpenModels: () => void; onBack: () => void; onBegun: () => void }) {
   const { t, locale } = useI18n();
   const dir = useTextDirection();
-  const models = useModels(cwd);
+  const models = useModels(cwd, modelsKey);
   const [chosen, setChosen] = useState<string | null>(null);
   const model = chosen ?? models?.first ?? null;
   const { id: task, revision } = row;
@@ -65,7 +93,7 @@ export function StudioTaskStart({ cwd, row, orders, isShown, onBack, onBegun }: 
   useEffect(() => {
     look();
     return () => asked.current?.abort();
-  }, [look]);
+  }, [look, modelsKey]);
   // Something may have been committed meanwhile.
   useEffect(() => {
     if (!isShown) return;
@@ -91,7 +119,6 @@ export function StudioTaskStart({ cwd, row, orders, isShown, onBack, onBegun }: 
     try { getBrowserStorage()?.setItem(MODEL_KEY, model); } catch { /* storage is optional */ }
     if (await orders.give("start", { action: "start", task, revision, model, digest: shown!.digest! })) onBegun();
   };
-  const selected = models?.options.find((one) => nameOf(one) === model) ?? null;
   const first = error && FIRST[ruleOf(error)];
 
   return (
@@ -102,12 +129,7 @@ export function StudioTaskStart({ cwd, row, orders, isShown, onBack, onBegun }: 
         <div className="studio-start">
           <section className="studio-field">
             <h4>{t("studio.task.model")}</h4>
-            {models === null ? <Busy label={t("studio.loading")} /> : (
-              <div className="studio-model">
-                <ModelSelector variant="field" placement="auto" options={models.options} value={selected} ariaLabel={t("studio.task.model")} onChange={(provider, modelId) => setChosen(nameOf({ provider, modelId }))} />
-              </div>
-            )}
-            {models?.error && <p role="alert" className="studio-error"><ErrorText error={models.error} /></p>}
+            <ModelChoice models={models} model={model} why={shown?.why} onChoose={setChosen} onOpenModels={onOpenModels} />
             {shown?.model && (shown.model.isPriced ? <Warned>{t("studio.task.costs")}</Warned> : <p className="studio-aside" dir={dir}>{t("studio.task.mayCost")}</p>)}
           </section>
           {error && (
@@ -134,7 +156,7 @@ export function StudioTaskStart({ cwd, row, orders, isShown, onBack, onBegun }: 
       <footer className="studio-footer">
         <div className="studio-width">
           <div className="studio-footer-status" role="status" dir={dir}>
-            {orders.error ? <span className="studio-error"><ErrorText error={orders.error} /></span> : inTheWay ?? (models !== null && model === null ? t("chat.selectModel") : shown?.first?.why === "writer" ? t("studio.task.follows") : model !== null && !shown && !error ? <><SpinnerIcon className="sidebar-spin" /><span className="sr-only">{t("studio.loading")}</span></> : null)}
+            {orders.error ? <span className="studio-error"><ErrorText error={orders.error} /></span> : inTheWay ?? (models !== null && model === null ? hasNone(models) ? null : t("chat.selectModel") : shown?.first?.why === "writer" ? t("studio.task.follows") : model !== null && !shown && !error ? <><SpinnerIcon className="sidebar-spin" /><span className="sr-only">{t("studio.loading")}</span></> : null)}
           </div>
           <OrderButton orders={orders} name="start" variant="primary" focus="start" isDisabled={!isReady} onPress={() => void start()}><PlayIcon />{t("studio.task.start")}</OrderButton>
         </div>

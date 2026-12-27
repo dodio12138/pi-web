@@ -73,6 +73,8 @@ export const isChoiceError = (error: ClientError): boolean => error.code === "PL
 export const isStaleError = (error: ClientError): boolean => error.code === "PLAN_STALE" || error.code === "DIRTY_CONFLICT" || isChoiceError(error);
 /** A chat that would be taken out of another project: only when the person says so. */
 export const isInAnotherProject = (error: ClientError): boolean => Boolean(detailsOf(error).issues?.some(({ rule }) => rule === "session.inAnother"));
+/** Asked for in a work tree of the project. */
+export const isElsewhereError = (error: ClientError): boolean => Boolean(detailsOf(error).issues?.some(({ rule }) => rule === "project.elsewhere"));
 export const isBusyError = (error: ClientError): boolean => error.code === "SOURCE_UNAVAILABLE" && detailsOf(error).reason === "busy";
 
 // The project
@@ -119,6 +121,14 @@ export function waitingCount(preview: StudioPreview | null, bindings: readonly B
   // Studio's own records can be all there is to write: that is something, too.
   return preview?.plan && !preview.plan.isCurrent ? Math.max(1, count) : count;
 }
+
+/**
+ * Whether the library offers the next step, which is to look at what was added:
+ * not while something else is chosen there, and under the details of a resource
+ * only when the project has it, because adding it is the step before.
+ */
+export const isNextInLibrary = ({ waiting, opened, hasChosen, bindings }: { waiting: number; opened: string | null; hasChosen: boolean; bindings: readonly BindingOverview[] }): boolean =>
+  waiting > 0 && (opened === null ? !hasChosen : bindings.some(({ target }) => keyOf(target) === opened));
 
 export interface BindingRow {
   key: string;

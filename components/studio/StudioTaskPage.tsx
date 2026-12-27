@@ -9,7 +9,7 @@ import { BackRow, Busy, ErrorText, Icon, Notice, Scroller, useTextDirection } fr
 import { Confirm, CopyLine, Disclosure, MomentIcon, OrderButton, PlayIcon, Use, useOrders, type Orders } from "./StudioTaskParts";
 import { StudioQuestion } from "./StudioTaskQuestion";
 import { Files, Checks } from "./StudioTaskResult";
-import { Names } from "./StudioTaskStart";
+import { isAboutModel, Names, ToModels } from "./StudioTaskStart";
 import { FirstTasks, FromPassage, RunChats, lacksChat, type OpenChat } from "./StudioTaskLinks";
 import { TaskWords } from "./StudioTaskWords";
 import { asClientError, taskApi, type ClientError, type TaskDetail, type TaskMerge, type TaskQuestion, type TaskRow } from "./studio-client";
@@ -46,8 +46,8 @@ function useDetail(cwd: string, row: TaskRow) {
   return { detail, error, load };
 }
 
-export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBack, onEdit, onStart, onKeep, onFocus, onGo, onOpenChat }: {
-  cwd: string; row: TaskRow; /** All of the project's. */ rows: readonly TaskRow[]; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; /** Something of what was accepted goes into the library. */ onKeep: (attempt: string) => void; onFocus: (name: string) => void; /** To another task. */ onGo: (task: string) => void; onOpenChat: OpenChat;
+export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBack, onEdit, onStart, onKeep, onFocus, onGo, onOpenChat, onOpenModels }: {
+  cwd: string; row: TaskRow; /** All of the project's. */ rows: readonly TaskRow[]; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; /** Something of what was accepted goes into the library. */ onKeep: (attempt: string) => void; onFocus: (name: string) => void; /** To another task. */ onGo: (task: string) => void; onOpenChat: OpenChat; onOpenModels: () => void;
 }) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -90,6 +90,7 @@ export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBa
         {error && <Notice tone="error" action={<ConfigButton size="small" onClick={load}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></Notice>}
         <Now row={row} detail={detail} orders={orders} isAsked={open === "stop"} onStop={(isOn) => { setAsked(isOn ? "stop" : null); if (!isOn) onFocus("stop"); }}>
           {moment === "waitsFor" && first}
+          {moment === "stuck" && isAboutModel(row.why) && <ToModels onPress={onOpenModels} />}
           {detail && <RunChats detail={detail} row={row} onOpen={onOpenChat} />}
         </Now>
         {open === "giveUp" && (

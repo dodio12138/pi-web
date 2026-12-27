@@ -13,8 +13,19 @@ import { errorText, folderName } from "./studio-view";
 // person's collection. A folder that is no Studio yet can become one here.
 
 const BUILD_COMMAND = "cargo build --release --locked --manifest-path packages/studio-solver/Cargo.toml";
+const SOLVER_NAMED_IN = { settings: "solverPath, pi-web-studio.json", environment: "STUDIO_SOLVER_PATH" };
 
-export function StudioSettings() {
+/** What can be done about it. One that was named somewhere is never replaced by the one that can be built. */
+export function SolverMissing({ from }: { from: keyof typeof SOLVER_NAMED_IN | "checkout" }) {
+  const { t } = useI18n();
+  return (
+    <p className="settings-general-description settings-studio-solver">
+      {t(from === "checkout" ? "settings.studioSolverMissing" : "settings.studioSolverElsewhere")} <code dir="ltr">{from === "checkout" ? BUILD_COMMAND : SOLVER_NAMED_IN[from]}</code>
+    </p>
+  );
+}
+
+export function StudioSettings({ onOpen }: { onOpen: () => void }) {
   const { t } = useI18n();
   const nameId = useId();
   const settings = useStudioSettings();
@@ -23,6 +34,8 @@ export function StudioSettings() {
   const [error, setError] = useState<ClientError | null>(null);
   // Turned on without a folder, the picker answers for both.
   const [picking, setPicking] = useState<{ enable: boolean } | null>(null);
+  /** Switched on just now: what comes next is in the tab. */
+  const [isNew, setNew] = useState(false);
   const [fresh, setFresh] = useState<{ folder: string; enable: boolean; name: string } | null>(null);
 
   useEffect(() => {
@@ -40,6 +53,7 @@ export function StudioSettings() {
     setError(null);
     try {
       await changeStudioSettings(request);
+      setNew(request.enabled === true);
       setPicking(null);
       setFresh(null);
     } catch (cause) {
@@ -91,11 +105,8 @@ export function StudioSettings() {
       )}
       {settings?.studioError && !error && <p role="alert" className="settings-general-error">{words(settings.studioError)}</p>}
       {error && <p role="alert" className="settings-general-error">{words(error)}</p>}
-      {settings?.enabled && !settings.solver.isFound && (
-        <p className="settings-general-description settings-studio-solver">
-          {t("settings.studioSolverMissing")} <code dir="ltr">{BUILD_COMMAND}</code>
-        </p>
-      )}
+      {settings?.enabled && !settings.solver.isFound && <SolverMissing from={settings.solver.from} />}
+      {isNew && settings?.enabled && settings.studio && <div className="settings-studio-open"><ConfigButton variant="primary" autoFocus onClick={onOpen}>{t("settings.studioOpen")}</ConfigButton></div>}
       {picking && (
         <DirectoryPicker
           stacked initialPath={root !== null && !settings?.studioError ? root : undefined} busy={isBusy} error={error ? words(error) : null} onCancel={() => setPicking(null)}

@@ -51,6 +51,12 @@ function Folder({ cwd, draft, folder, onChange }: TreeProps & { folder: string }
     keepApi.folder(cwd, attempt, folder, own.signal).then((answer) => { setFound(answer); setError(null); }, (cause: unknown) => { if (!own.signal.aborted) setError(asClientError(cause)); });
     return () => own.abort();
   }, [cwd, attempt, folder, turn]);
+  // Something may have been put there meanwhile.
+  useEffect(() => {
+    const onReturn = () => setTurn((before) => before + 1);
+    window.addEventListener("focus", onReturn);
+    return () => window.removeEventListener("focus", onReturn);
+  }, []);
   // What the result has made is what one most likely came for.
   const changed = folder === "" && draft.first === null ? found?.changed : null;
   useEffect(() => { if (changed) onChange({ ...draft, first: changed, paths: changed }); });

@@ -211,3 +211,55 @@ NOT RUN：macOS 上的全量和浏览器测试；真实的模型；Windows 的�
 GitHub 上（`4659c986`，运行 52053514770）：`next build` 和 `e2e/studio.mjs` 第一次就通过，含 360 像素宽、像素皮肤、触摸；全量 5826 项，两个 Node 各通过 5747、0 失败、79 跳过；求解器通过。
 
 NOT RUN：macOS 上的全量和浏览器测试；阿拉伯文的画面没有看过；没有人试用过。
+
+## ST-502 从头走一遍（待审计）
+
+决定和每一步看到什么见 [ADR-0076](adr/0076-the-way-from-nothing.md)。
+
+已实现：补上走不出去的画面和没有说下一步的地方；`e2e/studio-walk.mjs` 从 Studio 关着走到第二个项目用上第一个项目学到的 Skill，再关掉 Studio，核对 Pi 的会话。协议和数据库没有升版，引擎没有改。
+
+| 验收 | 证据 |
+|---|---|
+| U01 | 下面的表 |
+| U02 | `components/studio/first-steps.test.mjs`、`studio-tab.test.mjs`；`e2e/studio-walk.mjs`、`studio-first.mjs`（要在 GitHub 上跑） |
+| U03 | 面板盖住对话时仍能看到原文：`e2e/studio-first.mjs`（要在 GitHub 上跑） |
+| 第 28 节的 Gate | `e2e/studio-walk.mjs`（要在 GitHub 上跑） |
+
+### 三栏（U01）
+
+三栏是上游的。只有标“补”的动过。
+
+| 项 | 现在怎样 | 证据 |
+|---|---|---|
+| 拖动 | 左栏、右侧面板各一条分隔线；松手才记住 | `hooks/useResizablePanel.test.mjs`；`e2e/sidebar.mjs` |
+| 双击 | 回到默认：左 260，右为窗口的 42%，在 360 与 640 之间 | `lib/panel-layout.test.mjs`；`e2e/studio-first.mjs` |
+| 键盘 | 分隔线能用 Tab 到；方向键 12，加 Shift 是 32，Home 最窄，End 最宽，Enter 复位 | `hooks/useResizablePanel.test.mjs`；`e2e/studio-first.mjs` |
+| 收起 | 左栏、右侧面板各有按钮；右侧能展开成全宽 | `e2e/file-panel.mjs`、`e2e/studio-first.mjs` |
+| 记住 | 宽度按标签页记，新标签页用上次的；左栏开关在地址里；Studio 标签页刷新后还在。**补**：在选文件夹之前打开的也在 | `e2e/sidebar.mjs`；`components/studio/studio-tab.test.mjs` |
+| 最窄 | 左 180，右 300。**补**：300 像素时主按钮被切掉，现在换到下一行 | `lib/panel-layout.test.mjs`；`e2e/studio-first.mjs` |
+| 对话可读 | 并排时至少给对话留 420；窗口刚过 960、两边都在最窄时仍有 480 | `lib/panel-layout.test.mjs` |
+| 窄窗口 | 641 至 959：面板盖在对话上；640 以下：全屏。**补**：盖住时在 Studio 里点“在对话里显示”或 Pi 的对话，面板让开 | `components/studio/first-steps.test.mjs`；`e2e/studio-first.mjs` |
+| 展开成全宽 | **补**：同上。以前在后面滚动，看不见 | `e2e/studio-first.mjs` |
+| 快捷键 | 没有开关面板的快捷键；Esc 先退一步，不会停掉 Pi | `hooks/useKeyboardShortcuts.test.mjs` |
+
+### 没有假的按钮
+
+逐个看了标签页和设置里的按钮。改了五处：
+
+1. 工作树的任务视图里“再试一次”，试了也没用：换成“打开”，去登记的那个文件夹。
+2. 没有求解程序，或上次的改动没有做完时，“更新到…”按了一定失败：不给。
+3. Pi 正在回答时“重新加载会话”会被拒绝：答完再给。
+4. 没有模型时的模型选择框是空的：换成去设置的按钮。
+5. 指定了求解程序的位置时，设置仍叫人去构建一个用不到的：改成说位置写在哪里。
+
+留着的：任务停在说不清的状态时，“接着做”可能还是同样的回答，旁边写着原因和命令。
+
+与规范或已有决定不同的：
+
+| 编号 | 矛盾 | 处理 |
+|---|---|---|
+| C-155 | UI-ADR-0036：有没有事要做只由主按钮说，资源库里只有角上的数字 | ADR-0076：资源库底部多一个按钮，不带数字 |
+| C-156 | 第 28 节的集成演示还有 Bundle、Workflow、两个版本并存、导出和冻结恢复 | 这次走的是上面“要做到什么”。其余在画面上没有，由 M1 至 M4 的测试各自覆盖，没有连成一次 |
+| C-157 | “不用命令行” | `git init`、提交、合并仍由人在自己的终端里做（M4-ADR-0067），画面给出整行命令；求解程序要自己构建 |
+
+NOT RUN：`next build`、浏览器测试、全量测试，都要在 GitHub 上跑；这一项的画面没有人看过；真实的模型；没有人试用过。

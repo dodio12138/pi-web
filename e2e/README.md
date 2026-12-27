@@ -24,7 +24,9 @@ the application in a clean checkout and runs the same browser tests with
 for development.
 
 `node e2e/studio.mjs` checks the Studio tab of this fork, with a server of its own.
-It needs `packages/studio-solver` built.
+It needs `packages/studio-solver` built. So does `node e2e/studio-walk.mjs`, the
+whole way from Studio switched off to a second project that uses what was learnt
+in the first, with another server and nothing there at its beginning.
 
 Coverage:
 

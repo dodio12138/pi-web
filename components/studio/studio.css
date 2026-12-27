@@ -474,6 +474,9 @@ textarea.studio-input.is-tall { min-height: 92px; }
   .studio-newer { display: none; }
   .studio-segments button { min-width: 0; padding: 0 9px; }
   .studio-main-label { display: none; }
+  /* The main button goes below the views where it does not fit beside them, instead of out of the panel. */
+  .studio-header > .studio-width:not(.is-switch) { flex-wrap: wrap; height: auto; min-height: 48px; gap: 6px 12px; padding-block: 7px; }
+  .studio-main { margin-inline-start: auto; }
   .studio-words dl { grid-template-columns: 1fr; gap: 2px; }
   .studio-words dd + dt { margin-top: 10px; }
   .studio-footer > .studio-width { flex-wrap: wrap; justify-content: flex-end; }
@@ -481,6 +484,10 @@ textarea.studio-input.is-tall { min-height: 92px; }
   .studio-changed .studio-path { max-width: calc(100% - 100px); }
   .studio-footer .studio-footer-status:not(:empty) { flex-basis: 100%; }
   .studio-put-go { flex: 1; justify-content: space-between; }
+}
+/* The narrowest that the panel can be drawn. */
+@container (max-width: 340px) {
+  .studio-segments button { padding: 0 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .studio-fold-head .studio-chevron, .studio-changed .studio-chevron, .studio-tree-row .studio-chevron { transition: none; }

@@ -69,6 +69,8 @@ export const zhCNLocale: LocalePlugin = {
     "settings.studioName": "名称",
     "settings.studioCreate": "在这里新建",
     "settings.studioSolverMissing": "没有找到求解程序，所以不能应用改动。在 Pi Web 的源码目录里构建：",
+    "settings.studioSolverElsewhere": "没有找到求解程序，所以不能应用改动。它的位置写在：",
+    "settings.studioOpen": "打开 Studio",
     "settings.workspace": "工作区",
     "settings.workspaceDescription": "没有指定位置时，新项目放在这里，比如克隆下来的仓库、从头新建的项目。与默认会话文件夹（~/pi-cwd）分开。新会话会告知 AI 这个位置，「在其他目录继续」也从这里打开。",
     "settings.workspaceNone": "未设置",

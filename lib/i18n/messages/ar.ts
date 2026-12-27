@@ -69,6 +69,8 @@ export const arLocale: LocalePlugin = {
     "settings.studioName": "الاسم",
     "settings.studioCreate": "إنشاء هنا",
     "settings.studioSolverMissing": "لم يُعثر على برنامج الحل، لذا لا يمكن تطبيق أي تغيير. ابنِه في مجلد مصدر Pi Web:",
+    "settings.studioSolverElsewhere": "لم يُعثر على برنامج الحل، لذا لا يمكن تطبيق أي تغيير. موضعه محدد في:",
+    "settings.studioOpen": "فتح Studio",
     "settings.workspace": "مساحة العمل",
     "settings.workspaceDescription": "المجلد الذي توضع فيه المشاريع الجديدة عندما لا تحدد مكانًا، مثل مستودع منسوخ أو مشروع يبدأ من الصفر. وهو منفصل عن مجلد الجلسات الافتراضي (~/pi-cwd). تُبلَّغ به الجلسات الجديدة، ويُفتح فيه «المتابعة في مجلد آخر».",
     "settings.workspaceNone": "غير محددة",
