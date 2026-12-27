@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { modelServer } from "../packages/studio-adapter-pi/test/support/model-server.mjs";
+import { openStudioOnPhone } from "./studio-fixtures.mjs";
 
 const write = (path, content) => ({ calls: [["write", { path, content }]] });
 const run = (command) => ({ calls: [["bash", { command }]] });
@@ -154,8 +155,7 @@ export async function tasksPath({ page, base, folder, requests, tabTo, browser }
   phone.on("pageerror", (error) => errors.push(error.message));
   const small = panelOf(phone);
   await phone.goto(`${base}/?session=work`);
-  await phone.locator("[data-mobile-toolbar-more]").tap();
-  await phone.locator("[data-studio-button]").tap();
+  await openStudioOnPhone(phone);
   await small.panel.locator(".studio-segments button").nth(3).tap();
   await small.button("新任务").tap();
   await small.panel.locator('[data-field="objective"]').fill("船靠岸时响一声钟");

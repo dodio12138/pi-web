@@ -115,3 +115,14 @@ export function writeModels(agentDir) {
   mkdirSync(agentDir, { recursive: true });
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { e2e: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "e2e", models: [{ id: "none", name: "None" }] } } }));
 }
+
+/** Opens Studio by touch. The toolbar's menu closes when the session has arrived, which may be just after it was opened; then it is opened again. */
+export async function openStudioOnPhone(page) {
+  const [more, studio] = [page.locator("[data-mobile-toolbar-more]"), page.locator("[data-studio-button]").filter({ visible: true })];
+  for (let tries = 0; ; tries += 1) {
+    await more.tap();
+    const isOpen = await studio.tap({ timeout: 3000 }).then(() => true, (error) => { if (tries === 20) throw error; return false; });
+    if (isOpen) return;
+    if (await more.getAttribute("aria-expanded") === "true") await more.tap();
+  }
+}

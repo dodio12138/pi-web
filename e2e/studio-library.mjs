@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { writeSession } from "./studio-fixtures.mjs";
+import { openStudioOnPhone, writeSession } from "./studio-fixtures.mjs";
 
 const SKILL = "---\nname: ship-painter\ndescription: Paints ships, the hull first.\n---\n\n# Ships\n\nTwo layers.\n";
 // Put together here, so that no file of the repository holds one.
@@ -133,8 +133,7 @@ export async function libraryPath({ page, base, place, studioRoot, folders: [fir
     assert.deepEqual(low, [], `${what}: everything is for a finger`);
   };
   await phone.goto(`${base}/?session=ships`);
-  await phone.locator("[data-mobile-toolbar-more]").tap();
-  await phone.locator("[data-studio-button]").tap();
+  await openStudioOnPhone(phone);
   await small.locator(".studio-segments button").nth(1).tap();
   await named("放进资源库…").tap();
   await small.locator("label.studio-tick", { has: phone.getByRole("checkbox", { name: "素材", exact: true }) }).tap();

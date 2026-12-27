@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createChoice, writeSession } from "./studio-fixtures.mjs";
+import { createChoice, openStudioOnPhone, writeSession } from "./studio-fixtures.mjs";
 
 export const selectFolders = (place, agentDir) => ["choose", "choose-small"].map((name) => {
   const folder = join(place, name);
@@ -133,8 +133,7 @@ export async function selectPath({ page, base, place, studioRoot, folders: [firs
     assert.deepEqual(low, [], `${what}: everything is for a finger`);
   };
   await phone.goto(`${base}/?session=choose-small`);
-  await phone.locator("[data-mobile-toolbar-more]").tap();
-  await phone.locator("[data-studio-button]").tap();
+  await openStudioOnPhone(phone);
   await small.locator(".studio-segments button").nth(1).tap();
   for (const name of ["Ship painter", "Wave maker", "Harbour", "Flag waver", "Flag folder"]) await tick(name).tap();
   await small.getByText(/^这样放不到一起/).filter({ visible: true }).waitFor();
