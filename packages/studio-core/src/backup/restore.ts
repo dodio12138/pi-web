@@ -179,6 +179,9 @@ async function writeFiles(folder: string, staging: string, { list: { files, fold
         // A file stands where this one needs a folder.
         if (["EEXIST", "ENOTDIR"].includes(codeOf(error))) return false;
         throw error;
+      }).catch((error: unknown) => {
+        if (codeOf(error) !== "ENAMETOOLONG") throw error;
+        throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "path.tooLong" }] }, { message: `This disk does not take a name as long as this one of the backup: ${JSON.stringify(path).slice(0, 300)}` });
       });
       if (!isFree) throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "path.collision" }] }, { message: `On this disk two files of the backup would have the same name: ${JSON.stringify(path).slice(0, 300)}` });
       await writeVerified(target, { digest, sizeBytes }, counted(path), 0o600, { exactMode: mode });

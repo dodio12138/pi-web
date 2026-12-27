@@ -13,7 +13,6 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { exclusionRule } from "#protocol/file-names.ts";
 import { isId, type ResourceKey } from "#protocol/ids.ts";
-import { MAX_COMPONENT_BYTES } from "#protocol/path.ts";
 import { EVENTS_PATH } from "#registry/lifecycle.ts";
 import { RELEASES_PATH, REVOKED_NAME } from "#registry/catalog.ts";
 import { entryName } from "#registry/numbered-log.ts";
@@ -74,7 +73,9 @@ async function namesIn(root: string, path: string, notes: Notes): Promise<Dirent
 }
 
 async function* own(root: string, path: string, entry: Pick<Dirent, "isDirectory" | "isFile" | "isSymbolicLink">, notes: Notes): AsyncGenerator<Found> {
-  if (entry.isFile()) yield { path };
+  // One that no list could name is told, and holds up nothing else.
+  if (!placeOf(path)) notes.problems.push({ path: path.toWellFormed(), why: "unreadable" });
+  else if (entry.isFile()) yield { path };
   else if (!entry.isDirectory()) notes.leftOut.push({ path, why: entry.isSymbolicLink() ? "link" : "special" });
   else {
     const entries = await namesIn(root, path, notes);
@@ -149,7 +150,9 @@ export type Place =
   | { kind: "object"; digest: string };
 
 const CATALOG = new RegExp(`^${RELEASES_PATH.replace(/releases$/, "(releases|events)").replaceAll(".", "\\.")}/([^/]+)/([^/]+)/\\d{8}(\\.revoked)?\\.json$`);
-const isPlain = (component: string) => component !== "" && component !== "." && component !== ".." && !component.includes("\0") && component.isWellFormed() && Buffer.byteLength(component) <= MAX_COMPONENT_BYTES;
+/** The longest that any system has: 255 units of UTF-16, each up to three bytes long. Resources that are published have to be shorter; these are the person's own files. */
+const MAX_OWN_NAME_BYTES = 3 * 255;
+const isPlain = (component: string) => component !== "" && component !== "." && component !== ".." && !component.includes("\0") && component.isWellFormed() && Buffer.byteLength(component) <= MAX_OWN_NAME_BYTES;
 
 /** Null for a path that no backup has: one read from outside may name anything. */
 export function placeOf(path: string): Place | null {

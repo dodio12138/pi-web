@@ -106,6 +106,7 @@ export const zhCNLocale: LocalePlugin = {
     "settings.backupError.insideStudio": "请选 Studio 和备份以外的文件夹。",
     "settings.backupError.disk": "Studio 不能放在这种磁盘上，请选这台电脑自己的磁盘。",
     "settings.backupError.sameName": "备份里有两个文件在这个磁盘上会重名，请选另一个磁盘上的文件夹。",
+    "settings.backupError.longName": "备份里有个文件名太长，这个磁盘放不下。请选另一个磁盘上的文件夹。",
     "settings.backupError.notEmpty": "这个文件夹里已经有东西，什么都没有改。",
     "settings.backupError.noRoom": "这个磁盘放不下。",
     "settings.backupError.noFolder": "找不到这个文件夹。",

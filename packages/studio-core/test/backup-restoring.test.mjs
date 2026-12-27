@@ -145,7 +145,7 @@ test("ST-601, P01, P03: nothing in a list is believed: paths, numbers, versions,
   for (const path of [
     "../outside", "/etc/passwd", "library/../../outside", "library//x", "library/", "library/./x", "library/a\0b", "Library/x", ".Studio/local/projects/00000001.json", "notes.txt", ".studio/write-lock.sqlite", ".studio/db/registry-index.sqlite", ".studio/db/context.sqlite-wal",
     `.studio/store/blobs/sha256/ab/${"cd".repeat(32)}`, ".studio/store/blobs/sha256/ab/x", ".studio/local/backups/00000001.json", ".studio/local/projects/1.json", `.studio/catalog/releases/${library}/x/00000001.json`, `.studio/catalog/events/${library}/${resource}/00000001.revoked.json`,
-    ".studio/local/workflows/a.b.c", `library/${"x".repeat(300)}`, "studio.yaml/x",
+    ".studio/local/workflows/a.b.c", `library/${"x".repeat(766)}`, "studio.yaml/x",
   ]) await refused(withPath(path), "INVALID_SCHEMA", "backup.path");
   await refused(withPath(filesOf(folder)[1].path), "INVALID_SCHEMA", "path.duplicate");
   await refused((lines) => [...lines, lines[1]], "INVALID_SCHEMA", "backup.list");
@@ -369,4 +369,23 @@ test("ST-601: the command line shows first, asks which when there are several, a
   await printed(["restore", folder, "--to", join(place, "third"), "--apply"], 3);
   assert.match(await printed(["restore", folder, "--to", join(place, "third"), "--partly", "--apply"], 3), /^Restored as it was/);
   for (const args of [["restore"], ["restore", folder, "--apply"], ["backup", "--studio", studioRoot], ["restore", folder, "--digest", "x"]]) await printed(args, 2);
+});
+
+test("ST-601: a name as long as some systems allow stops neither a backup nor what comes back, and on a disk that does not take it only that file is lost", async (t) => {
+  const { studioRoot, to, place } = await smallStudio(t);
+  // 300 bytes, which macOS takes and most of Linux does not.
+  const long = `${"汉".repeat(99)}.md`;
+  const isTaken = (() => { try { writeFileSync(join(studioRoot, "library", long), "MINE"); return true; } catch { return false; } })();
+  const { folder, problems } = await backupStudio({ studioRoot, to });
+  assert.deepEqual(problems, []);
+  const target = join(place, "again");
+  if (!isTaken) {
+    forge(folder, (lines) => lines.map((line) => (line.path === "library/skills/draft/run.sh" ? { ...line, path: `library/${long}` } : line)));
+    await assertCodeAsync(restoreStudio({ backup: folder, to: target }), "DIRTY_CONFLICT", "path.tooLong");
+    assert.deepEqual((await restoreStudio({ backup: folder, to: target, isPartly: true })).losses, [{ what: "file", name: `library/${long}` }]);
+  } else {
+    await restoreStudio({ backup: folder, to: target });
+    assert.equal(readFileSync(join(target, "library", long), "utf8"), "MINE");
+  }
+  assert.equal(readFileSync(join(target, "library/skills/draft/SKILL.md"), "utf8"), "# Draft\n");
 });

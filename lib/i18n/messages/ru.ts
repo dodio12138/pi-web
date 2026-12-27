@@ -106,6 +106,7 @@ export const ruLocale: LocalePlugin = {
     "settings.backupError.insideStudio": "Выберите папку вне Studio и его копий.",
     "settings.backupError.disk": "На этом диске Studio работать не может. Выберите диск этого компьютера.",
     "settings.backupError.sameName": "На этом диске у двух файлов копии было бы одно имя. Выберите папку на другом диске.",
+    "settings.backupError.longName": "Имя файла в копии слишком длинное для этого диска. Выберите папку на другом диске.",
     "settings.backupError.notEmpty": "В этой папке уже что-то есть. Ничего не изменено.",
     "settings.backupError.noRoom": "На этом диске не хватает места.",
     "settings.backupError.noFolder": "Такой папки нет.",

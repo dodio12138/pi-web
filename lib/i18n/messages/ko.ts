@@ -106,6 +106,7 @@ export const koLocale: LocalePlugin = {
     "settings.backupError.insideStudio": "Studio와 백업 밖의 폴더를 선택하세요.",
     "settings.backupError.disk": "이 디스크에서는 Studio를 사용할 수 없습니다. 이 컴퓨터의 디스크를 선택하세요.",
     "settings.backupError.sameName": "백업의 두 파일이 이 디스크에서는 같은 이름이 됩니다. 다른 디스크의 폴더를 선택하세요.",
+    "settings.backupError.longName": "백업에 있는 파일 이름이 이 디스크에는 너무 깁니다. 다른 디스크의 폴더를 선택하세요.",
     "settings.backupError.notEmpty": "이 폴더에 이미 무언가 있습니다. 아무것도 바꾸지 않았습니다.",
     "settings.backupError.noRoom": "이 디스크에 공간이 부족합니다.",
     "settings.backupError.noFolder": "이 폴더가 없습니다.",

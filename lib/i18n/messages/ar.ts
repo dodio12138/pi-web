@@ -106,6 +106,7 @@ export const arLocale: LocalePlugin = {
     "settings.backupError.insideStudio": "اختر مجلدًا خارج Studio ونسخه.",
     "settings.backupError.disk": "لا يعمل Studio على هذا القرص. اختر قرص هذا الحاسوب.",
     "settings.backupError.sameName": "سيكون لملفين من النسخة الاسم نفسه على هذا القرص. اختر مجلدًا على قرص آخر.",
+    "settings.backupError.longName": "في النسخة اسم ملف أطول مما يقبله هذا القرص. اختر مجلدًا على قرص آخر.",
     "settings.backupError.notEmpty": "في هذا المجلد شيء بالفعل. لم يتغير شيء.",
     "settings.backupError.noRoom": "لا توجد مساحة كافية على هذا القرص.",
     "settings.backupError.noFolder": "هذا المجلد غير موجود.",

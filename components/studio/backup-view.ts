@@ -31,7 +31,7 @@ export const isWorthSaying = ({ state, answer }: BackupJobView, t: Translate): b
 
 const ERRORS: Record<string, MessageKey> = {
   "backup.insideStudio": "settings.backupError.insideStudio", "backup.insideBackup": "settings.backupError.insideStudio", "filesystem.hardLinks": "settings.backupError.disk",
-  "path.collision": "settings.backupError.sameName", "file.exists": "settings.backupError.notEmpty", storageFull: "settings.backupError.noRoom", missingContent: "settings.backupError.noFolder", metadata: "settings.backupError.none",
+  "path.collision": "settings.backupError.sameName", "path.tooLong": "settings.backupError.longName", "file.exists": "settings.backupError.notEmpty", storageFull: "settings.backupError.noRoom", missingContent: "settings.backupError.noFolder", metadata: "settings.backupError.none",
   busy: "settings.backupError.busy", newer: "settings.backupError.newer", requested: "settings.backupError.ended",
 };
 /** The same error means something else here than in a project: by its rule or reason, then for which work it is. */

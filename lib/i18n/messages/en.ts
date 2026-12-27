@@ -106,6 +106,7 @@ export const enMessages = {
   "settings.backupError.insideStudio": "Choose a folder outside of Studio and of its backups.",
   "settings.backupError.disk": "Studio cannot work on this disk. Choose a folder on this computer's own.",
   "settings.backupError.sameName": "On this disk two files of the backup would have the same name. Choose a folder on another disk.",
+  "settings.backupError.longName": "A file name in the backup is too long for this disk. Choose a folder on another disk.",
   "settings.backupError.notEmpty": "Something is in this folder already. Nothing was changed.",
   "settings.backupError.noRoom": "There is not enough room on this disk.",
   "settings.backupError.noFolder": "This folder is not there.",
