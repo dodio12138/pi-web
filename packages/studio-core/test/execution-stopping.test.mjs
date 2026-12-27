@@ -11,11 +11,11 @@ const isAlive = (pid) => { try { return process.kill(pid, 0); } catch { return f
 const until = async (isSo) => { for (let tries = 0; !await isSo(); tries += 1) { assert.ok(tries < 400, "it takes too long"); await delay(50); } };
 
 test("ST-403, RT02, W01: killed at any step, nothing runs again by itself, the ledger holds what was sent, and a person decides", { timeout: 240_000 }, async (t) => {
-  async function every(offset) {
+  async function every(places) {
     const { ready, claim, runAlone, gone, reconcile, giveUp, run, read, sql } = await attemptSetting(t);
     const id = await ready(LIMITS);
     const seen = [];
-    for (let dieAt = offset; ; dieAt += 2) {
+    for (const dieAt of places) {
       const { attempt } = await claim(id);
       const { attemptId } = attempt;
       const { status, runId, log } = await runAlone(attempt, [["ask"], ["do", "change", "write", "src/b.txt", "new"], ["ask", { tokens: null }]], { dieAt });
@@ -56,9 +56,14 @@ test("ST-403, RT02, W01: killed at any step, nothing runs again by itself, the l
       const { attempt: { limits }, run: after } = await run(attemptId);
       assert.deepEqual([given, taskState, after?.outcome ?? null, limits[2].state], ["changed", "ready", known ? "cancelled" : null, "unknown"], step);
     }
+    return seen;
   }
-  const steps = (await Promise.all([every(0), every(1)])).flat();
-  for (const step of ["start", "after a commit", "after link", "after rename", "open", "prompt", "ask", "do", "close"]) assert.ok(steps.includes(`died ${step}`), `${step}: ${steps.join("; ")}`);
+  function* everyOther(from) { for (let place = from; ; place += 2) yield place; }
+  const steps = (await Promise.all([every(everyOther(0)), every(everyOther(1))])).flat();
+  // A heartbeat that comes in between moves the numbers, and one step may be passed over by both.
+  const wanted = ["start", "after a commit", "after link", "after rename", "open", "prompt", "ask", "do", "close"];
+  steps.push(...await every(wanted.filter((step) => !steps.includes(`died ${step}`))));
+  for (const step of wanted) assert.ok(steps.includes(`died ${step}`), `${step}: ${steps.join("; ")}`);
 });
 
 test("ST-403, RT02: stopped at any moment, from another process and twice, there is one result, and nothing works on after it is said", { timeout: 240_000 }, async (t) => {

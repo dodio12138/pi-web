@@ -10,7 +10,7 @@ const [WALL, LAMPS] = PASSAGES;
 export async function linksPath({ page, base, tabTo, browser }) {
   const panelOf = (at) => {
     const panel = at.locator(".studio-panel");
-    return { panel, button: (name) => panel.getByRole("button", { name }), said: (text) => panel.getByText(text).filter({ visible: true }).first().waitFor(), task: (title) => panel.locator(".studio-list button", { hasText: title }).filter({ visible: true }) };
+    return { panel, button: (name) => panel.getByRole("button", { name, exact: typeof name === "string" }), said: (text) => panel.getByText(text).filter({ visible: true }).first().waitFor(), task: (title) => panel.locator(".studio-list button", { hasText: title }).filter({ visible: true }) };
   };
   const { panel, button, said, task } = panelOf(page);
   const press = async (locator, key = "Enter") => { await locator.waitFor(); await tabTo(locator); await page.keyboard.press(key); };

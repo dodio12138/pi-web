@@ -1,5 +1,5 @@
 // Stands in for scripts/studio-run.mjs, with a host that asks no model. A file
-// beside the Studio, for this attempt or for all that have none, says what its agent does, and at which step this process is
+// beside the Studio, for this attempt or for all that have none, says what its agent does, and at which step, by number or by name, this process is
 // killed: a commit that writes, a change of a name on the disk, or what its agent
 // does. Before any other step the disk is as after the one before it. Each step
 // of the agent leaves a line in `log`.
@@ -13,7 +13,7 @@ const options = JSON.parse(process.argv[2]);
 const { steps, log, dieAt = Infinity, timing, isDeaf = false, isStubborn = false, child = null } = JSON.parse(readFileSync([options.attemptId, "default"].map((name) => join(dirname(options.studioRoot), `run-${name}.json`)).find(existsSync), "utf8"));
 let count = 0;
 function step(name) {
-  if (count++ !== dieAt) return;
+  if (typeof dieAt === "string" ? name !== dieAt : count++ !== dieAt) return;
   appendFileSync(log, `died ${name}\n`);
   process.kill(process.pid, "SIGKILL");
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
