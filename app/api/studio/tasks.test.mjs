@@ -36,16 +36,16 @@ test("ACTUAL ST-407, A01, U02: from a sentence to an accepted result, and every 
 
   // What is agreed to: a preview writes nothing and asks no model.
   writeFileSync(join(root, "src/notes.txt"), "mine\n");
-  const plan = await ask("plan", { task: id, revision: 2, model: "stub/one" });
+  const plan = await ask("plan", { tasks: [{ task: id, revision: 2 }], model: "stub/one" });
   assert.deepEqual([plan.why, plan.model.isPriced, plan.most, plan.first.why, plan.first.branch, plan.first.missing], [null, false, { attempts: 1, minutes: 10, tokens: 100_000 }, null, "main", ["src/notes.txt"]]);
-  assert.deepEqual(plan.commands.map(({ id: name, seconds, marks }) => [name, seconds, marks]), [["there", 60, []]]);
-  assert.deepEqual([(await ask("plan", { task: id, revision: 2, model: "stub/none" })).why, (await ask("plan", { task: id, revision: 2, model: "bare/one" })).why], ["model", "credentials"]);
-  assert.equal(ruleOf(await ask("plan", { task: id, revision: 1, model: "stub/one" }, 409)), "task.changed");
+  assert.deepEqual(plan.tasks[0].commands.map(({ id: name, seconds, marks }) => [name, seconds, marks]), [["there", 60, []]]);
+  assert.deepEqual([(await ask("plan", { tasks: [{ task: id, revision: 2 }], model: "stub/none" })).why, (await ask("plan", { tasks: [{ task: id, revision: 2 }], model: "bare/one" })).why], ["model", "credentials"]);
+  assert.equal(ruleOf(await ask("plan", { tasks: [{ task: id, revision: 1 }], model: "stub/one" }, 409)), "task.changed");
   assert.deepEqual([(await row(id)).moment, requests.length], ["ready", 0]);
-  assert.equal(ruleOf(await order("start", { task: id, revision: 2, model: "stub/small", digest: plan.digest }, 409)), "workflow.changed", "with another model it is another start");
+  assert.equal(ruleOf(await order("start", { tasks: [{ task: id, revision: 2 }], model: "stub/small", digest: plan.digest }, 409)), "workflow.changed", "with another model it is another start");
   assert.equal((await row(id)).moment, "ready");
   const begin = randomUUID();
-  const start = { task: id, revision: 2, model: "stub/one", digest: plan.digest };
+  const start = { tasks: [{ task: id, revision: 2 }], model: "stub/one", digest: plan.digest };
   assert.equal((await order("start", start, 200, begin)).driving, "driving");
   assert.equal((await order("start", start, 200, begin)).isRepeated, true);
 
@@ -107,7 +107,7 @@ test("ACTUAL ST-407, A01, U02: from a sentence to an accepted result, and every 
   // Another project gets nothing of it, and one answer whatever there is.
   assert.deepEqual((await ask("list", {}, 200, other)).rows, []);
   const none = new Set();
-  for (const [action, more] of [["task", { task: id }], ["changes", { attempt: second.attempt }], ["output", { attempt: second.attempt, criterion: "there" }], ["merge", { attempt: second.attempt }], ["plan", { task: id, revision: 2, model: "stub/one" }], ["task", { task: createId("task") }]]) {
+  for (const [action, more] of [["task", { task: id }], ["changes", { attempt: second.attempt }], ["output", { attempt: second.attempt, criterion: "there" }], ["merge", { attempt: second.attempt }], ["plan", { tasks: [{ task: id, revision: 2 }], model: "stub/one" }], ["task", { task: createId("task") }]]) {
     none.add(JSON.stringify(await ask(action, more, 404, other)));
   }
   const orders = { answer: { question: question.id, digest: question.digest, answer: "once" }, judge, check: { ...at, criterion: "there" }, accept: at, sendBack: { ...at, note: "n", goesOn: false }, goOn: { workflow: workflow.id }, pause: { workflow: workflow.id }, cancel: { workflow: workflow.id }, giveUp: { task: id, revision: 2 }, start, write: { task: id, revision: 2, content: content() } };
@@ -119,8 +119,8 @@ test("ACTUAL ST-407: stopping says what is known, and a page that lost the answe
   const { ask, order, seen, row, requests } = await setting(t, () => ({ hang: true }));
   const id = createId("task");
   await order("write", { task: id, revision: null, content: content({ criteria: [content().criteria[1]] }) });
-  const { digest } = await ask("plan", { task: id, revision: 1, model: "stub/one" });
-  await order("start", { task: id, revision: 1, model: "stub/one", digest });
+  const { digest } = await ask("plan", { tasks: [{ task: id, revision: 1 }], model: "stub/one" });
+  await order("start", { tasks: [{ task: id, revision: 1 }], model: "stub/one", digest });
   const { workflow } = await seen(id, "working");
   await until(() => requests.length > 0);
   await order("pause", { workflow: workflow.id });
@@ -138,8 +138,8 @@ test("ACTUAL ST-407: a check that the person runs again is at work, not left beh
   const { ask, order, seen, row, place, other } = await setting(t);
   const id = createId("task");
   await order("write", { task: id, revision: null, content: content({ criteria: [{ criterionId: "slow", kind: "command", description: "d", run: ["/bin/sh", "-c", "[ ! -f ../../slow ] || exec sleep 60"], timeoutSeconds: 90 }] }) });
-  const { digest } = await ask("plan", { task: id, revision: 1, model: "stub/one" });
-  await order("start", { task: id, revision: 1, model: "stub/one", digest });
+  const { digest } = await ask("plan", { tasks: [{ task: id, revision: 1 }], model: "stub/one" });
+  await order("start", { tasks: [{ task: id, revision: 1 }], model: "stub/one", digest });
   const { workflow, attempt } = await seen(id, "result");
   // The process that drove it has ended: all that is left waits for the person.
   const { review } = await ask("task", { task: id });
@@ -163,7 +163,7 @@ test("ST-407, RT03: only the page may ask, and nothing that is not said is taken
     [200, 200, 403, 403, 403, 403, 403, 403]);
   assert.equal((await send("tasks", { method: "POST", body, headers: { "content-type": "text/plain" } })).status, 415);
   const id = createId("task");
-  for (const [action, more] of [["upgrade", {}], ["write", { task: id, revision: null, content: {} }], ["write", { request: "short", task: id, revision: null, content: {} }], ["list", { all: true }], ["delete", { task: id }], ["accept", { request: randomUUID(), attempt: id, revision: 1 }], ["plan", { task: id, revision: 1 }]]) {
+  for (const [action, more] of [["upgrade", {}], ["write", { task: id, revision: null, content: {} }], ["write", { request: "short", task: id, revision: null, content: {} }], ["list", { all: true }], ["delete", { task: id }], ["accept", { request: randomUUID(), attempt: id, revision: 1 }], ["plan", { tasks: [{ task: id, revision: 1 }] }], ["plan", { task: id, revision: 1, model: "stub/one" }], ["plan", { tasks: [], model: "stub/one" }]]) {
     assert.equal((await ask(action, more, 400)).error.code, "INVALID_SCHEMA", action);
   }
   // Whatever a task says is in no error.

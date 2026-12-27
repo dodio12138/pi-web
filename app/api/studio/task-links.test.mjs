@@ -58,8 +58,8 @@ test("ACTUAL ST-504, RT04: the chat of a run opens, and nobody goes on in it her
   const { ask, order, row, seen, requests, root, other } = await setting(t, () => ({ hang: true }));
   const id = createId("task");
   await order("write", { task: id, revision: null, content: content({ criteria: [content().criteria[1]] }) });
-  const { digest } = await ask("plan", { task: id, revision: 1, model: "stub/one" });
-  await order("start", { task: id, revision: 1, model: "stub/one", digest });
+  const { digest } = await ask("plan", { tasks: [{ task: id, revision: 1 }], model: "stub/one" });
+  await order("start", { tasks: [{ task: id, revision: 1 }], model: "stub/one", digest });
   await seen(id, "working");
   await until(() => requests.length > 0);
   const { workflow, attempt } = await row(id);

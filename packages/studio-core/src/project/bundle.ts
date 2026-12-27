@@ -17,7 +17,7 @@ import { partFolder } from "#project/plan.ts";
 import { policyOf } from "#project/policy.ts";
 import { tryTogether, type SelectedResource, type SelectionOptions, type SelectionTrial } from "#project/selection.ts";
 import { MAIN_ENTRY, madeEntries, type GivenDraft } from "#registry/draft.ts";
-import { highest, layoutOf, publishGiven, restOf, sourceFor, type KeptRelease } from "#registry/keep.ts";
+import { highest, layoutOf, publishGiven, publishedAs, restOf, sourceFor, type KeptRelease } from "#registry/keep.ts";
 import { readResource } from "#registry/lifecycle.ts";
 import { slugOf } from "#registry/new-draft.ts";
 import { readCatalogSnapshot, readManifest } from "#registry/snapshot.ts";
@@ -146,16 +146,10 @@ export async function publishBundle({ resourceId, words, parts, ...options }: Pu
   if (bundle && bundle.resourceId !== resourceId) throw invalid([{ pointer: "/resourceId", rule: "id.invalid" }], "Bundle");
   const { libraryId, last } = await placeOf(options);
   if (libraryId) {
-    const { releases } = await readResource(studioRoot, { libraryId, resourceId });
-    const same = releases.find(({ entry }) => entry.record.version === words.version);
-    if (same) {
-      const manifest = await readManifest(store, same.entry);
-      if (manifest.kind === "bundle" && isSame([byKey(partsOf(manifest)), wordsIn(manifest)], [byKey(parts), words])) return { status: "unchanged", record: same.entry.record };
-      throw new StudioError("IDENTITY_CONFLICT", { reason: "releaseDigest" }, { message: "This version is already published with other content." });
-    }
-    if (!bundle && releases.length > 0) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This resource is there already." });
-    if (last && semver.valid(words.version) && !semver.gt(words.version, last.version)) throw invalid([{ pointer: "/words/version", rule: "version.notHigher" }], "Words");
-    if (last && isSame([byKey(partsOf(last)), { ...wordsIn(last), version: "" }], [byKey(parts), { ...words, version: "" }])) return { status: "unchanged", record: highest(releases)!.entry.record };
+    const key = { libraryId, resourceId };
+    const known = await publishedAs({ studioRoot, store, key, version: words.version, isNew: !bundle }, (manifest) => manifest.kind === "bundle" && isSame([byKey(partsOf(manifest)), wordsIn(manifest)], [byKey(parts), words]));
+    if (known) return known;
+    if (last && isSame([byKey(partsOf(last)), { ...wordsIn(last), version: "" }], [byKey(parts), { ...words, version: "" }])) return { status: "unchanged", record: highest((await readResource(studioRoot, key)).releases)!.entry.record };
   }
 
   const trial = await tryBundle(options);

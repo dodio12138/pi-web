@@ -28,7 +28,7 @@ import { type TaskContent, withoutWords } from "#execution/task-content.ts";
 import { type CurrentTask, inOrder, lacksNow, stepFrom } from "#execution/task-rules.ts";
 import { type ListedTask, assertPerson, listed, writeState } from "#execution/tasks.ts";
 import { type WorkflowRecord, isSilent, lookerIn, startedAttempts, workflowChanged, workflowFor, workflowRecords } from "#execution/workflow-records.ts";
-import { type AgreedTask, type StepStanding, type StepWhy, type WorkflowContent, type WorkflowState, isOver, mostOf, placeOf, usualSteps } from "#execution/workflow-rules.ts";
+import { type AgreedTask, type StepStanding, type StepWhy, type WorkflowContent, type WorkflowState, isGoingOn, isOver, mostOf, placeOf, usualSteps } from "#execution/workflow-rules.ts";
 
 export interface WorkflowRequest {
   studioRoot: string;
@@ -124,6 +124,8 @@ export interface WorkflowStart {
   model: RunModel | null;
   /** What the first attempt would start from now, or what is in its way. */
   first: Claim | null;
+  /** Others that could begin as well, but build on accepted work that is not merged. Only in a preview. */
+  unmerged: Claim[];
   workflow: Workflow | null;
   driving: Driving | null;
 }
@@ -151,7 +153,11 @@ function planIn(handle: ReadHandle, looker: Looker, { projectId, model, retries,
   const canRelease = (task: CurrentTask) => release && ["draft", "failed"].includes(task.state) && lacksNow(task).length === 0;
   const wanted = given ? given.map(({ taskId }) => { const task = tasks.get(taskId); if (!task) throw hidden(); return canRelease(task) ? { ...task, state: stepFrom(task.state, "release") } : task; }) : [...tasks.values()].filter(({ state }) => state === "ready");
   if (wanted.length === 0) return no("nothing");
-  const taken = new Map(workflowRecords(handle, projectId).filter((record) => !isOver(looker.lookAt(record).state)).flatMap(({ workflowId, content }) => content.tasks.map(({ taskId }) => [taskId as string, workflowId] as const)));
+  const taken = new Map(workflowRecords(handle, projectId).flatMap((record) => {
+    const { state, steps } = looker.lookAt(record);
+    // What is done there, or never goes on there because it was revised or something before it was, is free, whatever becomes of the others.
+    return isOver(state) ? [] : steps.filter(isGoingOn).map(({ taskId }) => [taskId as string, record.workflowId] as const);
+  }));
   const about = (some: CurrentTask[]) => some.map(({ taskId }) => ({ taskId, workflowId: taken.get(taskId) ?? null }));
   const elsewhere = wanted.filter(({ taskId }) => taken.has(taskId));
   if (elsewhere.length > 0) return no("elsewhere", about(elsewhere));
@@ -211,7 +217,7 @@ export async function startWorkflow({ projectId, by, host, model: name, retries 
   if (!Number.isInteger(retries) || retries < 0 || retries > MAX_RETRIES || (apply && seen === undefined)) throw invalid([{ pointer: apply && seen === undefined ? "/digest" : "/retries", rule: "workflow.invalid" }], "Workflow");
   const given = givenOf(options);
   await assertReader(studioRoot, projectId);
-  const nothing: WorkflowStart = { status: "refused", isWritten: false, why: "nothing", digest: null, content: null, tasks: [], others: [], model: null, first: null, workflow: null, driving: null };
+  const nothing: WorkflowStart = { status: "refused", isWritten: false, why: "nothing", digest: null, content: null, tasks: [], others: [], model: null, first: null, unmerged: [], workflow: null, driving: null };
   const model = await host.describe(name);
   if (!model || model.credentials === null) return { ...nothing, model, why: model ? "credentials" : "model" };
 
@@ -221,11 +227,11 @@ export async function startWorkflow({ projectId, by, host, model: name, retries 
   const look = (handle: ReadHandle) => {
     const looker = lookerIn(handle, started);
     const plan = planIn(handle, looker, { projectId, model: name, retries, release, ...given });
-    if (!plan.content) return { answer: { ...nothing, model, why: plan.why, others: plan.others }, next: null, begin: null, released: [] };
+    if (!plan.content) return { answer: { ...nothing, model, why: plan.why, others: plan.others }, next: null, begin: [], released: [] };
     // From here on as they will be then.
     for (const task of plan.released) (looker.tasksOf(projectId) as Map<string, CurrentTask>).set(task.taskId, { ...task, state: "ready" });
     const next = record(plan.content);
-    const begin = looker.lookAt(next).steps.find(({ action }) => action?.kind === "claim") ?? null;
+    const begin = looker.lookAt(next).steps.flatMap(({ action, taskId }) => (action?.kind === "claim" ? [taskId] : []));
     const tasks = plan.chosen.map(({ name: own, task, most }) => ({ name: own, task: listed(task, looker.tasksOf(projectId)), content: task.content, most }));
     return { answer: { ...nothing, status: "planned" as const, why: null, digest: next.digest, content: next.content, tasks, model }, next, begin, released: plan.released };
   };
@@ -233,8 +239,14 @@ export async function startWorkflow({ projectId, by, host, model: name, retries 
   if (!plan) return { ...nothing, model };
   if (!plan.next) return plan.answer;
   if (!apply) {
-    const agreed = plan.begin && plan.next.content.tasks.find(({ taskId }) => taskId === plan.begin!.taskId)!;
-    return { ...plan.answer, first: agreed && await claimTask({ studioRoot, store, projectId, taskId: agreed.taskId, revision: agreed.revision, asReleased: release, by }) };
+    const { tasks: agreed } = plan.next.content;
+    const claim = (id: string) => { const { taskId, revision } = agreed.find((one) => one.taskId === id)!; return claimTask({ studioRoot, store, projectId, taskId, revision, asReleased: release, by }); };
+    const [begin, ...others] = plan.begin;
+    const first = begin === undefined ? null : await claim(begin);
+    const unmerged: Claim[] = [];
+    // Only these can have it in their way, and each look asks Git.
+    for (const id of others) if (plan.answer.tasks.find(({ task }) => task.taskId === id)!.content.dependencies.length > 0) unmerged.push(await claim(id));
+    return { ...plan.answer, first, unmerged: unmerged.filter(({ why }) => why === "unmerged") };
   }
   const written = await keptExecution.change(studioRoot, (handle) => {
     const { answer, next, released } = look(handle);

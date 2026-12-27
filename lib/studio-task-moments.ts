@@ -7,7 +7,7 @@ import type { CriterionStanding, NotAcceptable, StepWhy, TaskStanding } from "..
 
 /**
  * - `incomplete`: something is missing before it can begin.  - `ready`: it can begin.  - `waitsFor`: other tasks come first.
- * - `working`: Pi is at it.  - `checking`: Studio is.  - `asking`: Pi waits for an answer.
+ * - `queued`: its turn comes by itself, after another one.  - `working`: Pi is at it.  - `checking`: Studio is.  - `asking`: Pi waits for an answer.
  * - `result`: there is something to look at.  - `accepted`.  - `givenUp`.
  * - `again`: the last attempt ended without a result, or was sent back, and only the person can say that there is another.
  * - `merge`: it builds on accepted work that is not merged yet.  - `noRoom`: its limits are used up.
@@ -15,7 +15,7 @@ import type { CriterionStanding, NotAcceptable, StepWhy, TaskStanding } from "..
  * - `stopping`.  - `stopUnknown`: the person wants it to stop, and nobody can say that it has.
  */
 export const MOMENTS = [
-  "asking", "result", "again", "merge", "noRoom", "stalled", "stuck", "stopUnknown", "stopping", "working", "checking", "paused", "ready", "incomplete", "waitsFor", "accepted", "givenUp",
+  "asking", "result", "again", "merge", "noRoom", "stalled", "stuck", "stopUnknown", "stopping", "working", "checking", "queued", "paused", "ready", "incomplete", "waitsFor", "accepted", "givenUp",
 ] as const;
 export type Moment = (typeof MOMENTS)[number];
 /** Nothing of these goes on without the person. */
@@ -32,23 +32,42 @@ export interface Standing { moment: Moment; why: StepWhy | null }
 const AGAIN: readonly (StepWhy | null)[] = ["sentBack", "ended", "notMade", "interrupted", "olderDatabase"];
 const isOver = (state: string) => ["done", "stopped", "cancelled"].includes(state);
 
+/** Whether nothing comes of it for this task any more, also when others in it go on: the task was revised, or one before it was, or given up. */
+export const isFlowOver = ({ isCurrent, state, steps }: Pick<NonNullable<TaskStanding["workflow"]>, "isCurrent" | "state" | "steps">) => !isCurrent || isOver(state) || steps.every((step) => step.state === "done" || step.state === "stopped");
+
+type Seen = Pick<TaskStanding, "task" | "attempt" | "workflow" | "review">;
+interface Now { isAsking?: boolean; isBeingStopped?: boolean; isBeingChecked?: boolean }
+/** All tasks of a project. There is one at work at a time, so of those that could begin by themselves only the first is about to, when nothing else is at work. */
+export function momentsOf<S extends Seen>(tasks: readonly S[], nowOf: (standing: S) => Now): Standing[] {
+  const all = tasks.map((standing) => momentOf(standing, nowOf(standing)));
+  const isNext = (index: number) => all[index].moment === "working" && tasks[index].task.state === "ready";
+  let isBusy = all.some(({ moment }, index) => ["working", "checking", "asking", "stopping"].includes(moment) && !isNext(index));
+  return all.map((one, index) => {
+    if (!isNext(index)) return one;
+    const isBehind = isBusy;
+    isBusy = true;
+    return isBehind ? { moment: "queued", why: null } : one;
+  });
+}
+
 /** `isAsking`: a command of it waits for an answer. `isBeingStopped`, `isBeingChecked`: this process is just at that, whatever has become of the workflow. */
-export function momentOf({ task, attempt, workflow, review }: Pick<TaskStanding, "task" | "attempt" | "workflow" | "review">, { isAsking = false, isBeingStopped = false, isBeingChecked = false } = {}): Standing {
+export function momentOf({ task, attempt, workflow, review }: Seen, { isAsking = false, isBeingStopped = false, isBeingChecked = false }: Now = {}): Standing {
   const at = (moment: Moment, why: StepWhy | null = null): Standing => ({ moment, why });
   if (task.state === "accepted") return at("accepted");
   if (task.state === "cancelled") return at("givenUp");
   // What was agreed to for another revision is over for this one.
-  const flow = workflow?.isCurrent && !isOver(workflow.state) ? workflow : null;
+  const flow = workflow && !isFlowOver(workflow) ? workflow : null;
   if (workflow?.state === "cancelling" || isBeingStopped) return at(isBeingStopped ? "stopping" : "stopUnknown");
   if (isAsking) return at("asking");
   const step = flow?.steps.find(({ state }) => state !== "done") ?? null;
-  // Its process is not there any more, or has said nothing for long.
-  const isAlone = flow !== null && (flow.state === "idle" || flow.driver?.isSilent === true);
+  // Its process is not there any more, or has said nothing for long. One that was paused leaves as soon as nothing of it is at work.
+  const isAlone = flow !== null && (flow.state === "idle" || (flow.state === "paused" && flow.driver === null) || flow.driver?.isSilent === true);
 
   if (task.state === "active") {
     if (attempt?.isStopping) return at("stopping");
     if (attempt?.status === "running") return isAlone && step?.action?.kind === "look" ? at("stalled") : at("working");
     if (step?.state === "waiting") return at("stuck", step.why);
+    if (flow?.state === "paused" && isAlone) return at("paused");
     return flow && !isAlone ? at("working") : at("stalled");
   }
   if (task.state === "review") {

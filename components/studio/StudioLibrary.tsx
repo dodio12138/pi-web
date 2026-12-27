@@ -44,9 +44,11 @@ interface Props {
   onChanged: () => Promise<void>;
   onLearn: (names: Iterable<readonly [string, string]>) => void;
   onAnnounce: (text: string) => void;
+  /** Drafts were made of a workflow. */
+  onDrafts: (tasks: string[] | null) => void;
 }
 
-export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection: own, isCovered, onNext, bundle, turn, drafts, onDraft, onNew, onNewVersion, onEmpty, onOpen, onOpenPart, onCloseOpened, onChanged, onLearn, onAnnounce }: Props) {
+export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection: own, isCovered, onNext, bundle, turn, drafts, onDraft, onNew, onNewVersion, onEmpty, onOpen, onOpenPart, onCloseOpened, onChanged, onLearn, onAnnounce, onDrafts }: Props) {
   const { t } = useI18n();
   const [text, setText] = useState("");
   const [kind, setKind] = useState<string | null>(null);
@@ -165,7 +167,7 @@ export function StudioLibrary({ cwd, isShown, bindings, names, opened, selection
         <Scroller isShown={isShown}>
           <StudioResource
             key={opened.key} cwd={cwd} resource={opened} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.key)}
-            onNewVersion={onNewVersion} onOpen={onOpenPart} onBack={onCloseOpened} onChanged={onChanged} onLearn={onLearn} onAnnounce={onAnnounce}
+            onNewVersion={onNewVersion} onOpen={onOpenPart} onBack={onCloseOpened} onChanged={onChanged} onLearn={onLearn} onAnnounce={onAnnounce} onDrafts={onDrafts}
           />
         </Scroller>
       )}
@@ -180,9 +182,11 @@ function LibraryRow({ cwd, resource, isBound, isForBundle, isChosen, neededBy, o
   const dir = useTextDirection();
   const key = keyOf(resource);
   const { name, description, version, kind, slug } = resource;
+  // A project takes drafts from it, on its own page, and does not have it. A bundle can hold it.
+  const isOnlyOpened = kind === "workflow" && !isForBundle;
   const lead = (
     <>
-      <Tick label={name} state={isChosen || (neededBy !== undefined && "mixed")} onChange={onToggle} />
+      {isOnlyOpened ? <span className="studio-tick" aria-hidden="true" /> : <Tick label={name} state={isChosen || (neededBy !== undefined && "mixed")} onChange={onToggle} />}
       <button type="button" className="studio-row-main" data-studio-focus={`row:${key}`} onClick={() => onOpen({ key, version })}>
         <KindIcon kind={kind} />
         <span className="studio-row-text">
@@ -198,7 +202,7 @@ function LibraryRow({ cwd, resource, isBound, isForBundle, isChosen, neededBy, o
   );
   return (
     <li>
-      {isForBundle ? <div className="studio-row">{lead}</div> : (
+      {isForBundle || isOnlyOpened ? <div className="studio-row">{lead}</div> : (
         <AddResource cwd={cwd} resourceKey={key} name={name} kind={kind} slug={slug} isBound={isBound} isCompact onChanged={onChanged} onAnnounce={onAnnounce} lead={lead} />
       )}
     </li>

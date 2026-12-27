@@ -13,7 +13,9 @@
 // attempts also how a project is applied and locked, and one file of it starts
 // Git and the runner (M4-ADR-0049, 0052). The run of an attempt also knows which
 // Skills are applied, and is handed its host. What makes a result reads the
-// project's lock, and holds the Studio's while it does (M4-ADR-0059). A backup is
+// project's lock, and holds the Studio's while it does (M4-ADR-0059). One file
+// of it makes a release of tasks, and tasks of a release, and so may use all of
+// the registry (M6-ADR-0079). A backup is
 // of all of it, so the backup area may use every other but the resolver and the
 // projects, and nothing may use it (M6-ADR-0077).
 import assert from "node:assert/strict";
@@ -45,6 +47,7 @@ function isAllowed(specifier, from) {
     || (from.startsWith("execution/") && ["#storage/files.ts", "#registry/projects.ts", "#registry/numbered-log.ts", "#registry/studio.ts"].includes(specifier))
     || (["execution/git.ts", "execution/work-tree.ts", "execution/steps.ts"].includes(from) && ["#project/apply.ts", "#project/files.ts", "#project/records.ts"].includes(specifier))
     || (from.startsWith("backup/") && (/^#(registry|context|execution)\//.test(specifier) || ["#storage/index.ts", "#storage/files.ts"].includes(specifier)))
+    || (from === "execution/task-sets.ts" && specifier.startsWith("#registry/"))
     || (from === "execution/results.ts" && specifier === "#project/files.ts")
     || (from === "execution/runs.ts" && specifier === "#project/applied-skills.ts")
     || (["execution/attempts.ts", "execution/reconcile.ts", "execution/results.ts", "execution/checks.ts", "execution/task-deletion.ts"].includes(from) && specifier === "#project/write-lock.ts")

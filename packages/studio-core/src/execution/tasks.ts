@@ -35,9 +35,13 @@ export const damaged = (cause?: unknown) => new StudioError("INTEGRITY_FAILED", 
  * host's own IDs. Whether it is still there is not known here. It belongs to
  * the first revision, stands beside what that says, and never changes.
  */
-export interface TaskOrigin { sessionId: string; /** Null when the chat did not know it yet. */ entryId: string | null }
+export interface PassageOrigin { sessionId: string; /** Null when the chat did not know it yet. */ entryId: string | null }
+/** The workflow of the library that a draft was made from (M6-ADR-0079), as it was called then. `setId`: the same for all that were made at once. */
+export interface SetOrigin { setId: string; libraryId: StudioId<"library">; resourceId: StudioId<"resource">; version: string; name: string }
+export type TaskOrigin = PassageOrigin | SetOrigin;
+export const isFromSet = (origin: TaskOrigin | null | undefined): origin is SetOrigin => Boolean(origin && "setId" in origin);
 const HOST_ID = /^[!-~]{1,128}$/;
-function assertOrigin({ sessionId, entryId }: TaskOrigin): void {
+function assertOrigin({ sessionId, entryId }: PassageOrigin): void {
   const wrong = [["sessionId", sessionId], ["entryId", entryId ?? "-"]].filter(([, id]) => typeof id !== "string" || !HOST_ID.test(id));
   if (wrong.length > 0) throw invalid(wrong.map(([name]) => ({ pointer: `/origin/${name}`, rule: "id.invalid" })), "Task");
 }
@@ -178,11 +182,26 @@ function assertDependencies(tasks: Tasks, { dependencies }: TaskContent, before?
 export const changedMeanwhile = () => new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "task.changed" }] }, { message: "This task has another revision by now. Look at it again." });
 
 function writeRevision(handle: WriteHandle, { taskId, revision, content: { dependencies, ...content } }: CurrentTask, origin?: TaskOrigin): void {
-  handle.run("INSERT INTO task_revisions (task_id, revision, author, recorded_at, content) VALUES (?, ?, 'human', ?, ?)", taskId, revision, new Date().toISOString(), JSON.stringify(origin ? { ...content, origin: { sessionId: origin.sessionId, entryId: origin.entryId } } : content));
+  handle.run("INSERT INTO task_revisions (task_id, revision, author, recorded_at, content) VALUES (?, ?, 'human', ?, ?)", taskId, revision, new Date().toISOString(), JSON.stringify(origin ? { ...content, origin } : content));
   for (const [index, { type, taskId: target, artifactKind = null }] of dependencies.entries()) {
     handle.run("INSERT INTO task_edges (task_id, revision, ord, type, target_id, artifact_kind) VALUES (?, ?, ?, ?, ?, ?)", taskId, revision, index, type, target, artifactKind);
   }
 }
+
+export function writeTask(handle: WriteHandle, task: CurrentTask, origin?: TaskOrigin): void {
+  handle.run("INSERT INTO tasks (task_id, project_id, created_at, state, state_version) VALUES (?, ?, ?, ?, ?)", task.taskId, task.projectId, task.createdAt, task.state, task.stateVersion);
+  writeRevision(handle, task, origin);
+}
+/** Where the tasks of a project are from, by their IDs. */
+export const originsOf = (handle: ReadHandle, projectId: StudioId<"project">): Map<string, TaskOrigin> =>
+  new Map(handle.all<{ task_id: string; content: string }>("SELECT task_id, content FROM task_revisions JOIN tasks USING (task_id) WHERE revision = 1 AND project_id = ? ORDER BY tasks.rowid", projectId).flatMap(({ task_id: id, content }) => {
+    try {
+      const { origin } = JSON.parse(content) as { origin?: TaskOrigin };
+      return origin ? [[id, origin] as const] : [];
+    } catch (error) {
+      throw damaged(error);
+    }
+  }));
 
 /** Moves a task from the version that was decided on, and from no other. */
 export function writeState(handle: WriteHandle, before: CurrentTask, { state, stateVersion }: CurrentTask): void {
@@ -199,7 +218,7 @@ export interface CreateTaskOptions {
   task: unknown;
   /** Made up by whoever has to know it before. One that there is already, or was, is refused. */
   taskId?: StudioId<"task">;
-  origin?: TaskOrigin;
+  origin?: PassageOrigin;
   /** Without it nothing is written. */
   apply?: boolean;
 }
@@ -223,8 +242,7 @@ export async function createTask({ studioRoot, projectId, by, task, taskId = cre
   return keptExecution.change(studioRoot, (handle, deleted) => {
     if (deleted.has(taskId) || handle.get("SELECT 1 FROM tasks WHERE task_id = ?", taskId)) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "There is a task with this ID already, or there was one." });
     const change = decide(currentTasks(handle, projectId));
-    handle.run("INSERT INTO tasks (task_id, project_id, created_at, state, state_version) VALUES (?, ?, ?, ?, ?)", next.taskId, projectId, next.createdAt, next.state, next.stateVersion);
-    writeRevision(handle, next, origin);
+    writeTask(handle, next, origin && { sessionId: origin.sessionId, entryId: origin.entryId });
     return { ...change, isWritten: true, taskId: next.taskId };
   });
 }
@@ -351,7 +369,7 @@ export interface Task extends ListedTask {
   dependents: Pick<ListedTask, "taskId" | "title" | "state">[];
   /** The attempt whose work there is to look at: the one that was accepted, or else the last one that began. */
   worked: StudioId<"attempt"> | null;
-  /** The passage that it was written from. */
+  /** The passage or the workflow that it was written from. */
   origin: TaskOrigin | null;
   /** The attempts that got as far as a session of the host, the first one first. Whether that is still there is not known here. */
   sessions: { attemptId: StudioId<"attempt">; number: number; sessionId: string }[];

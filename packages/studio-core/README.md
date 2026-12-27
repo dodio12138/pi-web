@@ -460,6 +460,21 @@ steps:
 - 等人时没有进程，也没有租约；所以人做完以后要 `continue`（[ADR-0066](../../docs/architecture/m4/adr/0066-driving-a-workflow.md)）。
 - 任务有了新的一版，在这个工作流里就停下，要另外开始一个。
 
+几件任务连同先后可以存进资源库，别的项目从它得到草稿（[ADR-0079](../../docs/architecture/m6/adr/0079-several-tasks-and-workflows.md)）。资源里是上面的 `workflow.yaml`，和每件任务一个 `tasks/<名字>.yaml`：
+
+```ts
+import { draftTaskSet, lookAtTaskSet, openTaskSet, publishTaskSet } from "studio-core/execution";
+
+const own = { paths: [home, root], user };                                         // 这台机器自己的，不能存进去
+const look = await lookAtTaskSet({ studioRoot, store, projectId, tasks: [taskId], own }); // 只看：先后、outside（等着选中以外的）、problems（不能存）、remarks、last
+await publishTaskSet({ studioRoot, store, projectId, tasks: [taskId], own, resource: null, resourceId, words: { name, description, version }, tree: look.tree, basis: look.basis }); // 正是看到的那些，否则 PLAN_STALE；可以再发一次
+const release = { libraryId, resourceId, version };
+const { tasks: held, made } = await openTaskSet({ studioRoot, store, projectId, release }); // 全部查过才给出来；made：这个项目已有的几组草稿
+await draftTaskSet({ studioRoot, store, projectId, release, by: "human", apply: true });   // 全部或一件也没有；不放行，不开始
+```
+
+命令行是 `workflow keep <任务>…` 和 `workflow use <库 ID>/<资源 ID>@<版本>`，都要项目和 Studio，先看，加 `--apply` 才写。
+
 | 文件 | 内容 |
 |---|---|
 | `attempts.ts` | 认领、列出、放弃、删除工作树，运行者的三种报告 |
@@ -492,6 +507,7 @@ steps:
 | `task-content.ts` | 读写任务的文件，统一的写法，哪些字段是约定 |
 | `task-rules.ts` | 状态的表、缺什么、等什么、环、顺序；纯函数 |
 | `tasks.ts` | 建立、修改、放行、取消、读取；`taskFor` 决定谁能看和改 |
+| `task-sets.ts` | 几件任务作为工作流资源：存、读、生成草稿；`registry/` 唯一给 `execution/` 用全部功能的地方 |
 | `copies.ts` | 备份、恢复、升级 |
 
 ## 整个 Studio（`src/backup/`）

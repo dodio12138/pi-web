@@ -17,6 +17,9 @@ import { groupsOf, momentText } from "./task-view";
 /** Shows a chat of this page, at an entry if there is one. False when the page does not have it in its list. */
 export type OpenChat = (session: string, entry: string | null) => boolean;
 
+/** Shows a release of the library. */
+export type OpenResource = (resource: string, version: string) => void;
+
 /** A link to a chat, so that it can also be opened in another tab. */
 function ChatLink({ session, entry = null, onOpen, children }: { session: string; entry?: string | null; onOpen: OpenChat; children: string }) {
   return <a className="studio-link" href={sessionDeepLink(session)} onClick={(event) => { if (isPlainActivation(event) && onOpen(session, entry)) event.preventDefault(); }}><bdi>{children}</bdi></a>;
@@ -48,6 +51,11 @@ export const lacksChat = (row: TaskRow, { chats, gone = [] }: Pick<TaskDetail, "
 export function FromPassage({ origin: { session, entry }, isGone, onOpen }: { origin: Passage; isGone: boolean; onOpen: OpenChat }) {
   const { t } = useI18n();
   return isGone ? <span className="studio-dim">{t("studio.task.chatGone", { name: t("studio.task.passage") })}</span> : <ChatLink session={session} entry={entry} onOpen={onOpen}>{t("studio.task.passage")}</ChatLink>;
+}
+
+/** The workflow that a draft was made from, as it was called then. */
+export function FromWorkflow({ source: { resource, version, name }, onOpen }: { source: NonNullable<TaskDetail["source"]>; onOpen: OpenResource }) {
+  return <button type="button" className="studio-link" onClick={() => onOpen(resource, version)}><bdi>{name}</bdi>&nbsp;<span dir="ltr">{version}</span></button>;
 }
 
 type Dependencies = TaskContent["dependencies"];

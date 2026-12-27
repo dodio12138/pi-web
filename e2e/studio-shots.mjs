@@ -6,6 +6,7 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beginTask } from "./studio-projects.mjs";
 import { createProject } from "../packages/studio-core/src/registry/index.ts";
+import { asker, tasksIn } from "./studio-workflows.mjs";
 import { createChoice, passageChat, selectPassage, writeSession } from "./studio-fixtures.mjs";
 
 const isWanted = Boolean(process.env.CI || process.env.STUDIO_SHOTS);
@@ -62,6 +63,9 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
     const kit = join(place, "shots", name, "码头");
     put(kit, { "project.godot": "[application]\n", "场景/码头.gd": "extends Node\n", "场景/灯.gd": "extends Node\n" });
     writeSession(agentDir, `kit-${name}`, kit);
+    const reef = join(place, "shots", name, "礁石");
+    mkdirSync(reef);
+    writeSession(agentDir, `reef-${name}`, reef);
     const start = join(place, "shots", name, "新游戏");
     mkdirSync(start);
     writeSession(agentDir, `start-${name}`, start);
@@ -173,6 +177,41 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       await view(0);
       await panel.locator(".studio-inside").filter({ visible: true }).waitFor();
       await shot("both-in-a-project");
+    };
+    /** Several tasks at once: chosen, before they begin, as a workflow, as drafts of it, and at work. */
+    const inTurn = async () => {
+      const reef = join(place, "shots", name, "礁石");
+      const [oil, bell, party] = ["把灯油换成新的牌子", "钟声在雾里传得更远，晚上轻一点", "船都靠岸以后放烟花"];
+      const checks = (run) => ({ criteria: [{ criterionId: "look-1", kind: "manual", description: "雾里也看得见" }, { criterionId: "check-1", kind: "command", description: run.join(" "), run, timeoutSeconds: 600 }] });
+      await tasksIn(base, reef, "礁石", [[oil, { priority: "high", ...checks(["npm", "test"]) }], [bell], [party, checks(["curl", "-I", "http://127.0.0.1:9/"]), [oil, bell]], ["还没想好的一件", { criteria: [] }]]);
+      await open(`reef-${name}`);
+      await view(3);
+      await tick(party).click();
+      await shot("choosing-tasks");
+      await button("下一步").click();
+      await button(/^模型/).click();
+      await page.getByRole("option").filter({ hasText: /^one/ }).first().click();
+      const begin = panel.locator('[data-studio-focus="start"][aria-disabled="false"]').filter({ visible: true });
+      await begin.waitFor();
+      await shot("before-several-begin");
+      await button("存成工作流…").click();
+      await panel.getByLabel("名称", { exact: true }).filter({ visible: true }).fill("靠岸的晚上");
+      await panel.getByLabel("做什么用", { exact: true }).filter({ visible: true }).fill("灯、钟和烟花，按先后做完。");
+      const publish = panel.locator('[data-studio-focus="put-publish"][aria-disabled="false"]').filter({ visible: true });
+      await publish.waitFor();
+      await shot("tasks-as-a-workflow");
+      await publish.click();
+      await button("在这里生成草稿").waitFor();
+      await shot("a-workflow");
+      // The page before the start is as it was left.
+      await view(3);
+      await begin.click();
+      const ask = asker(base, reef);
+      const running = async () => (await ask("tasks", { action: "list" })).rows.find(({ workflow }) => workflow)?.workflow.id;
+      begun.push({ stop: async () => { const workflow = await running(); if (workflow) await ask("tasks", { action: "cancel", request: crypto.randomUUID(), workflow }); } });
+      await panel.locator('.studio-task[data-moment="queued"]').filter({ visible: true }).waitFor();
+      await panel.locator('.studio-task[data-moment="asking"]').filter({ visible: true }).waitFor();
+      await shot("one-at-work", { isMoving: true });
     };
     /** The row of the backups in each of its states. Some last too short to be seen, so what the server would say is made up here. */
     const backups = async () => {
@@ -324,6 +363,7 @@ export async function studioShots({ browser, base, place, agentDir, studioRoot, 
       await button("应用").waitFor();
       await shot("preview-of-them");
 
+      await inTurn().catch((error) => { console.warn(`Pictures, ${name}, workflows: ${error.message}`); });
       await together(names).catch((error) => { console.warn(`Pictures, ${name}, bundles: ${error.message}`); });
 
       await firstSteps().catch(async (error) => {

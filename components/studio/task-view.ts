@@ -63,7 +63,12 @@ export function momentText(row: TaskRow, t: Translate): string {
     case "stuck": return t(why && Object.hasOwn(STUCK, why) ? STUCK[why] : "studio.task.stuck.other");
     case "working": return t(workflow?.isPaused ? "studio.task.is.pausing" : "studio.task.is.working");
     case "incomplete": return t("studio.task.is.incomplete", { what: lacks.map((lack) => t(LACKS[lack])).join(", ") });
-    case "waitsFor": return t("studio.task.is.waitsFor", { title: waitsFor.map(({ title }) => title ?? "?").join(", ") });
+    case "waitsFor": {
+      const titleOf = ({ title }: TaskRow["waitsFor"][number]) => title ?? t("studio.task.deleted");
+      // One that never comes is said first: only the person can change what waits for it.
+      const gone = waitsFor.find(({ reason }) => reason === "cancelled" || reason === "deleted");
+      return gone ? t("studio.task.is.waitsForGone", { title: titleOf(gone) }) : t("studio.task.is.waitsFor", { title: waitsFor.map(titleOf).join(", ") });
+    }
     default: return t(`studio.task.is.${moment}`);
   }
 }
@@ -76,7 +81,7 @@ export function toneOf(row: TaskRow): "waiting" | "wrong" | "quiet" {
 /** In the list: what waits for the person, what is at work, what can begin, and at the end what is over. */
 export function groupsOf(rows: readonly TaskRow[]): { open: TaskRow[][]; over: TaskRow[] } {
   const isOver = ({ moment }: TaskRow) => moment === "accepted" || moment === "givenUp";
-  const isAtWork = ({ moment }: TaskRow) => ["working", "checking", "stopping", "paused"].includes(moment);
+  const isAtWork = ({ moment }: TaskRow) => ["working", "checking", "stopping", "queued", "paused"].includes(moment);
   const open = rows.filter((row) => !isOver(row));
   return {
     open: [open.filter(({ waits }) => waits), open.filter((row) => !row.waits && isAtWork(row)), open.filter((row) => !row.waits && !isAtWork(row))].filter((group) => group.length > 0),
@@ -118,4 +123,4 @@ export function obstacleText(checks: readonly TaskCheck[], obstacles: NonNullabl
 }
 
 /** Of what is at work or was tried there is a page; of the others what they say is all there is. */
-export const hasWork = (moment: Moment): boolean => !["ready", "incomplete", "waitsFor"].includes(moment);
+export const hasWork = (moment: Moment): boolean => !["ready", "incomplete", "waitsFor", "queued"].includes(moment);

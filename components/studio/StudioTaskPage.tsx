@@ -10,7 +10,7 @@ import { Confirm, CopyLine, Disclosure, MomentIcon, OrderButton, PlayIcon, Use, 
 import { StudioQuestion } from "./StudioTaskQuestion";
 import { Files, Checks } from "./StudioTaskResult";
 import { isAboutModel, Names, ToModels } from "./StudioTaskStart";
-import { FirstTasks, FromPassage, RunChats, lacksChat, type OpenChat } from "./StudioTaskLinks";
+import { FirstTasks, FromPassage, FromWorkflow, RunChats, lacksChat, type OpenChat, type OpenResource } from "./StudioTaskLinks";
 import { TaskWords } from "./StudioTaskWords";
 import { asClientError, taskApi, type ClientError, type TaskDetail, type TaskMerge, type TaskQuestion, type TaskRow } from "./studio-client";
 import { keepWritten, writtenFor } from "./task-form";
@@ -46,15 +46,15 @@ function useDetail(cwd: string, row: TaskRow) {
   return { detail, error, load };
 }
 
-export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBack, onEdit, onStart, onKeep, onFocus, onGo, onOpenChat, onOpenModels }: {
-  cwd: string; row: TaskRow; /** All of the project's. */ rows: readonly TaskRow[]; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; /** Something of what was accepted goes into the library. */ onKeep: (attempt: string) => void; onFocus: (name: string) => void; /** To another task. */ onGo: (task: string) => void; onOpenChat: OpenChat; onOpenModels: () => void;
+export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBack, onEdit, onStart, onKeep, onFocus, onGo, onOpenChat, onOpenResource, onOpenModels }: {
+  cwd: string; row: TaskRow; /** All of the project's. */ rows: readonly TaskRow[]; questions: readonly TaskQuestion[]; isShown: boolean; onBack: () => void; onEdit: () => void; onStart: () => void; /** Something of what was accepted goes into the library. */ onKeep: (attempt: string) => void; onFocus: (name: string) => void; /** To another task. */ onGo: (task: string) => void; onOpenChat: OpenChat; onOpenResource: OpenResource; onOpenModels: () => void;
 }) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const orders = useOrders(cwd);
   const { detail, error, load } = useDetail(cwd, known);
   // Its process ended without a word: only a closer look tells.
-  const row: TaskRow = detail?.isGone && ["working", "checking"].includes(known.moment) ? { ...known, moment: "stalled", waits: true } : known;
+  const row: TaskRow = detail?.isGone && ["working", "checking", "queued"].includes(known.moment) ? { ...known, moment: "stalled", waits: true } : known;
   const { moment, workflow, attempt } = row;
   const [menu, setMenu] = useState<{ anchor: SidebarMenuAnchor; opener: HTMLElement } | null>(null);
   const [asked, setAsked] = useState<"stop" | "giveUp" | "sendBack" | null>(null);
@@ -77,7 +77,7 @@ export function StudioTaskPage({ cwd, row: known, rows, questions, isShown, onBa
   const words = detail && (
     <TaskWords
       content={detail.content} hasHeading first={moment === "waitsFor" ? null : first}
-      from={detail.origin && <FromPassage origin={detail.origin} isGone={detail.gone?.includes(detail.origin.session) === true} onOpen={onOpenChat} />}
+      from={detail.origin ? <FromPassage origin={detail.origin} isGone={detail.gone?.includes(detail.origin.session) === true} onOpen={onOpenChat} /> : detail.source && <FromWorkflow source={detail.source} onOpen={onOpenResource} />}
     />
   );
 
@@ -144,7 +144,7 @@ function Now({ row, detail, orders, isAsked, onStop, children }: { row: TaskRow;
         </div>
       )}
       {isAsked && workflow && (
-        <Confirm orders={orders} name="stop" text={workflow.tasks > 1 ? t("studio.task.stopOthers", { count: workflow.tasks }) : undefined} keep={t("studio.task.keepGoing")} go={t("studio.task.stopNow")} onKeep={() => onStop(false)} onGo={() => void orders.give("stop", { action: "cancel", workflow: workflow.id })} />
+        <Confirm orders={orders} name="stop" text={workflow.left > 1 ? t("studio.task.stopOthers", { count: workflow.left }) : undefined} keep={t("studio.task.keepGoing")} go={t("studio.task.stopNow")} onKeep={() => onStop(false)} onGo={() => void orders.give("stop", { action: "cancel", workflow: workflow.id })} />
       )}
       {row.why === "sentBack" && detail?.lastNote && <blockquote dir="auto" aria-label={t("studio.task.youSaid")}>{detail.lastNote}</blockquote>}
       {moment === "merge" && workflow?.merge.map((line) => <CopyLine key={line} text={line} />)}

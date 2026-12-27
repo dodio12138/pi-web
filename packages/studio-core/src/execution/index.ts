@@ -31,10 +31,11 @@ export { type RunEnd, type RunnerOptions, runAttempt } from "#execution/runner.t
 export { type NoRun, type Run, type RunEvent, type RunPreview, type RunRequest, type RunStart, type StopOptions, type Stopping, previewRun, readRun, startRun, stopAttempt } from "#execution/runs.ts";
 export { type Snapshot, type StepOptions, type StepResult } from "#execution/steps.ts";
 export { type TaskContent, readTaskFile, readWorkflowFile, taskFileOf } from "#execution/task-content.ts";
+export { type LookAtSetOptions, type PublishSetOptions, SET_LIMITS, type SetFinding, type SetTask, type SetWords, type TaskDrafting, type TaskSet, type TaskSetLook, draftTaskSet, lookAtTaskSet, openTaskSet, publishTaskSet } from "#execution/task-sets.ts";
 export { type Lack, type TaskState, type Wait } from "#execution/task-rules.ts";
 export {
-  type ChangeTaskOptions, type CreateTaskOptions, type Dependent, type ListedTask, type Task, type TaskChange, type TaskOrder, type TaskOrigin, type TaskRequest, type TaskRevision,
-  cancelTask, createTask, listTasks, orderTasks, readTask, releaseTask, reviseTask,
+  type ChangeTaskOptions, type CreateTaskOptions, type Dependent, type ListedTask, type PassageOrigin, type SetOrigin, type Task, type TaskChange, type TaskOrder, type TaskOrigin, type TaskRequest, type TaskRevision,
+  cancelTask, createTask, isFromSet, listTasks, orderTasks, readTask, releaseTask, reviseTask,
 } from "#execution/tasks.ts";
 export { type TaskDeletion, deleteTask } from "#execution/task-deletion.ts";
 export { type Work } from "#execution/work-tree.ts";

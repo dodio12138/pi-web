@@ -58,6 +58,7 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "approval.anotherOperation": "studio.error.stale", "approval.late": "studio.task.error.late", "approval.refused": "studio.task.error.onlyOnce",
   "repository.none": "studio.task.error.noRepository", "repository.noCommit": "studio.task.error.noCommit", "repository.projectNotCommitted": "studio.task.error.projectNotCommitted", "repository.notLocked": "studio.task.error.notLocked",
   "start.elsewhere": "studio.task.error.begun", "start.model": "studio.task.stuck.model", "start.credentials": "studio.task.stuck.credentials", "start.room": "studio.task.is.noRoom",
+  set: "studio.workflow.unusable", step: "studio.workflow.unusable",
   // Any other thing that cannot be done now; Studio's own words say which.
   ...Object.fromEntries(["task", "result", "workflow", "approval", "attempt", "repository", "start", "check", "branch", "place"].map((name) => [name, "studio.task.error.refused" as const])),
 };

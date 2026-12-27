@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { cancelTask, readWorkflowFile, startWorkflow } from "../src/execution/index.ts";
+import { cancelTask, readOverview, readWorkflowFile, startWorkflow } from "../src/execution/index.ts";
 import { takeDriving } from "../src/execution/workflow-records.ts";
 import { assertCodeAsync } from "./helpers.mjs";
 import { rawDatabase } from "./support/contexts.mjs";
@@ -318,4 +318,34 @@ test("ST-406: checks run once for a result, in the workflow or by hand, and one 
   assert.deepEqual([await drive(next), checked().length], [{ "task-1-work": "done", "task-1-checks": "done", "task-1-review": "waiting review" }, 10]);
   await s.sendBack(attemptId, (await review(attemptId)).result.digest);
   assert.deepEqual([(await drive(next))["task-1-work"], s.numberOf(id)], ["waiting sentBack", 1]);
+});
+
+test("ST-607, T03: what a revision has taken out of a workflow is free for another start while the rest goes on, and what is not merged is told for each that could begin", { timeout: 120_000 }, async (t) => {
+  const s = await workflowSetting(t);
+  const { ready, begin, plan, drive, show, lastOf, review, judge, accept, revise, studioRoot, projects } = s;
+  const make = (title, more) => ready({ title, criteria: [manual()], limits: LIMITS, ...more });
+  const [first, other] = [await make("first", { priority: "high" }), await make("other")];
+  const second = await make("second", { dependencies: requires(first) });
+  const id = await begin();
+  assert.deepEqual(await drive(id), { "task-1-work": "done", "task-1-review": "waiting review", "task-2-work": "done", "task-2-review": "waiting review", "task-3-work": "pending", "task-3-review": "pending" });
+  const inWay = async (...tasks) => plan({ release: true, tasks: tasks.map((taskId) => ({ taskId })) }).then(({ why, others }) => [why, others.map(({ taskId }) => taskId)]);
+  assert.deepEqual(await inWay(first, second), ["elsewhere", [first, second]]);
+  await revise(first, 1, { title: "first", objective: "otherwise", criteria: [manual()], limits: LIMITS });
+  const steps = (await show(id)).steps.map(({ state, why }) => `${state} ${why}`);
+  assert.deepEqual([(await show(id)).state, steps[0], steps[4]], ["waiting", "stopped revised", "stopped before"]);
+  const overview = await readOverview({ studioRoot, projectId: projects.a });
+  assert.deepEqual([...new Set(overview.tasks.map(({ workflow }) => workflow.left))], [1]);
+  assert.deepEqual([await inWay(first, second), await inWay(other), await inWay(first, other)], [[null, []], ["elsewhere", [other]], ["elsewhere", [other]]]);
+
+  // Accepted there, that one is free, too; the workflow is done with it.
+  const { result: { digest, commit } } = await review(lastOf(other));
+  await judge(lastOf(other), digest, "look");
+  await accept(lastOf(other), digest);
+  const [quick, builds] = [await make("quick", { priority: "high" }), await make("builds", { dependencies: requires(other) })];
+  const both = await plan({ tasks: [{ taskId: builds }, { taskId: quick }] });
+  assert.deepEqual([both.first.task.taskId, both.first.why, both.unmerged.map(({ task: { taskId }, why, basis }) => [taskId, why, basis.standsOn.map(({ isIn }) => isIn)])], [quick, null, [[builds, "unmerged", [false]]]]);
+  const one = await plan({ tasks: [{ taskId: builds }] });
+  assert.deepEqual([one.first.why, one.unmerged], ["unmerged", []]);
+  s.git("merge", "--quiet", "--no-ff", "-m", "m", commit);
+  assert.deepEqual((await plan({ tasks: [{ taskId: builds }, { taskId: quick }] })).unmerged, []);
 });

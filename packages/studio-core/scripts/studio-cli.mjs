@@ -22,7 +22,7 @@ import {
   reviseNote, searchSessions, upgradeContext,
 } from "../src/context/index.ts";
 import {
-  COMMAND_POLICY, MAX_RETRIES, acceptResult, answerApproval, backupTasks, beginNewTaskLog, cancelTask, checkResult, claimTask, collectResult, createTask, deleteTask, giveUpAttempt, judgeCriterion, listApprovals, listAttempts, listTasks, marksOf, orderTasks, previewMerge, previewRun, readApproval, readAttempt, readChanges, readReview, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
+  COMMAND_POLICY, MAX_RETRIES, acceptResult, answerApproval, backupTasks, beginNewTaskLog, cancelTask, checkResult, claimTask, collectResult, createTask, deleteTask, draftTaskSet, giveUpAttempt, judgeCriterion, listApprovals, listAttempts, listTasks, lookAtTaskSet, marksOf, openTaskSet, orderTasks, previewMerge, previewRun, publishTaskSet, readApproval, readAttempt, readChanges, readReview, readRun, readTask, readTaskFile, reconcileAttempts, releaseTask, removeAttemptTree, restoreTasks, reviseTask, startRun,
   cancelWorkflow, continueWorkflow, listWorkflows, pauseWorkflow, projectPlace, readWorkflow, readWorkflowFile, sendBack, shownText, startWorkflow, stopAttempt, takeBackApproval, takeUpResult, taskFileOf, textOf, upgradeTasks, waitsForPerson, withResultFiles, wordsOf,
 } from "../src/execution/index.ts";
 import { describeExplanation, processSolver } from "../src/resolver/index.ts";
@@ -232,6 +232,11 @@ const USAGE = `Usage:
       nothing new begins. What runs goes on
   studio workflow cancel <workflow> --studio <root> [--project <id>] [--apply]
       ends it, stops what it has at work, and looks whether that has stopped. Results and tasks stay
+  studio workflow keep <task>... --project <id> --studio <root> [--new | --target <library>/<resource>] [--name <text>] [--description <text>] [--version <version>] [--partly] [--digest <digest> --apply]
+      shows these tasks and their order as a workflow in your own library, and publishes just that with --apply: what each one says, and nothing of its attempts, results or project
+      without --new or --target it is a new version of the workflow that all of them were made from; --partly: also when one waits for a task that is not among them, which is left out
+  studio workflow use <library>/<resource>@<version> --project <id> --studio <root> [--apply]
+      shows the tasks that a workflow holds, and makes drafts of them in this project with --apply. Nothing is released or begun by that, and later versions do not change them
 project bind, select, unbind, recover and export, resolve and apply also take --at <dir>:
       another directory with this project's files, such as a Git worktree, instead of the registered one; nothing remembers it
 Every command takes --json.`;
@@ -1467,6 +1472,48 @@ function cancellingResult(cancelling) {
     ],
   };
 }
+const SET_RULES = { "private.path": "names a folder of this machine", "private.user": "holds your user name", "secret.assigned": "looks like a password", "secret.token": "holds a key", "secret.privateKey": "holds a private key", "file.lfsPointer": "is a pointer of Git LFS" };
+const SET_FIELDS = { title: "title", objective: "objective, line", inputs: "inputs, number", allowedChanges: "allowedChanges, number", criteria: "criteria, number" };
+/** Tasks as a workflow of the library (M6-ADR-0079): shown first, and then exactly that. */
+async function keepWorkflow(tasks, { studio, project: projectId, new: isNew = false, target: [target] = [], name, description, version, partly = false, digest, apply }) {
+  const { root } = await placeOf(studio, projectId);
+  const options = { studioRoot: studio, store: openDiskStore(studio), projectId, tasks, own: { paths: [homedir(), root], user: userInfo().username } };
+  const look = await lookAtTaskSet({ ...options, ...(isNew ? { resource: null } : target ? { resource: parseKey(target) } : {}) });
+  const { last, next, outside, problems, remarks } = look;
+  const words = { name: name ?? last?.words.name, description: description ?? last?.words.description, version: version ?? (next ? next.isOtherShape ? next.minor : next.patch : "1.0.0") };
+  const seenDigest = blobDigest(canonicalBytes({ basis: look.basis, partly, words: { ...words, name: words.name ?? null, description: words.description ?? null } }));
+  const titleOf = new Map(look.tasks.map((task) => [task.name, task.title]));
+  const findings = (title, list) => (list.length > 0 ? listed(title, list.map(({ name: own, field, line, rule }) => `${titleOf.get(own)}: ${SET_FIELDS[field]}${field === "title" ? "" : ` ${line}`} ${SET_RULES[rule]}`)) : []);
+  const json = { ...look, words, digest: seenDigest };
+  const lines = [
+    `workflow ${words.version}  ${oneLine(words.name ?? "(no name)")}${last ? `, after ${last.words.version}` : ", a new resource"}`,
+    ...listed("Tasks", look.tasks.map((task) => `${task.name}: ${task.title}${task.after.length > 0 ? `, after ${task.after.join(" and ")}` : ""}`)),
+    ...(outside.length > 0 ? listed("Waits for one that is not among them, and would not say so any more", outside.map((one) => `${titleOf.get(one.name)}: ${one.title ?? "a task that was deleted"}`)) : []),
+    ...findings("Keeps it from being published", problems), ...findings("Look at these yourself", remarks),
+  ];
+  const missing = ["name", "description"].filter((word) => !words[word]);
+  if (missing.length > 0) return { code: 1, json, lines: [...lines, "Not everything is said yet. Add:", ...missing.map((word) => `  --${word} <text>`)] };
+  if (problems.length > 0) return { code: 1, json, lines: [...lines, "Change these tasks first, or leave them out."] };
+  if (outside.length > 0 && !partly) return { code: 1, json, lines: [...lines, "Name those tasks as well, or leave out that they come first: --partly"] };
+  if (!apply) return { code: 0, json, lines: [...lines, "Preview only: nothing was written. A version that is published stays, and cannot be changed. To publish it, add:", `  --digest ${seenDigest} --apply`] };
+  if (digest !== seenDigest) throw new StudioError("PLAN_STALE", {}, { message: "This is not what the preview with that digest has shown. Look at it again." });
+  const { status, record } = await publishTaskSet({ ...options, resource: last?.key ?? null, resourceId: last?.key.resourceId ?? createId("resource"), words, tree: look.tree, basis: look.basis, leaveOut: partly });
+  const release = `${formatResourceKey(record)}@${record.version}`;
+  return { code: 0, json: { ...json, status, record }, lines: [...lines, status === "published" ? `Published as ${release}.` : `Nothing is new since ${release}, so nothing was published.`] };
+}
+async function useWorkflow([name], { studio, project: projectId, apply }) {
+  const options = { studioRoot: studio, store: openDiskStore(studio), projectId, release: parseRelease(name) };
+  const set = await openTaskSet(options);
+  const drafting = await draftTaskSet({ ...options, by: "human", apply });
+  return {
+    code: 0, json: { set, drafting }, lines: [
+      `${oneLine(set.name)}  ${name}`,
+      ...set.tasks.flatMap(({ name: own, after, content }) => [`${own}${after.length > 0 ? `, after ${after.join(" and ")}` : ""}`, ...taskLines(content).map((line) => `  ${line}`), ...askedLines(content).map((line) => `  ${line}`)]),
+      ...(set.made.length > 0 ? listed("Drafts of it that this project has already", set.made.map((made) => `of ${made.version}, tasks: ${made.tasks}`)) : []),
+      ...(drafting.isWritten ? listed("Drafts, of which nothing is released", drafting.tasks.map(taskName)) : ["Somebody else may have written all of this. Its commands run only after you have released a task and begun it.", PREVIEWED]),
+    ],
+  };
+}
 const isWorkflow = ([workflow]) => isId("workflow", workflow);
 /** `<task>`, or `<name>=<task>` for a file with steps. */
 const namedTask = (text) => { const [taskId, name] = text.split("=").reverse(); return { taskId, ...(name === undefined ? {} : { name }) }; };
@@ -2129,6 +2176,12 @@ const COMMANDS = {
     operands: 1, needs: ["studio"], may: ["project", "apply"], check: isWorkflow,
     run: async ([workflowId], { studio, project = null, apply }) => cancellingResult(await cancelWorkflow({ studioRoot: studio, store: openDiskStore(studio), projectId: project, workflowId, by: "human", apply })),
   },
+  "workflow keep": {
+    operands: 1, optional: 99, needs: ["project", "studio"], may: ["new", "target", "name", "description", "version", "partly", "digest", "apply"],
+    check: (tasks, { new: isNew, target, digest, apply = false }) => tasks.every((task) => isId("task", task)) && !(isNew && target) && (target === undefined || (target.length === 1 && parseKey(target[0]) !== null)) && apply === (digest !== undefined),
+    run: keepWorkflow,
+  },
+  "workflow use": { operands: 1, needs: ["project", "studio"], may: ["apply"], check: ([name]) => parseRelease(name) !== null, run: useWorkflow },
 };
 /** The options that are IDs, and of what. */
 const ID_OPTIONS = { source: "source", library: "library", project: "project", reads: "project", branch: "branch", session: "session" };

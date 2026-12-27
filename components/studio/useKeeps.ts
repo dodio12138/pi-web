@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { asClientError, type BundleOrder, type ClientError, type KeepDone, type KeepOrder } from "./studio-client";
-import { FOUND, OWN, dropDraft, keptDrafts, newKeepDraft, publishDraft, writeDraft, type KeepDraft } from "./keep-form";
+import { asClientError, type ClientError, type KeepDone } from "./studio-client";
+import { FOUND, OWN, dropDraft, keptDrafts, newKeepDraft, publishDraft, writeDraft, type AnyOrder, type KeepDraft } from "./keep-form";
 
 // What is to go into the library from this folder: the drafts, which of them is
 // open, and those that are on their way (M5-ADR-0072).
@@ -15,7 +15,7 @@ export interface Keeps {
   go(place: KeepPlace | null): void;
   change(draft: KeepDraft): void;
   discard(id: string): void;
-  publish(draft: KeepDraft, order: KeepOrder | BundleOrder): void;
+  publish(draft: KeepDraft, order: AnyOrder): void;
 }
 
 export function useKeeps(cwd: string, first: KeepPlace | null, onDone: (draft: KeepDraft, done: KeepDone) => void): Keeps {
@@ -38,7 +38,7 @@ export function useKeeps(cwd: string, first: KeepPlace | null, onDone: (draft: K
     else after.delete(id);
     return after;
   }), []);
-  const send = useCallback((draft: KeepDraft & { sent: KeepOrder | BundleOrder }) => {
+  const send = useCallback((draft: KeepDraft & { sent: AnyOrder }) => {
     put(draft.id, draft);
     fail(draft.id, null);
     publishDraft(cwd, draft).then((answer) => {
@@ -64,7 +64,7 @@ export function useKeeps(cwd: string, first: KeepPlace | null, onDone: (draft: K
     begin(more, page) {
       const draft = newKeepDraft(more);
       // The same thing again goes on where it was left.
-      const known = [...drafts.values()].find((one) => (draft.from ? one.from?.attempt === draft.from.attempt : one.from === null && draft.resource !== FOUND && draft.resource !== OWN && one.resource === draft.resource));
+      const known = [...drafts.values()].find((one) => (draft.tasks ? [...one.tasks ?? []].sort().join() === [...draft.tasks].sort().join() : draft.from ? one.from?.attempt === draft.from.attempt : one.from === null && draft.resource !== FOUND && draft.resource !== OWN && one.resource === draft.resource));
       if (!known) put(draft.id, draft);
       setPlace({ id: known?.id ?? draft.id, page: known ? "form" : page });
     },

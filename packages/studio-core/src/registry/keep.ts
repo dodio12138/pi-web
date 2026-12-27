@@ -357,6 +357,24 @@ export interface KeptRelease {
   record: ReleaseRecord;
 }
 
+/**
+ * Whether this version is there already, just so: whoever got no answer asks
+ * again. Null when it can be published, as far as versions go; an error when
+ * something else is there. `isNew`: it is to be the first of its resource.
+ */
+export async function publishedAs({ studioRoot, store, key, version, isNew }: Pick<LookOptions, "studioRoot" | "store"> & { key: ResourceKey; version: string; isNew: boolean }, isIt: (manifest: ResourceManifest) => boolean): Promise<KeptRelease | null> {
+  const { releases } = await readResource(studioRoot, key);
+  const same = releases.find(({ entry }) => entry.record.version === version);
+  if (same) {
+    if (isIt(await readManifest(store, same.entry))) return { status: "unchanged", record: same.entry.record };
+    throw new StudioError("IDENTITY_CONFLICT", { reason: "releaseDigest" }, { message: "This version is already published with other content." });
+  }
+  if (isNew && releases.length > 0) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This resource is there already." });
+  const newest = highest(releases);
+  if (newest && semver.valid(version) && !semver.gt(version, newest.entry.record.version)) throw invalid([{ pointer: "/words/version", rule: "version.notHigher" }], "Words");
+  return null;
+}
+
 const stale = (what: string) => new StudioError("PLAN_STALE", { changed: ["files"] }, { message: `${what} Look at it again.` });
 
 /**
@@ -378,16 +396,8 @@ export async function publishFiles(options: PublishFilesOptions): Promise<KeptRe
   if (libraryId) {
     const key = { libraryId, resourceId: target.resourceId };
     if (!(await readableLibraries(studioRoot, from.projectId)).has(libraryId)) throw new StudioError("NOT_FOUND_OR_DENIED", {});
-    const { releases } = await readResource(studioRoot, key);
-    const same = releases.find(({ entry }) => entry.record.version === words.version);
-    if (same) {
-      const manifest = await readManifest(store, same.entry);
-      if (manifest.treeDigest === digest && isSame(wordsOf(manifest), words)) return { status: "unchanged", record: same.entry.record };
-      throw new StudioError("IDENTITY_CONFLICT", { reason: "releaseDigest" }, { message: "This version is already published with other content." });
-    }
-    if (isNew && releases.length > 0) throw new StudioError("IDENTITY_CONFLICT", { reason: "duplicateId" }, { message: "This resource is there already." });
-    const newest = highest(releases);
-    if (newest && semver.valid(words.version) && !semver.gt(words.version, newest.entry.record.version)) throw invalid([{ pointer: "/words/version", rule: "version.notHigher" }], "Words");
+    const known = await publishedAs({ studioRoot, store, key, version: words.version, isNew }, (manifest) => manifest.treeDigest === digest && isSame(wordsOf(manifest), words));
+    if (known) return known;
   }
 
   const plan = await planOf({ studioRoot, store, from, resource: isNew ? null : { libraryId: libraryId!, resourceId: target.resourceId } });

@@ -13,8 +13,8 @@ import { setTimeout as delay } from "node:timers/promises";
 // @ts-expect-error TS5097: Node needs the extension.
 import { StudioError, toStudioError, type StudioId } from "../packages/studio-core/src/index.ts";
 import {
-  acceptResult, answerApproval, cancelTask, cancelWorkflow, checkResult, continueWorkflow, createTask, doOnce, judgeCriterion, marksOf, pauseWorkflow, previewMerge, readChanges, readOverview, readOverviews, readReview, readTask, readWorkflow, reviseTask,
-  sendBack, shownText, startWorkflow, textOf, upgradeTasks, wordsOf,
+  acceptResult, answerApproval, cancelTask, cancelWorkflow, checkResult, continueWorkflow, createTask, doOnce, draftTaskSet, isFromSet, judgeCriterion, listTasks, listWorkflows, pauseWorkflow, previewMerge, readChanges, readOverview, readOverviews, readReview, readTask, readWorkflow, reviseTask,
+  sendBack, shownText, startWorkflow, textOf, upgradeTasks,
   type Amounts, type Answer, type ChangeMark, type Claim, type CriterionStanding, type Driving, type Lack, type Mark, type MergePreview, type NoWorkflow, type NotAcceptable, type Overview, type RunOutcome, type ShownChange, type StepWhy, type TaskContent, type TaskStanding, type Wait,
 // @ts-expect-error TS5097: Node needs the extension.
 } from "../packages/studio-core/src/execution/index.ts";
@@ -29,10 +29,14 @@ import { type KeepRequest, isKeepRequest, keepWork } from "./studio-keep.ts";
 // @ts-expect-error TS5097: Node needs the extension.
 import { seen, seenName } from "./studio-seen.ts";
 // @ts-expect-error TS5097: Node needs the extension.
-import { type Moment, isMoving, isWaiting, momentOf, waitingMark } from "./studio-task-moments.ts";
+import { type Moment, isFlowOver, isMoving, isWaiting, momentsOf, waitingMark } from "./studio-task-moments.ts";
+// @ts-expect-error TS5097: Node needs the extension.
+import { type SetRequest, commandsOf, isSetRequest, releaseOf, setWork } from "./studio-workflow.ts";
 
 // What the page asks for
 
+/** A task as the person has seen it. */
+export interface SeenTask { task: string; revision: number }
 export type TaskQuery =
   | { action: "list" }
   | { action: "task"; task: string }
@@ -42,7 +46,7 @@ export type TaskQuery =
   | { action: "output"; attempt: string; criterion: string }
   | { action: "merge"; attempt: string }
   /** What a start would be. */
-  | { action: "plan"; task: string; revision: number; model: string }
+  | { action: "plan"; tasks: SeenTask[]; model: string }
   | { action: "upgrade"; apply: boolean };
 /** Where a passage begins: the chat, and the message in it if that had an ID already. */
 export interface Passage { session: string; entry: string | null }
@@ -50,7 +54,10 @@ export interface Passage { session: string; entry: string | null }
 export type TaskOrder = { request: string } & (
   /** `revision` is null for a new one, whose ID the page has made up. */
   | { action: "write"; task: string; revision: number | null; content: Partial<TaskContent>; /** The passage that a new one was written from, by Pi's IDs. */ origin?: Passage }
-  | { action: "start"; task: string; revision: number; model: string; digest: string }
+  /** Several are begun one after the other. */
+  | { action: "start"; tasks: SeenTask[]; model: string; digest: string }
+  /** Drafts of what a workflow of the library holds. */
+  | { action: "use"; resource: string; version: string }
   | { action: "answer"; question: string; digest: string; answer: Answer; note?: string }
   | { action: "judge"; attempt: string; digest: string; criterion: string; isPassed: boolean; note?: string }
   | { action: "check"; attempt: string; digest: string; revision: number; criterion: string }
@@ -89,8 +96,8 @@ export interface TaskRow {
   isChecked: boolean;
   /** What one more attempt may use. */
   next: Amounts | null;
-  /** The one that is not over. `tasks`: how many it has. */
-  workflow: null | { id: string; model: string; tasks: number; isPaused: boolean; /** What the person has to merge first. */ merge: string[] };
+  /** The one that is not over. `tasks`: how many it has. `left`: at how many of them something can still come. */
+  workflow: null | { id: string; model: string; tasks: number; left: number; isPaused: boolean; /** What the person has to merge first. */ merge: string[] };
   result: null | { changes: number; standings: { criterionId: string; kind: CriterionStanding["criterion"]["kind"]; state: CriterionStanding["state"] }[]; obstacles: NotAcceptable[] };
 }
 export interface TaskQuestion {
@@ -168,23 +175,39 @@ export interface TaskDetail {
   /** The process that drives it has ended without a word, which the view cannot know. */
   isGone: boolean;
   origin: Passage | null;
+  /** The workflow of the library that it was made from, as it was called then. */
+  source: null | { resource: string; version: string; name: string };
   /** The chat of each attempt that got as far as one. */
   chats: { attempt: string; number: number; session: string }[];
   /** Of all these chats those that Pi Web does not have any more. Said by the server: no path comes here. */
   gone?: string[];
 }
 export interface TaskCommand { id: string; text: Shown; directory: string; seconds: number; marks: Mark[] }
+export interface PlannedTask {
+  id: string;
+  title: string;
+  /** What comes before it, of those that are begun with it. */
+  after: string[];
+  most: Amounts;
+  commands: TaskCommand[];
+}
 export interface TaskPlan {
   why: NoWorkflow | null;
   digest: string | null;
   model: { name: string; provider: string; id: string; isPriced: boolean } | null;
+  /** All of them together. */
   most: Amounts | null;
-  commands: TaskCommand[];
+  /** In the order in which they are begun. Empty when they cannot be. */
+  tasks: PlannedTask[];
+  /** With `why`: the tasks that it is about, if any. */
+  about: string[];
+  /** Tasks that build on accepted work which is not merged, each with what merges it. */
+  merge: { task: string; lines: string[] }[];
   /** Where it would begin. `why`: what keeps it from that now. */
-  first: null | { why: Claim["why"]; commit: string | null; branch: string | null; /** Not committed, so not in it. */ missing: string[]; ignored: string[]; merge: string[] };
+  first: null | { why: Claim["why"]; commit: string | null; branch: string | null; /** Not committed, so not in it. */ missing: string[]; ignored: string[] };
 }
 export interface TaskMerge extends Pick<MergePreview, "status" | "conflicts" | "isResultTree" | "inTheWay" | "hasDrivers"> { command: string | null; branch: string | null }
-export type TaskDone = { /** It was done before, or somebody is at it: see `view`. */ isRepeated: boolean; view: TasksView; revision?: number; driving?: Driving["status"]; status?: string };
+export type TaskDone = { /** It was done before, or somebody is at it: see `view`. */ isRepeated: boolean; view: TasksView; revision?: number; /** The drafts that were made, in their order. */ made?: string[]; driving?: Driving["status"]; status?: string };
 export interface TaskUpgrade { status: "changed" | "unchanged"; from: number; to: number; backup: string | null }
 
 const mergeOf = (commit: string) => `git merge --no-ff ${commit}`;
@@ -217,11 +240,13 @@ async function during<T>(at: Map<string, AbortController>, id: string, work: (si
 /** Where each task of a project stands. Whatever is counted anywhere is counted from these. */
 function rowsOf({ tasks, approvals }: Overview): TaskRow[] {
   const now = Date.now();
-  return tasks.map((standing): TaskRow => {
+  const isCheckedNow = ({ attempt }: (typeof tasks)[number]) => attempt !== null && checking.has(attempt.attemptId);
+  const moments = momentsOf(tasks, (standing) => ({ isAsking: approvals.some(({ taskId }) => taskId === standing.task.taskId), isBeingStopped: standing.workflow !== null && stopping.has(standing.workflow.workflowId), isBeingChecked: isCheckedNow(standing) }));
+  return tasks.map((standing, index): TaskRow => {
     const { task, attempts, attempt, workflow, review, next } = standing;
-    const isChecked = attempt !== null && checking.has(attempt.attemptId);
-    const { moment, why } = momentOf(standing, { isAsking: approvals.some(({ taskId }) => taskId === task.taskId), isBeingStopped: workflow !== null && stopping.has(workflow.workflowId), isBeingChecked: isChecked });
-    const isOver = !workflow?.isCurrent || ["done", "stopped", "cancelled"].includes(workflow.state);
+    const isChecked = isCheckedNow(standing);
+    const { moment, why } = moments[index];
+    const isOver = workflow === null || isFlowOver(workflow);
     const until = attempt?.endedAt ? Date.parse(attempt.endedAt) : now;
     return {
       id: task.taskId, title: task.title, revision: task.revision, moment, why, waits: isWaiting(moment), lacks: task.lacks, waitsFor: task.waitsFor.map(({ taskId: on, title, reason }) => ({ id: on, title, reason })), attempts, isChecked: isChecked && moment === "checking", next,
@@ -229,7 +254,7 @@ function rowsOf({ tasks, approvals }: Overview): TaskRow[] {
         id: attempt.attemptId, number: attempt.number, since: attempt.startedAt, end: attempt.endedAt === null ? null : { outcome: attempt.outcome, reason: attempt.reason },
         use: { minutes: attempt.startedAt === null ? 0 : Math.max(0, until - Date.parse(attempt.startedAt) - attempt.waitedMs) / 60_000, ofMinutes: attempt.minutes, tokens: attempt.requests.tokens, ofTokens: attempt.tokens, unknown: attempt.requests.unknown },
       },
-      workflow: isOver ? null : { id: workflow!.workflowId, model: workflow!.model, tasks: workflow!.tasks, isPaused: workflow!.state === "paused", merge: workflow!.steps.flatMap(({ halt }) => (halt?.why === "unmerged" ? halt.about.flatMap(({ commit }) => (commit ? [mergeOf(commit)] : [])) : [])) },
+      workflow: isOver ? null : { id: workflow!.workflowId, model: workflow!.model, tasks: workflow!.tasks, left: workflow!.left, isPaused: workflow!.state === "paused", merge: workflow!.steps.flatMap(({ halt }) => (halt?.why === "unmerged" ? halt.about.flatMap(({ commit }) => (commit ? [mergeOf(commit)] : [])) : [])) },
       result: review && review.hasResult ? { changes: review.changes, standings: review.standings, obstacles: review.obstacles } : null,
     };
   });
@@ -258,12 +283,6 @@ async function counts({ studioRoot }: CountRequest): Promise<ProjectCount[]> {
   });
 }
 
-const commandsOf = ({ criteria }: Pick<TaskContent, "criteria">): TaskCommand[] => criteria.flatMap((criterion) => {
-  if (criterion.kind !== "command") return [];
-  const text = wordsOf(criterion.run);
-  return [{ id: criterion.criterionId, text: shownText(text), directory: criterion.directory ?? "", seconds: criterion.timeoutSeconds, marks: marksOf(text) }];
-});
-
 function checkOf({ criterion: { criterionId: id, kind, description }, state, receipt, failedBefore, outdated }: CriterionStanding): TaskCheck {
   const outcome = receipt?.outcome ?? null;
   const check: TaskCheck = { id, kind, description, state, endedAt: receipt?.endedAt ?? null, exitCode: null, end: null, seconds: null, note: null, hasOutput: false, altered: [], failedBefore, isOutdated: state === "open" && outdated.length > 0 };
@@ -281,7 +300,7 @@ async function detail({ studioRoot, projectId }: At, taskId: string): Promise<Ta
   const { taskId: id, title, revision, state, content, worked, origin, sessions } = await readTask({ studioRoot, projectId, taskId: taskId as StudioId<"task"> });
   const review = worked && await readReview({ studioRoot, projectId, attemptId: worked });
   return {
-    id, title, revision, state, content, isGone, origin: origin && { session: origin.sessionId, entry: origin.entryId }, chats: sessions.map(({ attemptId, number, sessionId }) => ({ attempt: attemptId, number, session: sessionId })), commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
+    id, title, revision, state, content, isGone, origin: origin && !isFromSet(origin) ? { session: origin.sessionId, entry: origin.entryId } : null, source: isFromSet(origin) ? { resource: `${origin.libraryId}/${origin.resourceId}`, version: origin.version, name: origin.name } : null, chats: sessions.map(({ attemptId, number, sessionId }) => ({ attempt: attemptId, number, session: sessionId })), commands: commandsOf(content), lastNote: review ? review.decisions.findLast(({ decision }) => decision === "sentBack")?.note ?? null : null,
     review: review ? { attempt: worked, digest: review.result?.digest ?? null, commit: review.result?.commit.slice(0, 8) ?? null, checks: review.standings.map(checkOf), hasRoom: review.hasRoom } : null,
   };
 }
@@ -308,22 +327,26 @@ async function merge({ studioRoot, projectId }: At, attempt: string): Promise<Ta
   return { status, conflicts: conflicts.map(seenName), isResultTree, inTheWay: inTheWay.map(seenName), hasDrivers, command: status === "merged" ? null : mergeOf(result.commit), branch: into.branch };
 }
 
-const startOf = async ({ studioRoot, projectId }: At, { task, model }: { task: string; model: string }) =>
-  ({ studioRoot, projectId, store: openDiskStore(studioRoot), by: "human" as const, host: await piHost(), model, tasks: [{ taskId: task }], release: true, driver: DRIVER });
+const startOf = async ({ studioRoot, projectId }: At, { tasks, model }: { tasks: readonly SeenTask[]; model: string }) =>
+  ({ studioRoot, projectId, store: openDiskStore(studioRoot), by: "human" as const, host: await piHost(), model, tasks: tasks.map(({ task }) => ({ taskId: task })), release: true, driver: DRIVER });
 /** Of another revision than the person has seen, nothing is planned or begun. */
-async function assertRevision({ studioRoot, projectId }: At, task: string, revision: number): Promise<void> {
-  const now = await readTask({ studioRoot, projectId, taskId: task as StudioId<"task"> });
-  if (now.revision !== revision) throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "task.changed" }] }, { message: "This task has another revision by now. Look at it again." });
+async function assertRevisions({ studioRoot, projectId }: At, tasks: readonly SeenTask[]): Promise<void> {
+  const now = new Map((await listTasks({ studioRoot, projectId })).map(({ taskId, revision }) => [taskId as string, revision]));
+  if (tasks.some(({ task }) => !now.has(task))) throw hidden();
+  if (tasks.some(({ task, revision }) => now.get(task) !== revision)) throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "task.changed" }] }, { message: "This task has another revision by now. Look at it again." });
 }
 async function plan(at: At, request: Extract<TaskQuery, { action: "plan" }>): Promise<TaskPlan> {
-  await assertRevision(at, request.task, request.revision);
-  const { why, digest, model, tasks, first } = await startWorkflow(await startOf(at, request));
+  await assertRevisions(at, request.tasks);
+  const { why, digest, model, tasks, others, first, unmerged } = await startWorkflow(await startOf(at, request));
+  const chosen = new Set(tasks.map(({ task }) => task.taskId as string));
+  const sum = (name: keyof Amounts) => tasks.reduce((all, { most }) => all + most[name], 0);
   const missing = first?.basis ? [...first.basis.changed, ...first.basis.untracked].map(seenName) : [];
   return {
-    why, digest, model: model && { name: model.name, provider: model.provider, id: model.id, isPriced: model.isPriced }, most: tasks[0]?.most ?? null, commands: tasks[0] ? commandsOf(tasks[0].content) : [],
+    why, digest, model: model && { name: model.name, provider: model.provider, id: model.id, isPriced: model.isPriced }, most: tasks.length > 0 ? { attempts: sum("attempts"), minutes: sum("minutes"), tokens: sum("tokens") } : null, about: others.map(({ taskId }) => taskId),
+    tasks: tasks.map(({ task, content, most }) => ({ id: task.taskId, title: task.title, after: [...new Set(content.dependencies.map(({ taskId }) => taskId as string))].filter((id) => chosen.has(id)), most, commands: commandsOf(content) })),
+    merge: [...(first?.why === "unmerged" ? [first] : []), ...unmerged].map(({ task, basis }) => ({ task: task!.taskId, lines: basis!.standsOn!.flatMap(({ isIn, commit }) => (isIn ? [] : [mergeOf(commit)])) })),
     first: first && {
       why: first.why, commit: first.basis?.commit.slice(0, 8) ?? null, branch: first.basis?.branch ?? null, missing, ignored: (first.basis?.ignored ?? []).map(seenName),
-      merge: first.why === "unmerged" ? first.basis!.standsOn!.flatMap(({ isIn, commit }) => (isIn ? [] : [mergeOf(commit)])) : [],
     },
   };
 }
@@ -339,6 +362,28 @@ const say = (message: object) => { if (process.connected) process.send!(message)
 const ending = new AbortController();
 /** How long a check may take before the page gets an answer all the same. */
 const CHECK_ANSWER_MS = 1500;
+
+/**
+ * What waited for this very acceptance goes on, within what the person agreed to
+ * when they began all of it. When the process that drives it is there it sees
+ * that by itself. Nothing is taken up that was paused, and nothing is tried
+ * again but what can go on now. That the work is accepted holds in any case.
+ */
+async function goOnAfter({ studioRoot, projectId }: At, attempt: string): Promise<{ driving?: Driving["status"] }> {
+  try {
+    const { task: { taskId } } = await readReview({ studioRoot, projectId, attemptId: attempt as StudioId<"attempt"> });
+    for (const { workflowId, tasks, state } of await listWorkflows({ studioRoot, projectId })) {
+      if (!["idle", "running"].includes(state) || !tasks.some((one) => one.taskId === taskId)) continue;
+      if ((await readWorkflow({ studioRoot, projectId, workflowId })).state !== "idle") continue;
+      const { driving } = await continueWorkflow({ studioRoot, projectId, workflowId, by: "human", apply: true, driver: DRIVER });
+      return driving ? { driving: driving.status } : {};
+    }
+  } catch (error) {
+    // The page shows that it stands still, with the button that lets it go on.
+    if (!(error instanceof StudioError)) logOf(error);
+  }
+  return {};
+}
 
 /** Does what a person has decided, and gives what is worth knowing of it besides the view. */
 async function carryOut(at: At & { root: string }, order: TaskOrder): Promise<Omit<TaskDone, "isRepeated" | "view">> {
@@ -362,11 +407,12 @@ async function carryOut(at: At & { root: string }, order: TaskOrder): Promise<Om
       return { status, revision };
     }
     case "start": {
-      await assertRevision(at, order.task, order.revision);
+      await assertRevisions(at, order.tasks);
       const { why, driving } = await startWorkflow({ ...await startOf(at, order), digest: order.digest, apply: true });
       if (why) throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: `start.${why}` }] }, { message: "It cannot begin as it stands now." });
       return { driving: driving!.status };
     }
+    case "use": return { made: (await draftTaskSet({ ...person, store, release: releaseOf(order) })).tasks.map(({ taskId }) => taskId) };
     case "answer": {
       const { status } = await answerApproval({ ...person, operationId: order.question as StudioId<"operation">, digest: order.digest, answer: order.answer, ...(order.note === undefined ? {} : { note: order.note }) });
       if (status === "late" || status === "refused") throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: `approval.${status}` }] }, { message: status === "late" ? "Nobody waits for this answer any more, or there was another one." : "This can only be allowed once." });
@@ -389,7 +435,7 @@ async function carryOut(at: At & { root: string }, order: TaskOrder): Promise<Om
       const given = { ...person, attemptId: order.attempt as StudioId<"attempt">, revision: order.revision };
       const { status } = order.action === "accept" ? await acceptResult({ ...given, digest: order.digest }) : await sendBack({ ...given, note: order.note, goesOn: order.goesOn, ...(order.digest === undefined ? {} : { digest: order.digest }) });
       if (status === "refused") throw new StudioError("DIRTY_CONFLICT", { issues: [{ pointer: "", rule: "result.notAcceptable" }] }, { message: "This cannot be accepted as it stands now." });
-      return { status };
+      return { status, ...(order.action === "accept" ? await goOnAfter(at, order.attempt) : {}) };
     }
     case "goOn": {
       const { status, driving } = await continueWorkflow({ ...person, workflowId: order.workflow as StudioId<"workflow">, driver: DRIVER, again: order.again ? [{ taskId: order.again.task, after: order.again.after }] : [] });
@@ -422,11 +468,12 @@ async function upgrade({ studioRoot }: At, apply: boolean): Promise<TaskUpgrade>
   return { status, from, to: latest, backup: backup && `${BACKUPS}/${basename(backup)}` };
 }
 
-type AnyRequest = TaskRequest | KeepRequest | CountRequest | BackupRequest;
+type AnyRequest = TaskRequest | KeepRequest | SetRequest | CountRequest | BackupRequest;
 async function work(request: AnyRequest, signal: AbortSignal): Promise<object> {
   if ("counts" in request) return counts(request);
   // It ends with the server, and then leaves nothing half done.
   if (isBackupRequest(request)) return backupWork(request, AbortSignal.any([signal, ending.signal]), (progress) => say({ progress }));
+  if (isSetRequest(request)) return setWork(request);
   if (isKeepRequest(request)) return keepWork(request, signal);
   if ("request" in request) return order(request);
   switch (request.action) {

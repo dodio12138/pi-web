@@ -7,6 +7,7 @@ import { SpinnerIcon } from "../SidebarIcons";
 import { AddResource } from "./StudioLibrary";
 import type { OpenedResource } from "./StudioPanel";
 import { BackRow, Batches, Busy, ErrorText, Fold, KindIcon, kindLabel, StateMessage, WarningIcon } from "./StudioParts";
+import { StudioWorkflow } from "./StudioWorkflow";
 import { asClientError, studioApi, type BindingOverview, type ClientError, type NeededResource, type StudioRelease } from "./studio-client";
 import { keyOf, MAX_OPEN_FILES, MAX_SHOWN_BYTES, nameOf, treeOf, type TreeNode } from "./studio-view";
 
@@ -26,9 +27,11 @@ interface Props {
   onChanged: () => Promise<void>;
   onLearn: (names: Iterable<readonly [string, string]>) => void;
   onAnnounce: (text: string) => void;
+  /** Drafts were made of a workflow. */
+  onDrafts: (tasks: string[] | null) => void;
 }
 
-export function StudioResource({ cwd, resource: { key, version }, names, binding, onNewVersion, onOpen, onBack, onChanged, onLearn, onAnnounce }: Props) {
+export function StudioResource({ cwd, resource: { key, version }, names, binding, onNewVersion, onOpen, onBack, onChanged, onLearn, onAnnounce, onDrafts }: Props) {
   const { t } = useI18n();
   const [release, setRelease] = useState<StudioRelease | null>(null);
   const [error, setError] = useState<ClientError | null>(null);
@@ -51,16 +54,19 @@ export function StudioResource({ cwd, resource: { key, version }, names, binding
       <BackRow title={title} onBack={onBack} />
       {error && <StateMessage action={<ConfigButton onClick={() => void load()}>{t("studio.retry")}</ConfigButton>}><ErrorText error={error} /></StateMessage>}
       {!release && !error && <Busy label={t("studio.loading")} />}
-      {release && <Release cwd={cwd} resourceKey={key} release={release} names={names} binding={binding} onNewVersion={onNewVersion} onOpen={onOpen} onChanged={onChanged} onAnnounce={onAnnounce} />}
+      {release && <Release cwd={cwd} resourceKey={key} release={release} names={names} binding={binding} onNewVersion={onNewVersion} onOpen={onOpen} onChanged={onChanged} onAnnounce={onAnnounce} onDrafts={onDrafts} />}
     </>
   );
 }
 
-function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onOpen, onChanged, onAnnounce }: Pick<Props, "cwd" | "names" | "binding" | "onNewVersion" | "onOpen" | "onChanged" | "onAnnounce"> & { resourceKey: string; release: StudioRelease }) {
+function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onOpen, onChanged, onAnnounce, onDrafts }: Pick<Props, "cwd" | "names" | "binding" | "onNewVersion" | "onOpen" | "onChanged" | "onAnnounce" | "onDrafts"> & { resourceKey: string; release: StudioRelease }) {
   const { t } = useI18n();
   const { manifest, tree } = release;
   const { kind, version, license, permissionsRequested, dependencies, metadata: { name, description }, identity: { slug } } = manifest;
   const isBundle = kind === "bundle";
+  // Its files are the tasks, which are shown as such. A project takes drafts from it and does not have it (M6-ADR-0079).
+  const isWorkflow = kind === "workflow";
+  const hasFiles = !isBundle && !isWorkflow;
   // As they will be in a project. What a template or a bundle begins with says nothing to a person.
   const within = kind === "template" ? "files/" : "";
   const shown = useMemo(() => ({ ...tree, entries: tree.entries.flatMap((entry) => (entry.path.startsWith(within) ? [{ ...entry, path: entry.path.slice(within.length) }] : [])) }), [tree, within]);
@@ -73,17 +79,18 @@ function Release({ cwd, resourceKey, release, names, binding, onNewVersion, onOp
     <div className="studio-release">
       <div className="studio-release-head">
         <span className="studio-meta"><KindIcon kind={kind} /><span aria-hidden="true">{t(kindLabel(kind))}</span><span dir="ltr">{version}</span></span>
-        {kind !== "workflow" && <ConfigButton variant="ghost" className="studio-back-end" onClick={() => onNewVersion(resourceKey, release)}>{t(isBundle ? "studio.bundle.change" : "studio.put.newVersion")}</ConfigButton>}
-        <AddResource cwd={cwd} resourceKey={resourceKey} name={name} kind={kind} slug={slug} isBound={binding !== undefined} onChanged={onChanged} onAnnounce={onAnnounce} />
+        {!isWorkflow && <ConfigButton variant="ghost" className="studio-back-end" onClick={() => onNewVersion(resourceKey, release)}>{t(isBundle ? "studio.bundle.change" : "studio.put.newVersion")}</ConfigButton>}
+        {!isWorkflow && <AddResource cwd={cwd} resourceKey={resourceKey} name={name} kind={kind} slug={slug} isBound={binding !== undefined} onChanged={onChanged} onAnnounce={onAnnounce} />}
       </div>
       {description && <p className="studio-text" dir="auto">{description}</p>}
-      {!isBundle && (
+      {isWorkflow && <StudioWorkflow cwd={cwd} resource={resourceKey} version={version} onDrafts={onDrafts} />}
+      {hasFiles && (
         <section className="studio-section">
           <h4>{t("studio.files", { count })}</h4>
           <Tree cwd={cwd} resourceKey={resourceKey} version={version} nodes={nodes} within={within} isOpen={count <= MAX_OPEN_FILES} />
         </section>
       )}
-      {!isBundle && (
+      {(hasFiles || (isWorkflow && license.status !== "unknown")) && (
         <section className="studio-section">
           <h4>{t("studio.license")}</h4>
           <p className="studio-text">{license.status === "unknown" ? <span className="studio-tag is-warning"><WarningIcon />{t("studio.licenseUnknown")}</span> : <span dir="auto">{license.expression ?? license.file ?? t("studio.licenseDeclared")}</span>}</p>

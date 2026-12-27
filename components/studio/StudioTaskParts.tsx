@@ -17,6 +17,7 @@ const PATHS: Partial<Record<Moment, ReactNode>> = {
   again: <path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4.5h4.5" />,
   merge: <><circle cx="6" cy="5" r="2.2" /><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="12" r="2.2" /><path d="M6 7.2v9.6M6 8c1 3.4 4.6 4 9.8 4" /></>,
   noRoom: <><path d="M5 18a8.5 8.5 0 1 1 14 0" /><path d="M12 13l5-4.5" /></>,
+  queued: <path d="M5 7h14M5 12h10M5 17h6" />,
   paused: <path d="M8.5 5v14M15.5 5v14" />,
   ready: <path d="M7 4.5v15l12-7.5z" />,
   incomplete: <path d="M4 20h4L19 9l-4-4L4 16z" />,

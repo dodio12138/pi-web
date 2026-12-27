@@ -3,9 +3,10 @@ import type { PublicError, ReleaseRecord, ResourceManifest, TreeManifest } from 
 import type { FoundResource, SearchReport } from "@/packages/studio-core/src/registry/index";
 import type { Lifecycle, ResolveResult } from "@/packages/studio-core/src/resolver/index";
 import type { NamedProject, OfferedTemplate } from "@/lib/studio-service";
-import type { ProjectCount, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
+import type { ProjectCount, SeenTask, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuery, TasksView, TaskUpgrade } from "@/lib/studio-tasks-child";
 import type { BackupJobView } from "@/lib/studio-backup-job";
 import type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, KeepQuery } from "@/lib/studio-keep";
+import type { SetFinding, SetLook, SetOrder, SetQuery, SetView, SetWords } from "@/lib/studio-workflow";
 import type { ContextAnswer, ContextEntry, NoteAnswer, NoteFarewell, NoteRequest, Trial, ViewOf } from "@/lib/studio-context-child";
 import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 
@@ -14,7 +15,8 @@ import { fittingChoices, isChoiceError, type Choices } from "./studio-view";
 
 export type { NamedProject, ProjectCount };
 export type { KeepDone, KeepFile, KeepFolder, KeepLook, KeepOrder, ViewOf };
-export type { Passage, TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
+export type { Passage, PlannedTask, SeenTask, TaskCheck, TaskCommand, TaskDetail, TaskDone, TaskFile, TaskMerge, TaskOrder, TaskPlan, TaskQuestion, TaskRow, TasksView } from "@/lib/studio-tasks-child";
+export type { SetFinding, SetLook, SetView, SetWords };
 export type TaskContent = TaskDetail["content"];
 export type { BindingOverview, BundleWords, FileOperation, FoundResource, NeededResource, OfferedTemplate, ProjectOverview, ProjectPlan, SearchReport };
 
@@ -107,6 +109,8 @@ export interface BundleOrder extends Omit<BundleRequest, "cwd"> {
   words: BundleWords;
   parts: { resource: string; range: string }[];
 }
+/** Tasks as a workflow: publishing exactly what a look has shown. */
+export type WorkflowOrder = Omit<SetOrder, "action"> & { action: "workflow" };
 export type BundleAnswer = SelectTrial & { bundle: Pick<BundleTrial, "parts" | "last" | "next"> };
 
 /** `session`: Pi's ID of the open chat. */
@@ -193,7 +197,7 @@ export const taskApi = {
   changes: (cwd: string, attempt: string, path?: string) => tasks<{ digest: string; files: TaskFile[] }>(cwd, { action: "changes", attempt, ...(path === undefined ? {} : { path }) }),
   output: (cwd: string, attempt: string, criterion: string) => tasks<{ text: string }>(cwd, { action: "output", attempt, criterion }),
   merge: (cwd: string, attempt: string) => tasks<TaskMerge>(cwd, { action: "merge", attempt }),
-  plan: (cwd: string, plan: { task: string; revision: number; model: string }, signal: AbortSignal) => tasks<TaskPlan>(cwd, { action: "plan", ...plan }, signal),
+  plan: (cwd: string, plan: { tasks: SeenTask[]; model: string }, signal: AbortSignal) => tasks<TaskPlan>(cwd, { action: "plan", ...plan }, signal),
   upgrade: (cwd: string) => tasks<TaskUpgrade>(cwd, { action: "upgrade", apply: true }),
   order: (cwd: string, order: TaskOrder) => post<TaskDone>("tasks", { cwd, ...order }),
 };
@@ -214,13 +218,21 @@ export type BackupAsk =
 /** The whole Studio (M6-ADR-0077). Also while Studio is off, but for `backup`. */
 export const askBackup = (body: BackupAsk) => post<BackupView>("backup", body);
 
+const workflow = <T>(cwd: string, query: SetQuery, signal: AbortSignal) => post<T>("workflow", { cwd, ...query }, signal);
+/** Tasks as a workflow of the library, and what one holds. Making drafts of one is an order of the tasks. */
+export const workflowApi = {
+  look: (cwd: string, query: Omit<Extract<SetQuery, { action: "look" }>, "action">, signal: AbortSignal) => workflow<SetLook>(cwd, { action: "look", ...query }, signal),
+  read: (cwd: string, resource: string, version: string, signal: AbortSignal) => workflow<SetView>(cwd, { action: "read", resource, version }, signal),
+};
+
 const library = <T>(cwd: string, body: KeepQuery | KeepOrder, signal?: AbortSignal) => post<T>("library", { cwd, ...body }, signal);
 /** From the project into the library. `attempt`: of its accepted result, instead of the folder. */
 export const keepApi = {
   folder: (cwd: string, attempt: string | undefined, folder: string, signal: AbortSignal) => library<KeepFolder>(cwd, { action: "folder", attempt, folder }, signal),
   look: (cwd: string, query: Omit<Extract<KeepQuery, { action: "look" }>, "action">, signal: AbortSignal) => library<KeepLook>(cwd, { action: "look", ...query }, signal),
   file: (cwd: string, query: Omit<Extract<KeepQuery, { action: "file" }>, "action">) => library<KeepFile>(cwd, { action: "file", ...query }),
-  publish(cwd: string, order: KeepOrder | BundleOrder): Promise<KeepDone> {
+  publish(cwd: string, order: KeepOrder | BundleOrder | WorkflowOrder): Promise<KeepDone> {
+    if (order.action === "workflow") return post<KeepDone>("workflow", { cwd, ...order, action: "publish" });
     if (order.action === "publish") return library<KeepDone>(cwd, order);
     return post<KeepDone>("bundle", { cwd, ...order, action: undefined, apply: true });
   },

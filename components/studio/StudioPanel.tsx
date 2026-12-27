@@ -18,6 +18,7 @@ import { StudioProjectList } from "./StudioProjectList";
 import { type OpenProject, ProjectSwitch, StudioProjects } from "./StudioProjects";
 import { StudioResource } from "./StudioResource";
 import { StudioSelection } from "./StudioSelection";
+import { StudioWorkflowForm } from "./StudioWorkflowForm";
 import type { OpenChat as OpenAnyChat } from "./StudioTaskLinks";
 import { NEW_TASK, StudioTasks, TASK_LIST, type TaskPlace } from "./StudioTasks";
 import { takeAsk, useStudioAsk } from "./studio-ask";
@@ -30,6 +31,7 @@ import { refreshTasks, useTasks } from "./studio-watch";
 import { waitingKey } from "./task-view";
 import { useKeeps, type KeepPlace } from "./useKeeps";
 import { useBundle } from "./useBundle";
+import { newWorkflow } from "./workflow-form";
 import { NOT_READ, useSelection } from "./useSelection";
 import { isReady, useStudioProject } from "./useStudioProject";
 import "./studio.css";
@@ -248,6 +250,28 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     if (!next && keeping && !isWorthKeeping(keeping)) keeps.discard(keeping.id);
     else keeps.go(next);
   };
+  /** From tasks one goes back to them, where the same are still ticked. */
+  const leaveTasks = (isDropped: boolean) => {
+    if (isDropped) keeps.discard(keeping!.id);
+    // It was opened again in the library, or after a reload.
+    if (!place.chosen?.length) return isDropped ? focusOn("put-new") : goKeep(null);
+    if (!isDropped) goKeep(null);
+    show("tasks");
+    focusOn(place.page === "start" ? "keep-tasks" : "tasks-next");
+  };
+  const openFromTask = (key: string, version: string) => {
+    keeps.go(null);
+    setOpened((before) => ({ ...before, library: { key, version } }));
+    show("library");
+    focusOn("back");
+  };
+  /** The drafts that a workflow has just become, ticked: they can be changed one by one, or begun together. */
+  const toDrafts = (made: string[] | null) => {
+    if (made) setAnnouncement(t("studio.workflow.made", { count: made.length }));
+    setPlace({ ...TASK_LIST, chosen: made ?? [] });
+    show("tasks");
+    focusOn(made ? `task:${made[0]}` : "new-task");
+  };
   const beginVersion = (key: string, release: StudioRelease) => {
     const { manifest: { kind, provenance } } = release;
     if (kind === "bundle") return beginKeep(nextBundle(key, release, names), "pick");
@@ -287,6 +311,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
     if (isListing) list(false);
     else if (isPreviewShown) openPreview(null);
     else if (front === "library" && opened.library) closeOpened();
+    else if (front === "library" && keeping?.tasks) leaveTasks(false);
     else if (front === "library" && keeping) goKeep(keepPlace!.page === "form" && !keeping.sent ? { id: keeping.id, page: "pick" } : null);
     else if (opened[view]) closeOpened();
     else if (isChosenShown) goChosen(false);
@@ -319,8 +344,8 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           {front === "library" && ready && !keeping && !opened.library && !isChosenShown && isLibraryEmpty === false && (
             <ConfigButton className="studio-main" data-studio-focus="put-new" title={t("studio.put.new")} aria-label={t("studio.put.new")} onClick={() => beginKeep({}, "pick")}><PlusIcon /><span className="studio-main-label">{t("studio.put.new")}</span></ConfigButton>
           )}
-          {front === "tasks" && ready && place.task === null && tasks !== null && tasks.rows.length > 0 && (
-            <ConfigButton className="studio-main" data-studio-focus="new-task" title={t("studio.task.new")} aria-label={t("studio.task.new")} onClick={() => setPlace(NEW_TASK)}><PlusIcon /><span className="studio-main-label">{t("studio.task.new")}</span></ConfigButton>
+          {front === "tasks" && ready && place.task === null && place.page === "task" && tasks !== null && tasks.rows.length > 0 && (
+            <ConfigButton className="studio-main" data-studio-focus="new-task" title={t("studio.task.new")} aria-label={t("studio.task.new")} onClick={() => setPlace((before) => ({ ...NEW_TASK, chosen: before.chosen }))}><PlusIcon /><span className="studio-main-label">{t("studio.task.new")}</span></ConfigButton>
           )}
         </div>
       </header>
@@ -340,7 +365,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
           </Scroller>
           {opened.project && !isPreviewShown && (
             <Scroller isShown={active && front === "project"}>
-              <StudioResource key={opened.project.key} cwd={cwd} resource={opened.project} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.project?.key)} onNewVersion={beginVersion} onOpen={openPart} onBack={closeOpened} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement} />
+              <StudioResource key={opened.project.key} cwd={cwd} resource={opened.project} names={names} binding={bindings.find(({ target }) => keyOf(target) === opened.project?.key)} onNewVersion={beginVersion} onOpen={openPart} onBack={closeOpened} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement} onDrafts={toDrafts} />
             </Scroller>
           )}
           {intent && (
@@ -357,7 +382,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
               selection={selection} isCovered={isKeepPage || (isOnChosen && hasChosen && !keeping)} onNext={() => (keeping ? goKeep({ id: keeping.id, page: "form" }) : goChosen(true))}
               bundle={isPickingParts && bundle ? { name: draftName(keeping!), key: keeping!.resource, first: keeping!.first ?? [], selection: bundle, onBack: () => goKeep(null) } : null} onOpenPart={openPart} onCloseOpened={closeOpened}
               drafts={[...keeps.drafts.values()].filter(isWorthKeeping).map((draft) => ({ id: draft.id, name: draftName(draft), isSent: draft.sent !== null }))} onDraft={(id) => goKeep({ id, page: "form" })} onNew={() => beginKeep({}, "pick")} onNewVersion={beginVersion} onEmpty={setLibraryEmpty}
-              onOpen={open} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement}
+              onOpen={open} onChanged={reload} onLearn={learn} onAnnounce={setAnnouncement} onDrafts={toDrafts}
             />
           )}
           {isOnChosen && hasChosen && !keeping && (
@@ -373,7 +398,13 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
               onOpen={open} onFocus={focusOn} onOpenSettings={onOpenSettings}
             />
           )}
-          {keeping && !keeping.parts && keepPlace && (keepPlace.page === "pick" ? (
+          {keeping?.tasks && (
+            <StudioWorkflowForm
+              key={`workflow ${keeping.id}`} cwd={cwd} draft={keeping} isShown={active && front === "library" && !opened.library} error={keeps.errors.get(keeping.id) ?? null}
+              onChange={keeps.change} onBack={() => leaveTasks(false)} onDiscard={() => leaveTasks(true)} onPublish={keeps.publish}
+            />
+          )}
+          {keeping && !keeping.parts && !keeping.tasks && keepPlace && (keepPlace.page === "pick" ? (
             <StudioKeepPick key={`pick ${keeping.id}`} cwd={cwd} draft={keeping} isShown={active && front === "library"} onChange={keeps.change} onBack={() => goKeep(null)} onNext={() => goKeep({ id: keeping.id, page: "form" })} />
           ) : (
             <StudioKeepForm
@@ -387,7 +418,7 @@ function StudioFolder({ active, cwd, sessionId, onSessionReloaded, onOpenSetting
             </div></div></footer>
           )}
           {/* What is tried out belongs to one chat, and ends with it. */}
-          <StudioTasks cwd={cwd} project={ready.projectId} isLocked={bindings.some(({ lockedVersion }) => lockedVersion !== null)} onPreview={toPreview} place={place} isShown={active && front === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} onOpenProject={onOpenProject} onOpenModels={onOpenModels} modelsKey={modelsKey} />
+          <StudioTasks cwd={cwd} project={ready.projectId} isLocked={bindings.some(({ lockedVersion }) => lockedVersion !== null)} onPreview={toPreview} place={place} isShown={active && front === "tasks"} onPlace={setPlace} onKeep={(attempt, title) => beginKeep({ from: { attempt, title }, first: null, resource: FOUND }, "pick")} onKeepTasks={(chosen) => beginKeep(newWorkflow(chosen, someNames(chosen.map(({ title }) => title))), "form")} onFocus={focusOn} onAnnounce={setAnnouncement} onOpenChat={onOpenChat} onOpenResource={openFromTask} onOpenProject={onOpenProject} onOpenModels={onOpenModels} modelsKey={modelsKey} />
           {sessionId === null
             ? <Scroller isShown={active && front === "context"}><StateMessage>{t(isRun ? "studio.context.run" : "studio.context.empty")}</StateMessage></Scroller>
             : <StudioContext key={sessionId} cwd={cwd} sessionId={sessionId} chat={chat} isShown={active && front === "context"} onAnnounce={setAnnouncement} />}

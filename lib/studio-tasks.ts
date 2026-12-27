@@ -4,6 +4,7 @@ import type { PublicError } from "@/packages/studio-core/src/protocol/errors";
 import type { BackupProgress, BackupRequest } from "./studio-backup";
 import type { KeepRequest } from "./studio-keep";
 import type { CountRequest, TaskRequest } from "./studio-tasks-child";
+import type { SetRequest } from "./studio-workflow";
 import { StudioRequestError, studioErrorStatus } from "./studio-http";
 
 // Talks to lib/studio-tasks-child.ts (fork only, M4-ADR-0068), which does all
@@ -76,7 +77,7 @@ function rest(running: Running): void {
 }
 
 /** Sends one request, and gives the answer as the JSON it is. `waitMs`: how long somebody waits for it, or null. */
-function send(running: Running, request: TaskRequest | KeepRequest | CountRequest | BackupRequest, waitMs: number | null, signal?: AbortSignal): Promise<string> {
+function send(running: Running, request: TaskRequest | KeepRequest | SetRequest | CountRequest | BackupRequest, waitMs: number | null, signal?: AbortSignal): Promise<string> {
   const id = kept.count += 1;
   return new Promise<string>((resolve, reject) => {
     const timer = waitMs === null ? null : setTimeout(() => {
@@ -103,10 +104,10 @@ function send(running: Running, request: TaskRequest | KeepRequest | CountReques
  * whole folders takes as long as it takes, and stops when `signal` says that
  * nobody waits any more.
  */
-export function askStudioTasks(request: TaskRequest | KeepRequest | CountRequest, file = program(), signal?: AbortSignal): Promise<string> {
+export function askStudioTasks(request: TaskRequest | KeepRequest | SetRequest | CountRequest, file = program(), signal?: AbortSignal): Promise<string> {
   if (!kept.running?.child.connected || kept.running.file !== file) kept.running = start(file);
   // What a person has decided takes as long as it takes. A question that has no answer by then never gets one.
-  return send(kept.running, request, "request" in request || "keep" in request ? null : TASK_LIMITS.readMs, signal);
+  return send(kept.running, request, "request" in request || "keep" in request || "set" in request ? null : TASK_LIMITS.readMs, signal);
 }
 
 /**

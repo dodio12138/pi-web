@@ -1,7 +1,7 @@
 import type { MessageKey } from "@/lib/i18n/types";
 import { newId } from "./new-id";
 import type { Chosen } from "./selection";
-import { keepApi, type BundleOrder, type KeepDone, type KeepLook, type KeepOrder } from "./studio-client";
+import { keepApi, type BundleOrder, type KeepDone, type KeepLook, type KeepOrder, type WorkflowOrder } from "./studio-client";
 import { untilAnswered } from "./studio-orders";
 import { someNames } from "./studio-view";
 import { keepWritten, writtenFor } from "./task-form";
@@ -33,15 +33,20 @@ export interface KeepDraft {
   within: string | null;
   /** Instead of files: what a bundle is made of, by key and in this order (M6-ADR-0078). */
   parts: [string, Chosen][] | null;
+  /** Instead of files: the tasks that are kept as a workflow, by ID (M6-ADR-0079). */
+  tasks: string[] | null;
+  /** The person knows that what they wait for besides is not in it. */
+  leavesOut?: boolean;
   /** What it was called before. */
   name: string;
   /** On its way. Whoever got no answer sends the very same again. */
-  sent: KeepOrder | BundleOrder | null;
+  sent: AnyOrder | null;
 }
+export type AnyOrder = KeepOrder | BundleOrder | WorkflowOrder;
 const partNames = (parts: readonly [string, Pick<Chosen, "features">][]) => parts.map(([key, { features }]) => [key, ...features].join(" "));
-export const newKeepDraft = (more: Partial<KeepDraft> = {}): KeepDraft => ({ id: `res_${newId()}`, from: null, paths: [], first: more.parts ? partNames(more.parts) : more.paths ?? [], also: [], without: [], said: {}, resource: FOUND, within: null, parts: null, name: "", sent: null, ...more });
+export const newKeepDraft = (more: Partial<KeepDraft> = {}): KeepDraft => ({ id: `res_${newId()}`, from: null, paths: [], first: more.parts ? partNames(more.parts) : more.tasks ?? more.paths ?? [], also: [], without: [], said: {}, resource: FOUND, within: null, parts: null, tasks: null, name: "", sent: null, ...more });
 /** Whether the person has done anything that would be lost. */
-export const isWorthKeeping = ({ paths, first, also, without, said, parts, sent }: KeepDraft) => sent !== null || also.length > 0 || without.length > 0 || Object.keys(said).length > 0 || [...parts ? partNames(parts) : paths].sort().join("\n") !== [...first ?? []].sort().join("\n");
+export const isWorthKeeping = ({ paths, first, also, without, said, parts, tasks, sent }: KeepDraft) => sent !== null || also.length > 0 || without.length > 0 || Object.keys(said).length > 0 || [...parts ? partNames(parts) : tasks ?? paths].sort().join("\n") !== [...first ?? []].sort().join("\n");
 export const baseNameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** What a draft is called where nothing has been read yet. */
 export const draftName = ({ said, name, from, paths, parts }: KeepDraft): string => said.name || name || from?.title || (parts ? someNames(parts.map(([, part]) => part.name)) : baseNameOf(paths[0] ?? ""));
@@ -188,7 +193,7 @@ const running = new Map<string, Promise<KeepDone>>();
  * Publishes a draft. It goes on whatever becomes of the tab, and the page after
  * a reload goes on with it (`draft.sent`): Studio does the same one only once.
  */
-export function publishDraft(cwd: string, draft: KeepDraft & { sent: KeepOrder | BundleOrder }, { api = keepApi.publish, wait }: { api?: typeof keepApi.publish; wait?: () => Promise<void> } = {}): Promise<KeepDone> {
+export function publishDraft(cwd: string, draft: KeepDraft & { sent: AnyOrder }, { api = keepApi.publish, wait }: { api?: typeof keepApi.publish; wait?: () => Promise<void> } = {}): Promise<KeepDone> {
   const known = running.get(draft.id);
   if (known) return known;
   writeDraft(cwd, draft);

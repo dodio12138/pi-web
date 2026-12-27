@@ -57,7 +57,7 @@
 
 ### 命令行
 
-`studio resource keep` 做同样的事。`workflow` 只能用命令行的 `resource create`。`template` 和 `bundle` 由 [M6-ADR-0078](../../m6/adr/0078-bundles-and-templates-on-the-screen.md) 加上。
+`studio resource keep` 做同样的事。`template` 和 `bundle` 由 [M6-ADR-0078](../../m6/adr/0078-bundles-and-templates-on-the-screen.md) 加上，`workflow` 由 [M6-ADR-0079](../../m6/adr/0079-several-tasks-and-workflows.md) 从任务做出来。
 
 ## 候选
 

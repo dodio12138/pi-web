@@ -18,6 +18,7 @@ export function TaskWords({ content, hasHeading = false, first, from }: { conten
         {first && <><dt>{t("studio.task.first")}</dt><dd>{first}</dd></>}
         <dt>{t("studio.task.where")}</dt>
         <dd>{scope === null ? t("studio.task.whole") : content.allowedChanges.map((path) => <code key={path} className="studio-inline-code" dir="ltr">{path}</code>)}</dd>
+        {content.inputs.length > 0 && <><dt>{t("studio.task.inputs")}</dt><dd>{content.inputs.map((path) => <code key={path} className="studio-inline-code" dir="ltr">{path}</code>)}</dd></>}
         {checks.length > 0 && <><dt>{t("studio.task.how")}</dt>
           <dd>{checks.map((row) => (
             <span key={row.id} className="studio-word-check">

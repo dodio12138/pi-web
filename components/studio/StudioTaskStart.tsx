@@ -4,13 +4,16 @@ import { readJsonOrThrow } from "@/lib/fetch-json";
 import type { ModelsData } from "@/lib/models-cache";
 import { getBrowserStorage } from "@/lib/browser-storage";
 import { ConfigButton } from "../SettingsUi";
-import { SpinnerIcon } from "../SidebarIcons";
+import { CloseIcon, SpinnerIcon } from "../SidebarIcons";
 import { ModelSelector, type ModelSelectorOption } from "../ModelSelector";
 import { BackRow, Busy, ErrorText, Notice, Scroller, useTextDirection } from "./StudioParts";
 import { Commands, CopyLine, Disclosure, OrderButton, PlayIcon, Warned, type Orders } from "./StudioTaskParts";
-import { asClientError, taskApi, type ClientError, type TaskPlan, type TaskRow } from "./studio-client";
+import { neededText } from "./StudioSelection";
+import { afterText, StepCommands, TaskSteps, type Step } from "./StudioTaskSteps";
+import { asClientError, taskApi, type ClientError, type SeenTask, type TaskPlan, type TaskRow } from "./studio-client";
 import { isStaleError } from "./studio-view";
-import { amountsText } from "./task-view";
+import type { TaskChoice } from "./task-choice";
+import { amountsText, momentText } from "./task-view";
 
 // What the person agrees to before Pi begins (M4-ADR-0064): the model, the most
 // that it can use, and what runs without another question. Only what is on the
@@ -69,31 +72,35 @@ export function ModelChoice({ models, model, why, onChoose, onOpenModels }: { mo
   );
 }
 
-export function StudioTaskStart({ cwd, isLocked, row, orders, isShown, modelsKey, onOpenModels, onPreview, onBack, onBegun }: { cwd: string; /** Resources of the project were applied. */ isLocked: boolean; /** To what applying them would do. */ onPreview: () => void; row: TaskRow; orders: Orders; isShown: boolean; /** Another number: the person was at the settings of the models. */ modelsKey: number; onOpenModels: () => void; onBack: () => void; onBegun: () => void }) {
+/** What there is to do about several, besides beginning them (M6-ADR-0079). */
+export interface Several { /** Those that only come along, each with the titles of the ones that wait for it. */ along: TaskChoice["along"]; onTakeOut: (task: string) => void; /** To the page of one. */ onGo: (task: string) => void; onEdit: (task: string) => void; onKeep: () => void }
+
+/** `tasks`: one, or with `several` more, which are begun one after the other. */
+export function StudioTaskStart({ cwd, isLocked, tasks, several = null, orders, isShown, modelsKey, onOpenModels, onPreview, onBack, onBegun }: { cwd: string; /** Resources of the project were applied. */ isLocked: boolean; /** To what applying them would do. */ onPreview: () => void; tasks: readonly TaskRow[]; several?: Several | null; orders: Orders; isShown: boolean; /** Another number: the person was at the settings of the models. */ modelsKey: number; onOpenModels: () => void; onBack: () => void; onBegun: () => void }) {
   const { t, locale } = useI18n();
   const dir = useTextDirection();
   const models = useModels(cwd, modelsKey);
   const [chosen, setChosen] = useState<string | null>(null);
   const model = chosen ?? models?.first ?? null;
-  const { id: task, revision } = row;
-  const [plan, setPlan] = useState<{ model: string; plan: TaskPlan } | null>(null);
+  const asked = JSON.stringify(tasks.map(({ id, revision }): SeenTask => ({ task: id, revision })));
+  const [plan, setPlan] = useState<{ model: string; asked: string; plan: TaskPlan } | null>(null);
   const [error, setError] = useState<ClientError | null>(null);
   const [hasChanged, setChanged] = useState(false);
-  const asked = useRef<AbortController | null>(null);
+  const asking = useRef<AbortController | null>(null);
   const look = useCallback(() => {
-    asked.current?.abort();
+    asking.current?.abort();
     if (model === null) return;
     const controller = new AbortController();
-    asked.current = controller;
+    asking.current = controller;
     setError(null);
-    taskApi.plan(cwd, { task, revision, model }, controller.signal).then(
-      (found) => { if (!controller.signal.aborted) setPlan({ model, plan: found }); },
+    taskApi.plan(cwd, { tasks: JSON.parse(asked) as SeenTask[], model }, controller.signal).then(
+      (found) => { if (!controller.signal.aborted) setPlan({ model, asked, plan: found }); },
       (cause: unknown) => { if (!controller.signal.aborted) { setPlan(null); setError(asClientError(cause)); } },
     );
-  }, [cwd, task, revision, model]);
+  }, [cwd, asked, model]);
   useEffect(() => {
     look();
-    return () => asked.current?.abort();
+    return () => asking.current?.abort();
   }, [look, modelsKey, isLocked]);
   // Something may have been committed meanwhile.
   useEffect(() => {
@@ -111,14 +118,14 @@ export function StudioTaskStart({ cwd, isLocked, row, orders, isShown, modelsKey
     look();
   }, [refused, clear, look]);
 
-  const shown = plan?.model === model ? plan!.plan : null;
+  const shown = plan?.model === model && plan?.asked === asked ? plan!.plan : null;
   const inTheWay = shown?.why ? t(({ model: "studio.task.stuck.model", credentials: "studio.task.stuck.credentials", room: "studio.task.is.noRoom", elsewhere: "studio.task.error.begun" } as const)[shown.why as "model"] ?? "studio.task.error.refused")
-    : shown?.first?.why === "unknownTree" ? t("studio.task.unknownTree") : shown?.first?.why === "unmerged" ? t("studio.task.is.merge") : null;
+    : shown?.first?.why === "unknownTree" ? t("studio.task.unknownTree") : shown && shown.merge.length > 0 ? t("studio.task.is.merge") : null;
   const isReady = Boolean(shown?.digest) && inTheWay === null;
   const start = async () => {
     if (!isReady || model === null) return;
     try { getBrowserStorage()?.setItem(MODEL_KEY, model); } catch { /* storage is optional */ }
-    if (await orders.give("start", { action: "start", task, revision, model, digest: shown!.digest! })) onBegun();
+    if (await orders.give("start", { action: "start", tasks: JSON.parse(asked) as SeenTask[], model, digest: shown!.digest! })) onBegun();
   };
   const first = error && firstCommand(ruleOf(error), isLocked);
   const isApplyFirst = error !== null && ruleOf(error) === "repository.notLocked" && !isLocked;
@@ -126,7 +133,7 @@ export function StudioTaskStart({ cwd, isLocked, row, orders, isShown, modelsKey
   return (
     <div className="studio-fill" hidden={!isShown}>
       <Scroller isShown={isShown}>
-        <BackRow title={row.title} onBack={onBack} />
+        <BackRow title={several ? t("studio.task.together", { count: tasks.length }) : tasks[0].title} dir={several ? dir : "auto"} onBack={onBack} />
         {hasChanged && <Notice tone="warning" onClose={() => setChanged(false)}>{t("studio.error.stale")}</Notice>}
         <div className="studio-start">
           <section className="studio-field">
@@ -141,16 +148,17 @@ export function StudioTaskStart({ cwd, isLocked, row, orders, isShown, modelsKey
             </Notice>
           )}
           {model !== null && !shown && !error && <Busy label={t("studio.loading")} />}
-          {shown?.most && <section className="studio-field"><h4>{t("studio.task.most")}</h4><p className="studio-most"><bdi>{amountsText(shown.most, t, locale)}</bdi></p></section>}
-          {shown && shown.commands.length > 0 && (
-            <section className="studio-field"><h4>{t("studio.task.runs")}</h4><Commands commands={shown.commands} isAsked /><Warned>{t("studio.task.runsOwnCode")}</Warned></section>
+          {several && <section className="studio-field"><h4>{t("studio.task.inTurn")}</h4><Order tasks={tasks} plan={shown} {...several} /></section>}
+          {shown?.most && <section className="studio-field"><h4>{t(several ? "studio.task.mostAll" : "studio.task.most")}</h4><p className="studio-most"><bdi>{amountsText(shown.most, t, locale)}</bdi></p></section>}
+          {shown?.tasks.some(({ commands }) => commands.length > 0) && (
+            <section className="studio-field"><h4>{t("studio.task.runs")}</h4>{several ? <StepCommands tasks={shown.tasks} /> : <Commands commands={shown.tasks[0].commands} isAsked />}<Warned>{t("studio.task.runsOwnCode")}</Warned></section>
           )}
           {shown?.first?.commit && (
             <section className="studio-field">
               <h4>{t("studio.task.beginsFrom")}</h4>
               <p><code className="studio-inline-code" dir="ltr">{shown.first.branch ? `${shown.first.branch} · ` : ""}{shown.first.commit}</code></p>
               {shown.first.missing.length > 0 && <Disclosure label={t("studio.task.notCommitted", { count: shown.first.missing.length })}><Names names={shown.first.missing} /></Disclosure>}
-              {shown.first.merge.map((line) => <CopyLine key={line} text={line} />)}
+              {!several && shown.merge.flatMap(({ lines }) => lines).map((line) => <CopyLine key={line} text={line} />)}
             </section>
           )}
         </div>
@@ -160,10 +168,44 @@ export function StudioTaskStart({ cwd, isLocked, row, orders, isShown, modelsKey
           <div className="studio-footer-status" role="status" dir={dir}>
             {orders.error ? <span className="studio-error"><ErrorText error={orders.error} /></span> : inTheWay ?? (models !== null && model === null ? hasNone(models) ? null : t("chat.selectModel") : shown?.first?.why === "writer" ? t("studio.task.follows") : model !== null && !shown && !error ? <><SpinnerIcon className="sidebar-spin" /><span className="sr-only">{t("studio.loading")}</span></> : null)}
           </div>
-          <OrderButton orders={orders} name="start" variant="primary" focus="start" isDisabled={!isReady} onPress={() => void start()}><PlayIcon />{t("studio.task.start")}</OrderButton>
+          <div className="studio-footer-buttons">
+            {several && <ConfigButton data-studio-focus="keep-tasks" aria-disabled={orders.busy !== null} onClick={() => { if (orders.busy === null) several.onKeep(); }}>{t("studio.workflow.keep")}</ConfigButton>}
+            <OrderButton orders={orders} name="start" variant="primary" focus="start" isDisabled={!isReady} onPress={() => void start()}><PlayIcon />{t("studio.task.start")}</OrderButton>
+          </div>
         </div>
       </footer>
     </div>
+  );
+}
+
+/** The tasks in the order in which they are begun, and at its own row what is in the way of one, with the way out. */
+function Order({ tasks, plan, along, onTakeOut, onGo, onEdit }: { tasks: readonly TaskRow[]; plan: TaskPlan | null } & Several) {
+  const { t, locale } = useI18n();
+  const planned = new Map(plan?.tasks.map((one, index) => [one.id, { ...one, index }]));
+  const titles = new Map(tasks.map(({ id, title }) => [id, title]));
+  const rows = [...tasks].sort((a, b) => (planned.get(a.id)?.index ?? 0) - (planned.get(b.id)?.index ?? 0));
+  return (
+    <TaskSteps steps={rows.map((row): Step => {
+      const { id, title, moment, waitsFor } = row;
+      const own = planned.get(id);
+      const needed = along.get(id);
+      const lines = plan?.merge.find(({ task }) => task === id)?.lines ?? [];
+      // Before there is an answer the list knows what comes first, too.
+      const after = (own ? own.after : waitsFor.map((wait) => wait.id)).flatMap((first) => titles.get(first) ?? []);
+      const isInTheWay = plan?.about.includes(id) === true;
+      return {
+        id, title: <button type="button" className="studio-link" dir="auto" onClick={() => onGo(id)}>{title}</button>,
+        notes: [afterText(after, t), own && <bdi key="most">{amountsText(own.most, t, locale)}</bdi>, needed && neededText(needed, t)],
+        end: needed || tasks.length < 2 ? null : <button type="button" className="studio-icon-button" data-studio-focus={`out:${id}`} title={t("studio.select.takeOut")} aria-label={`${t("studio.select.takeOut")}: ${title}`} onClick={() => onTakeOut(id)}><CloseIcon size={13} /></button>,
+        below: (isInTheWay || lines.length > 0) && (
+          <>
+            <Warned>{lines.length > 0 ? t("studio.task.is.merge") : momentText(row, t)}</Warned>
+            {lines.map((line) => <CopyLine key={line} text={line} />)}
+            {isInTheWay && ["incomplete", "noRoom"].includes(moment) && <div><ConfigButton size="small" onClick={() => onEdit(id)}>{t("studio.task.edit")}</ConfigButton></div>}
+          </>
+        ),
+      };
+    })} />
   );
 }
 

@@ -141,6 +141,12 @@ export async function validateDraft(directory: string, limits: Partial<DraftLimi
     const scan = textScan();
     scan.add(source!);
     problems.push(...scan.marks().map(({ rule }) => inManifest(rule)));
+    // Files that Studio writes hold what a person has said, too: nobody has looked into these yet.
+    for (const [path, bytes] of layout?.made ?? []) {
+      const own = textScan();
+      own.add(bytes);
+      problems.push(...own.marks().map((mark) => ({ path, ...mark })));
+    }
   }
 
   let parsed: ReturnType<typeof parseDraftManifest> | null = null;

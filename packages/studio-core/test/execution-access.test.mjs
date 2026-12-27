@@ -59,9 +59,9 @@ const RUNNERS = ["driveWorkflow", "endAttempt", "renewLease", "runAttempt", "sta
 const OWNERS = ["backupTasks", "beginNewTaskLog", "deleteTask", "readOverviews", "reconcileAttempts", "removeAttemptTree", "restoreTasks", "upgradeTasks"];
 const OWNER_COMMANDS = ["backup", "delete", "new-log", "reconcile", "remove-tree", "restore", "upgrade"];
 /** Of a whole project, or of no Studio at all. */
-const OTHERS = ["createTask", "doOnce", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "orderTasks", "readOverview", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];
+const OTHERS = ["createTask", "doOnce", "draftTaskSet", "listApprovals", "listAttempts", "listTasks", "listWorkflows", "lookAtTaskSet", "openTaskSet", "orderTasks", "publishTaskSet", "readOverview", "readTaskFile", "readWorkflowFile", "startWorkflow", "taskFileOf"];
 /** Know nothing of any Studio. */
-const PURE = ["listProjectFolder", "marksOf", "patchBetween", "projectPlace", "shownText", "textOf", "waitsForPerson", "wordsOf"];
+const PURE = ["isFromSet", "listProjectFolder", "marksOf", "patchBetween", "projectPlace", "shownText", "textOf", "waitsForPerson", "wordsOf"];
 const named = (table) => new Set(Object.keys(table).map((name) => name.split(",")[0]));
 
 test("ST-401: no function and no command is missing from the table", async () => {
@@ -69,7 +69,7 @@ test("ST-401: no function and no command is missing from the table", async () =>
   assert.deepEqual(functions.sort(), [...named(READERS), ...named(ATTEMPT_READERS), ...named(OPERATION_READERS), ...named(WORKFLOW_READERS), ...RUNNERS, ...OWNERS, ...OTHERS, ...PURE].sort());
   const commands = new Set([...(await studio([], 2)).matchAll(/^ {2}studio task (\S+)/gm)].map(([, name]) => name));
   assert.deepEqual([...commands].sort(), [...named(COMMANDS), ...named(ATTEMPT_COMMANDS), ...named(OPERATION_COMMANDS), ...OWNER_COMMANDS, "approvals", "attempts", "create", "list", "order"].sort());
-  assert.deepEqual([...new Set([...(await studio([], 2)).matchAll(/^ {2}studio workflow (\S+)/gm)].map(([, name]) => name))].sort(), [...named(WORKFLOW_COMMANDS), "list", "start"].sort());
+  assert.deepEqual([...new Set([...(await studio([], 2)).matchAll(/^ {2}studio workflow (\S+)/gm)].map(([, name]) => name))].sort(), [...named(WORKFLOW_COMMANDS), "keep", "list", "start", "use"].sort());
   for (const command of OWNER_COMMANDS) assert.match(await studio(["task", command, "--project", createId("project"), "--studio", "/none"], 2), /^Usage:/);
 });
 

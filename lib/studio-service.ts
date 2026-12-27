@@ -14,6 +14,7 @@ import { backupJob, dismissBackupJob, startBackupJob, stopBackupJob } from "./st
 import { runContext } from "./studio-context";
 import { askStudioTasks, endStudioTasks } from "./studio-tasks";
 import type { KeepOrder, KeepQuery } from "./studio-keep";
+import type { SetOrder, SetQuery } from "./studio-workflow";
 import type { TaskDetail, TaskOrder, TaskQuery } from "./studio-tasks-child";
 import { StudioRequestError, studioErrorStatus, type StudioAnswer } from "./studio-http";
 import { isStudioSolverFound, readStudioSettings, studioSolver, writeStudioSettings, type StudioSettings } from "./studio-settings";
@@ -86,6 +87,9 @@ const Said = Type.Optional(Type.String({ minLength: 1, maxLength: 4000 }));
 const task = <Action extends TaskQuery["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, action: Type.Literal(action), ...properties });
 /** What a person decides about a task. `request` is an ID for just this, so that sending it again does it once. */
 const order = <Action extends TaskOrder["action"], T extends Record<string, TSchema>>(action: Action, properties: T) => strict({ cwd: Text, request: Type.String({ pattern: "^[\\w-]{16,64}$" }), action: Type.Literal(action), ...properties });
+/** As many as a workflow of the library can hold. */
+const SEEN_TASKS = Type.Array(strict({ task: Id, revision: Expected }), { minItems: 1, maxItems: 100 });
+const TASK_IDS = Type.Array(Id, { minItems: 1, maxItems: 100 });
 const Picked = Type.Array(Text, { minItems: 1, maxItems: 1000 });
 const FROM = { cwd: Text, attempt: Type.Optional(Id) };
 /** What a release can say is Studio's to check. */
@@ -147,11 +151,18 @@ const REQUESTS = {
     strict({ ...FROM, action: Type.Literal("file"), path: Text, last: Type.Optional(strict({ resource: Key, version: Type.String({ minLength: 1, maxLength: 256 }), path: Text })) }),
     strict({ ...FROM, action: Type.Literal("publish"), paths: Picked, also: Type.Array(Text, { maxItems: 1000 }), resource: Id, library: Type.Union([Id, Type.Null()]), isNew: Type.Boolean(), words: KEEP_WORDS, entries: Entries, basis: Digest, within: Type.Optional(Type.String({ maxLength: 1024 })) }),
   ])),
+  workflow: Compile(Type.Union([
+    strict({ cwd: Text, action: Type.Literal("look"), tasks: TASK_IDS, resource: Type.Optional(Type.Union([Key, Type.Null()])) }), strict({ cwd: Text, action: Type.Literal("read"), resource: Key, version: Type.String({ minLength: 1, maxLength: 256 }) }),
+    strict({
+      cwd: Text, action: Type.Literal("publish"), tasks: TASK_IDS, target: Type.Union([Key, Type.Null()]), resource: Id, tree: Digest, basis: Digest, leaveOut: Type.Boolean(),
+      words: strict({ name: Type.String({ maxLength: 256 }), description: Type.String({ maxLength: 4096 }), version: Type.String({ maxLength: 256 }) }),
+    }),
+  ])),
   tasks: Compile(Type.Union([
     task("list", {}), task("task", { task: Id }), task("changes", { attempt: Id, path: Type.Optional(Text) }), task("output", { attempt: Id, criterion: Id }), task("merge", { attempt: Id }),
-    task("plan", { task: Id, revision: Expected, model: Text }), task("upgrade", { apply: Type.Boolean() }),
+    task("plan", { tasks: SEEN_TASKS, model: Text }), task("upgrade", { apply: Type.Boolean() }),
     order("write", { task: Id, revision: Type.Union([Expected, Type.Null()]), content: Type.Unsafe<Extract<TaskOrder, { action: "write" }>["content"]>(Type.Record(Type.String({ maxLength: 32 }), Type.Unknown())), origin: Type.Optional(strict({ session: HostId, entry: Type.Union([HostId, Type.Null()]) })) }),
-    order("start", { task: Id, revision: Expected, model: Text, digest: Digest }),
+    order("start", { tasks: SEEN_TASKS, model: Text, digest: Digest }), order("use", { resource: Key, version: Type.String({ minLength: 1, maxLength: 256 }) }),
     order("answer", { question: Id, digest: Digest, answer: Type.Union([Type.Literal("once"), Type.Literal("run"), Type.Literal("no")]), note: Said }),
     order("judge", { attempt: Id, digest: Digest, criterion: Id, isPassed: Type.Boolean(), note: Said }),
     order("check", { attempt: Id, digest: Digest, revision: Expected, criterion: Id }), order("stopCheck", { attempt: Id }), order("accept", { attempt: Id, digest: Digest, revision: Expected }),
@@ -541,6 +552,18 @@ export async function studioKeep(settings: StudioSettings, body: unknown, signal
   const { state, place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
   if (keep.attempt !== undefined && state === "elsewhere") throw elsewhere();
   return { body: await askStudioTasks({ keep, studioRoot, projectId, root: at }, undefined, keep.action === "publish" ? undefined : signal) };
+}
+
+/**
+ * Tasks of the project in this folder as a workflow of the library, and what
+ * one holds (M6-ADR-0079). It is done beside the server, as what goes from the
+ * project into the library: publishing goes on, and may be sent again.
+ */
+export async function studioWorkflow(settings: StudioSettings, body: unknown, signal: AbortSignal): Promise<StudioAnswer> {
+  const { cwd, ...set } = parse(REQUESTS.workflow, body) as (SetQuery | SetOrder) & { cwd: string };
+  const { state, place: { studioRoot, projectId, at } } = await openProject(settings, cwd);
+  if (set.action !== "read" && state === "elsewhere") throw elsewhere();
+  return { body: await askStudioTasks({ set, studioRoot, projectId, root: at }, undefined, set.action === "publish" ? undefined : signal) };
 }
 
 // The whole Studio

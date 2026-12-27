@@ -39,7 +39,8 @@ export interface KeepDone { status: "published" | "unchanged"; resource: string;
 
 export const isKeepRequest = (request: object): request is KeepRequest => "keep" in request;
 
-const own = (root: string): OwnWords => {
+/** What would tell where something came from. */
+export const own = (root: string): OwnWords => {
   let user = "";
   try { user = userInfo().username; } catch { /* This system does not name it. */ }
   return { paths: [homedir(), root], user };

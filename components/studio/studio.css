@@ -458,6 +458,26 @@ button.studio-part-row:hover { background: var(--bg-hover); }
 .studio-gate-template { width: 280px; max-width: 100%; align-items: center; }
 .studio-release-head > .studio-under-row { flex-basis: 100%; padding: 0; }
 
+/* Several tasks at once, and workflows (M6-ADR-0079): their order by a number, and no line drawn between them. */
+.studio-list > .studio-row > .studio-tick { margin-inline: -6px -4px; }
+.studio-flow-line { display: flex; align-items: center; gap: 4px; min-height: var(--studio-target); }
+.studio-flow-line > p { flex: 1; min-width: 0; margin: 0 4px; font-variant-numeric: tabular-nums; }
+.studio-flow > .studio-confirm { margin-top: 8px; }
+.studio-steps { display: flex; flex-direction: column; gap: 10px; width: 100%; margin: 0; padding: 0; list-style: none; }
+.studio-steps > li { display: flex; gap: 10px; }
+.studio-step-number { flex-shrink: 0; min-width: 14px; color: var(--text-dim); font-size: 12px; font-variant-numeric: tabular-nums; line-height: var(--studio-target); text-align: end; }
+.studio-step { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+.studio-step > p { margin: 0; }
+.studio-step-line { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: var(--studio-target); }
+.studio-step-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.studio-step-title .studio-fold-head { color: var(--text); font-size: 13px; }
+.studio-step-commands { width: 100%; }
+.studio-step-commands + .studio-step-commands { margin-top: 12px; }
+.studio-step-commands > p { margin: 0 0 6px; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.studio-section > .studio-warned { margin-top: 12px; }
+.studio-workflow-use { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.studio-tick-line { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
+
 @media (max-width: 640px), (pointer: coarse) {
   textarea.studio-input.is-wide { min-height: 44px; padding-block: 10px; }
   textarea.studio-input.is-tall { min-height: 116px; }

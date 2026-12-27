@@ -18,7 +18,7 @@ import type { SelectionState } from "./useSelection";
 // (StudioBundleForm.tsx).
 
 /** Names inside a sentence, each with a direction of its own. */
-const namesText = (names: readonly string[]): string => someNames(names.map((name) => `\u2068${name}\u2069`));
+export const namesText = (names: readonly string[]): string => someNames(names.map((name) => `\u2068${name}\u2069`));
 export const neededText = (names: readonly string[], t: Translate): string => t("studio.select.for", { names: namesText(names) });
 /** What people call them: as Studio says, else as it was when it was chosen. */
 const namesIn = ({ trial, chosen }: SelectionState): ReadonlyMap<string, string> => new Map([...[...chosen].map(([key, { name }]) => [key, name] as const), ...Object.entries(trial?.names ?? {})]);

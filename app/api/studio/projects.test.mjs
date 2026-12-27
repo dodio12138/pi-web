@@ -23,8 +23,8 @@ test("ACTUAL ST-501, A01: what is counted for each project is what it shows itse
   const id = createId("task");
   await order("write", { task: id, revision: null, content: content({ criteria: [content().criteria[1]] }) });
   assert.deepEqual((await counts()).get(projects.a), { id: projects.a, ...nothing }, "what can begin does not wait");
-  const { digest } = await ask("plan", { task: id, revision: 1, model: "stub/one" });
-  await order("start", { task: id, revision: 1, model: "stub/one", digest });
+  const { digest } = await ask("plan", { tasks: [{ task: id, revision: 1 }], model: "stub/one" });
+  await order("start", { tasks: [{ task: id, revision: 1 }], model: "stub/one", digest });
   const asking = await seen(id, "asking");
   const { waits, project } = await ask("list");
   const all = await counts();

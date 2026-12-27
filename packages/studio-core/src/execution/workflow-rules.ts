@@ -259,5 +259,7 @@ export function stateOfWorkflow({ isCancelled, isCancelling, isPaused, isDriven 
   return has("eligible", "running") ? "idle" : has("needsLook") ? "needsLook" : "waiting";
 }
 export const isOver = (state: WorkflowState) => ["done", "stopped", "cancelled"].includes(state);
+/** Whether anything of it can still come in this workflow. What is stopped there stays so. */
+export const isGoingOn = ({ state }: Pick<StepStanding, "state">) => state !== "done" && state !== "stopped";
 /** What the person has to do something about. */
 export const waitsForPerson = ({ state, why }: Pick<StepStanding, "state" | "why">) => ["waiting", "needsLook", "failed"].includes(state) || why === "answer";

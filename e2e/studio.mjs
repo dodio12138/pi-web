@@ -20,6 +20,7 @@ import { projectsPath } from "./studio-projects.mjs";
 import { selectFolders, selectPath } from "./studio-select.mjs";
 import { shotFolders, studioShots } from "./studio-shots.mjs";
 import { emptyFolder, tasksModel, tasksPath } from "./studio-tasks.mjs";
+import { workflowFolders, workflowsPath } from "./studio-workflows.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -50,6 +51,7 @@ try {
   const folders = libraryFolders(place, agentDir);
   const choosing = selectFolders(place, agentDir);
   const kits = bundleFolders(place, agentDir);
+  const flows = workflowFolders(place, agentDir);
   forShots = shotFolders(place, agentDir);
   const chatFile = writeSession(agentDir, "long", game, longChat());
   const chatBytes = readFileSync(chatFile);
@@ -373,6 +375,7 @@ try {
   await libraryPath({ page, base, place, studioRoot, folders, tabTo, browser });
   await selectPath({ page, base, place, studioRoot, folders: choosing, tabTo, browser });
   await bundlesPath({ page, base, place, studioRoot, folders: kits, tabTo, browser });
+  await workflowsPath({ page, base, folders: flows, tabTo, browser });
   await backupPath({ page, base, place, studioRoot, tabTo, browser });
   await page.goto(`${base}/?session=long`);
   await toggle("project").click();

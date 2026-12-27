@@ -20,7 +20,7 @@ import { type CurrentTask, inOrder } from "#execution/task-rules.ts";
 import { type ListedTask, listed } from "#execution/tasks.ts";
 import { type Looker, type Workflow, workflowIn } from "#execution/workflows.ts";
 import { lookerIn, startedAttempts, workflowRecords } from "#execution/workflow-records.ts";
-import type { StepStanding } from "#execution/workflow-rules.ts";
+import { type StepStanding, isGoingOn } from "#execution/workflow-rules.ts";
 
 export interface TaskStanding {
   task: ListedTask;
@@ -47,7 +47,7 @@ export interface TaskStanding {
     isStopping: boolean;
   };
   /** The newest workflow that it is in, with its own steps only. */
-  workflow: null | (Pick<Workflow, "workflowId" | "state" | "startedAt" | "model" | "driver"> & { steps: StepStanding[]; /** How many tasks it has. */ tasks: number; /** Whether it is about the task as it says now. */ isCurrent: boolean });
+  workflow: null | (Pick<Workflow, "workflowId" | "state" | "startedAt" | "model" | "driver"> & { steps: StepStanding[]; /** How many tasks it has, and at how many of them something can still come. */ tasks: number; left: number; /** Whether it is about the task as it says now. */ isCurrent: boolean });
   /** Only while its work waits for the review. */
   review: null | { hasResult: boolean; changes: number; standings: { criterionId: string; kind: CriterionStanding["criterion"]["kind"]; state: CriterionStanding["state"] }[]; obstacles: NotAcceptable[] };
 }
@@ -101,7 +101,7 @@ function workflowsIn(handle: ReadHandle, looker: Looker, projectId: StudioId<"pr
     if (own.length === 0) continue;
     const { workflowId, state, startedAt, model, driver, steps } = workflowIn(looker, record);
     for (const { taskId, revision } of own) {
-      found.set(taskId, { workflowId, state, startedAt, model, driver, steps: steps.filter((step) => step.taskId === taskId), tasks: record.content.tasks.length, isCurrent: revision === tasks.get(taskId)!.revision });
+      found.set(taskId, { workflowId, state, startedAt, model, driver, steps: steps.filter((step) => step.taskId === taskId), tasks: record.content.tasks.length, left: new Set(steps.filter(isGoingOn).map((step) => step.taskId)).size, isCurrent: revision === tasks.get(taskId)!.revision });
     }
   }
   return found;

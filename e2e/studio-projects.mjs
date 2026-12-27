@@ -18,7 +18,7 @@ export async function beginTask(base, cwd, title) {
     return answer;
   };
   const task = `task_${crypto.randomUUID()}`;
-  const start = { task, revision: 1, model: "stub/one" };
+  const start = { tasks: [{ task, revision: 1 }], model: "stub/one" };
   await ask({ action: "write", request: crypto.randomUUID(), task, revision: null, content: { title, objective: title, allowedChanges: ["./"], limits: { attempts: 2, minutes: 60, tokens: 1_000_000 }, criteria: [{ criterionId: "look", kind: "manual", description: "灯亮着" }] } });
   const { digest, why } = await ask({ action: "plan", ...start });
   assert.ok(digest, `it can begin: ${why}`);

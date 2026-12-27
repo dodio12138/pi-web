@@ -17,6 +17,10 @@ const PLANS = [
   [/friendlier/, [write("hello.txt", "Good morning!\n"), DONE]],
   [/greeting/, [run("curl http://127.0.0.1:9/words"), write("hello.txt", "Hey.\n"), DONE]],
   [/lantern/, [run("echo lit"), write("lantern.txt", "lit\n"), DONE]],
+  // Several at once (studio-workflows.mjs).
+  [/Paint the pier/, [write("pier.txt", "red\n"), DONE]],
+  [/Hang the nets/, [write("nets.txt", "up\n"), DONE]],
+  [/Ring the buoy/, [write("buoy.txt", "ding\n"), DONE]],
   // For the pictures: one that asks, and one that goes on and on.
   [/灯油/, [run("npm publish 灯油"), DONE]],
   [/潮水/, [{ hang: true }]],
