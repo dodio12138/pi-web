@@ -16,6 +16,13 @@ export async function firstPath({ page, base, place, agentDir, lamp, chat, tabTo
   await createProject({ studioRoot: another, root: dock, name: "dock" });
   shell(`git worktree add --quiet -b side "${side}"`, lamp);
   for (const [id, cwd] of Object.entries({ dock, side, pier })) writeSession(agentDir, id, cwd);
+  // Written from outside, and Pi Web keeps what it knows of the chats for a moment: until then it allows none of these folders.
+  for (const deadline = Date.now() + 60_000; ;) {
+    const found = await Promise.all([dock, side, pier].map((cwd) => fetch(`${base}/api/studio/project?${new URLSearchParams({ cwd })}`).then(({ status }) => status)));
+    if (!found.includes(403)) break;
+    assert.ok(Date.now() < deadline, `not allowed: ${found}`);
+    await page.waitForTimeout(500);
+  }
 
   const { panel, button, said, view, isNamed, next } = studioOf(page);
   const press = async (locator, key = "Enter") => { await locator.waitFor(); await tabTo(locator); await page.keyboard.press(key); };
