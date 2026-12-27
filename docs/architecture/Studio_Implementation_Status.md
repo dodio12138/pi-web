@@ -26,7 +26,7 @@
 
 M0 的逐项状态、命令与证据见 [m0/status.md](m0/status.md)。M0 和 M1 的 Linux CI 都已通过；Windows 与真实模型 **NOT RUN**。
 
-**下一动作**：M5 的 ST-504，对话和任务接起来（[m5/status.md](m5/status.md)）。每次恢复先核查实际 git 状态。
+**下一动作**：M5 的 ST-502，从头走一遍（[m5/status.md](m5/status.md)）。每次恢复先核查实际 git 状态。
 
 ## 每次 checkpoint 更新模板
 

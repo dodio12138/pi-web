@@ -1,6 +1,6 @@
 # M5-ADR-0075 所有项目
 
-- 状态：Proposed
+- 状态：Accepted
 - 日期：2026-12-27
 - 适用版本：Studio V1.0 / M5，ST-501；`execution.sqlite` 仍是第 7 版，协议不变
 
