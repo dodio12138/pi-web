@@ -4,7 +4,7 @@ import { linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertRelativePath, assertSupportedPlatform, foldPath, pathSetIssues, readFileInsideRoot, relativePathProblem, resolveInsideRoot } from "../src/index.ts";
+import { assertRelativePath, assertSupportedPlatform, foldPath, pathBelow, pathSetIssues, readFileInsideRoot, relativePathProblem, resolveInsideRoot } from "../src/index.ts";
 import { assertCode, assertCodeAsync } from "./helpers.mjs";
 import { patchFs } from "./support/fs-faults.mjs";
 
@@ -13,6 +13,11 @@ test("M0-P04: ordinary paths pass", () => {
     "a", "SKILL.md", "assets/studio/pixel", ".gitignore", "a/.hidden", "..a", "a..b", "...x", "中文/说明 1.md", "emoji-🎮/👨‍👩‍👧.png", "é.txt", "می\u200cخواهم.txt", "שלום/مرحبا.md", "console", "com10", "COM", "nul1",
     "auxiliary/con-fig", " leading", "a b", "~", "-rf", "%2e%2e/x", "a".repeat(255), "a'b", "a&b;c", "$HOME",
   ]) assert.equal(relativePathProblem(path), null, path);
+});
+
+test("a path is named below its folder, and nothing is when it is not below", () => {
+  for (const [given, name] of [["a/b.txt", "a/b.txt"], ["./a/../c", "c"], ["/work/game/src/x.gd", "src/x.gd"], ["..a/b", "..a/b"]]) assert.equal(pathBelow("/work/game", given), name, given);
+  for (const given of ["", ".", "/work/game", "..", "../other/x", "/work/game-2/x", "/etc/hosts", "a/../../x"]) assert.equal(pathBelow("/work/game", given), null, given);
 });
 
 test("M0-P04: unsafe or unportable paths are refused with a reason", () => {

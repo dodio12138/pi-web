@@ -5,7 +5,7 @@
 
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StudioError, invalid } from "#protocol/errors.ts";
 import { assertRelativePath } from "#protocol/path.ts";
 
@@ -36,6 +36,12 @@ async function statOrNull(path: string): Promise<BigIntStats | null> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw notFound(error);
   }
+}
+
+/** What a path is called below `root`, to be shown: null for the root and for what is not below it. Names only, nothing is looked up, so it grants nothing. */
+export function pathBelow(root: string, path: string): string | null {
+  const below = relative(root, resolve(root, path));
+  return below === "" || below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below) ? null : below;
 }
 
 /**

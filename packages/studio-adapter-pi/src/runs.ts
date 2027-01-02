@@ -7,12 +7,11 @@
 // a command but the gate's hands. The person's models and credentials are Pi's own matter, and
 // are read by Pi alone.
 
-import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   type AgentSession, ModelRuntime, type ResourceLoader, SessionManager, SettingsManager, type ToolDefinition, VERSION, createAgentSession, createEditToolDefinition, createExtensionRuntime, createFindToolDefinition, createLsToolDefinition,
   createReadToolDefinition, createWriteToolDefinition, defineTool, getAgentDir, loadSkills, truncateHead, truncateLine, truncateTail,
 } from "@earendil-works/pi-coding-agent";
-import { StudioError, type AgentAction, type AgentCommand, type Gate, type Hands, type RunSession, type RunHost, type RunModel, type RunOptions } from "#core";
+import { StudioError, pathBelow, type AgentAction, type AgentCommand, type Gate, type Hands, type RunSession, type RunHost, type RunModel, type RunOptions } from "#core";
 import { piHostProfile } from "#adapter/capabilities.ts";
 
 /** What each tool does. One that is not here does not exist in a run. */
@@ -133,12 +132,10 @@ async function modelOf(name: string) {
 
 const SOURCES: Record<string, string> = { stored: "Pi's own store", environment: "an environment variable", runtime: "this process", models_json_key: "Pi's models.json", models_json_command: "a command in Pi's models.json" };
 
-/** Which file a call was about, below the project's folder: it is told only of calls that the gate has let through. */
+/** Which file a call was about: it is told only of calls that the gate has let through. */
 function pathOf(folder: string, given: unknown): string | null {
   const path = (given as { path?: unknown } | null)?.path;
-  if (typeof path !== "string") return null;
-  const below = relative(folder, resolve(folder, path));
-  return below === "" || below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below) ? null : below;
+  return typeof path === "string" ? pathBelow(folder, path) : null;
 }
 
 const bytesOf = (value: unknown) => new TextEncoder().encode(JSON.stringify(value) ?? "").byteLength;
