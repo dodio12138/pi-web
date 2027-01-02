@@ -96,7 +96,7 @@ export interface TaskRow {
   /** All that there were, by their IDs. The folder of a run is named after its attempt. */
   attempts: string[];
   /** The last attempt. `since`: when it began. `end`: how it ended. */
-  attempt: null | { id: string; number: number; since: string | null; end: { outcome: RunOutcome | null; reason: string | null } | null; use: { minutes: number; ofMinutes: number; tokens: number; ofTokens: number; /** Requests of which nobody knows what they used. */ unknown: number } };
+  attempt: null | { id: string; number: number; since: string | null; end: { outcome: RunOutcome | null; reason: string | null } | null; use: { minutes: number; ofMinutes: number; tokens: number; ofTokens: number; /** Requests of which nobody knows what they used. */ unknown: number }; /** At work: what it did last, or the command that is running, and since when it waits for the model. */ step: { tool: string; what: string | null; at: string } | null; askedAt: string | null };
   /** The person has had a check run once more, by itself, and its end is not known yet. */
   isChecked: boolean;
   /** What one more attempt may use. */
@@ -266,6 +266,7 @@ function rowsOf({ tasks, approvals }: Overview): TaskRow[] {
       attempt: attempt && {
         id: attempt.attemptId, number: attempt.number, since: attempt.startedAt, end: attempt.endedAt === null ? null : { outcome: attempt.outcome, reason: attempt.reason },
         use: { minutes: attempt.startedAt === null ? 0 : Math.max(0, until - Date.parse(attempt.startedAt) - attempt.waitedMs) / 60_000, ofMinutes: attempt.minutes, tokens: attempt.requests.tokens, ofTokens: attempt.tokens, unknown: attempt.requests.unknown },
+        step: attempt.step && { ...attempt.step, what: attempt.step.what && seenName(attempt.step.what) }, askedAt: attempt.askedAt,
       },
       workflow: isOver ? null : { id: workflow!.workflowId, model: workflow!.model, tasks: workflow!.tasks, left: workflow!.left, isPaused: workflow!.state === "paused", merge: workflow!.steps.flatMap(({ halt }) => (halt?.why === "unmerged" ? halt.about.flatMap(({ commit }) => (commit ? mergeOf(commit) : [])) : [])) },
       result: review && review.hasResult ? { changes: review.changes, standings: review.standings, obstacles: review.obstacles } : null,

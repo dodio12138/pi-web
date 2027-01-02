@@ -7,6 +7,7 @@
 // a command but the gate's hands. The person's models and credentials are Pi's own matter, and
 // are read by Pi alone.
 
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   type AgentSession, ModelRuntime, type ResourceLoader, SessionManager, SettingsManager, type ToolDefinition, VERSION, createAgentSession, createEditToolDefinition, createExtensionRuntime, createFindToolDefinition, createLsToolDefinition,
   createReadToolDefinition, createWriteToolDefinition, defineTool, getAgentDir, loadSkills, truncateHead, truncateLine, truncateTail,
@@ -132,6 +133,14 @@ async function modelOf(name: string) {
 
 const SOURCES: Record<string, string> = { stored: "Pi's own store", environment: "an environment variable", runtime: "this process", models_json_key: "Pi's models.json", models_json_command: "a command in Pi's models.json" };
 
+/** Which file a call was about, below the project's folder: it is told only of calls that the gate has let through. */
+function pathOf(folder: string, given: unknown): string | null {
+  const path = (given as { path?: unknown } | null)?.path;
+  if (typeof path !== "string") return null;
+  const below = relative(folder, resolve(folder, path));
+  return below === "" || below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below) ? null : below;
+}
+
 const bytesOf = (value: unknown) => new TextEncoder().encode(JSON.stringify(value) ?? "").byteLength;
 
 async function open({ model: name, folder, title, link, instructions, skills: skillPaths, gate, beforeRequest, onEvent }: RunOptions): Promise<RunSession> {
@@ -168,6 +177,8 @@ async function open({ model: name, folder, title, link, instructions, skills: sk
   };
 
   let seen = manager.getEntries().length;
+  /** Of the calls whose result is not there yet. */
+  const paths = new Map<string, string>();
   /** What stands in the session now, by its IDs there. */
   const tellNew = () => {
     const entries = manager.getEntries();
@@ -176,7 +187,15 @@ async function open({ model: name, folder, title, link, instructions, skills: sk
       if (entry.type === "compaction") onEvent({ ...told, type: "context.compacted" });
       if (entry.type !== "message") continue;
       const { message } = entry;
-      if (message.role === "toolResult") onEvent({ ...told, type: message.isError ? "tool.failed" : "tool.completed", payload: { tool: message.toolName } });
+      if (message.role === "assistant") for (const part of message.content) {
+        const path = part.type === "toolCall" ? pathOf(folder, part.arguments) : null;
+        if (part.type === "toolCall" && path !== null) paths.set(part.id, path);
+      }
+      if (message.role === "toolResult") {
+        const path = paths.get(message.toolCallId);
+        paths.delete(message.toolCallId);
+        onEvent({ ...told, type: message.isError ? "tool.failed" : "tool.completed", payload: { tool: message.toolName, ...(path !== undefined && !message.isError ? { path } : {}) } });
+      }
       else if (message.role === "user" || message.role === "assistant") onEvent({ ...told, type: "message.completed", payload: { role: message.role } });
     }
     seen = entries.length;

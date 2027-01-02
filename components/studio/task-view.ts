@@ -36,6 +36,12 @@ const STUCK: Record<string, MessageKey> = {
 };
 const LACKS: Record<string, MessageKey> = { scope: "studio.task.lacks.scope", criterion: "studio.task.lacks.criterion", limits: "studio.task.lacks.limits", room: "studio.task.lacks.room" };
 
+const STEPS: Record<string, MessageKey> = {
+  read: "studio.task.step.read", ls: "studio.task.step.search", find: "studio.task.step.search", grep: "studio.task.step.search", edit: "studio.task.step.write", write: "studio.task.step.write", bash: "studio.task.step.run",
+};
+/** What a tool does, in a word. */
+export const stepWord = (tool: string, t: Translate): string => (Object.hasOwn(STEPS, tool) ? t(STEPS[tool]) : tool);
+
 /** Why a result needs a closer look than any other, or null. */
 export function flawOf({ result }: Pick<TaskRow, "result">): "outside" | "failed" | "couldNotRun" | null {
   const why = result && obstacleOf(result.standings, result.obstacles)?.why;

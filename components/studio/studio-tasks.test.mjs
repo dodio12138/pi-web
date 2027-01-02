@@ -159,6 +159,14 @@ test("ST-407: at work it says since when and how much is used, and that not all 
   const known = row("working");
   assert.match(page(known), /Pi is at work .*12 min of 60 min Tokens 42k of 3\.0M/);
   assert.match(page({ ...known, attempt: { ...known.attempt, use: { ...known.attempt.use, unknown: 1 } } }), /42k \+ \? of 3\.0M/);
+  // What it did last, and when: without that, long work looks like none.
+  const doing = (step, askedAt = null) => page({ ...known, attempt: { ...known.attempt, step, askedAt } });
+  const at = new Date(Date.now() - 3 * 60_000).toISOString();
+  assert.match(doing({ tool: "edit", what: "game/x.gd", at }, at), /Write game\/x\.gd 3\S* min\S* ago Waiting for the model Time/);
+  assert.match(doing({ tool: "bash", what: "npm test", at }), /Run npm test 3\S* min\S* ago Time/);
+  assert.match(doing({ tool: "grep", what: null, at }), /Search 3\S* min\S* ago Time/);
+  assert.match(doing(null, at), /Waiting for the model 3\S* min\S* ago Time/);
+  assert.doesNotMatch(doing(null), /Waiting|Write/);
   assert.match(page(row("stopUnknown", { waits: true })), /Not known whether it has stopped/);
   // The line comes whole from the server, and stands there only as long as the task is stuck.
   const now = (one, command) => text(render(h(Now, { row: one, detail: { command, content: { dependencies: [] } }, orders, isAsked: false, onStop: noop })));

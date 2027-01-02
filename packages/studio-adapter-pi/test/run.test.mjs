@@ -148,6 +148,7 @@ test("ACTUAL ST-403, RT04: a model that tries every tool with every path gets re
   const refused = run.events.filter(({ type }) => type === "studio.run/refused");
   assert.deepEqual([...new Set(refused.map(({ payload }) => payload.rule))].sort(), ["command.unreadable", "file.git", "file.notAllowed", "file.secret", "file.studio", "path.name", "path.notReadable", "path.outside", "tool.unknown"]);
   assert.ok(!JSON.stringify(run.events).includes("secret.txt"));
+  assert.ok(run.events.every(({ type, payload }) => payload.path === undefined || (type === "tool.completed" && !/^(\/|\.\.|~)/.test(payload.path))), "only of what was let through, and below the project");
 });
 
 test("ACTUAL ST-403: every request is counted, also a repeated one and a summary; a server that fails is said to have failed", { timeout: 170_000 }, async (t) => {
@@ -292,6 +293,8 @@ test("ACTUAL ST-404, RT03: Pi runs a check at once, waits for a person before an
   assert.match(await answer("--no", "--note", "work without it"), /it uses the network, or may/);
   const { run } = await ended(attempt.attemptId);
   assert.deepEqual([run.outcome, run.commands.map(({ state, rule }) => [state, rule])], ["finished", [["ended", "check"], ["ended", "notACheck"], ["denied", "marked"]]]);
+  // Which file it was goes into the ledger, and nothing of what is in it.
+  assert.deepEqual(run.events.filter(({ type, payload }) => payload.tool && type.startsWith("tool.")).map(({ payload }) => payload), [{ tool: "write", path: "src/a.txt" }, { tool: "bash" }, { tool: "bash" }, { tool: "bash" }]);
   const [, check, shell, denied] = toolAnswers(requests.at(-1));
   assert.match(check, /^two\n[\s\S]*Exit code 4$/);
   assert.match(shell, /^hello\n/);

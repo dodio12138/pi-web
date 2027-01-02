@@ -184,6 +184,14 @@ export function decide(operation: Operation, { criteria, allowed }: { criteria: 
   return allowed.has(operationDigest(operation)) ? { decision: "allow", rule: "allowedForRun", marks } : { decision: "ask", rule: "notACheck", marks };
 }
 
+/** Which command it is, for a place that only mentions it: its program and what follows, up to an option or anything that could hold more than a name. Null when there is nothing so plain. */
+export function firstWords(text: string): string | null {
+  const given = text.split("\n", 1)[0].replace(/^\s*(?:\w+=\S*\s+)*/, "").split(/\s+/, 3);
+  const end = given.findIndex((word, index) => !/^[\w.@/+][\w.@/+-]*$/.test(word) || (index > 0 && word.length > 32));
+  const [program, ...rest] = end < 0 ? given : given.slice(0, end);
+  return program ? [program.slice(program.lastIndexOf("/") + 1), ...rest].join(" ").slice(0, 100) || null : null;
+}
+
 /** What a person can tell apart at a glance: ASCII, and the letters of East Asia. Any other letter may pass for one of these. */
 const PLAIN = /^[\x20-\x7e\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}、。「」]$/u;
 export interface ShownText { lines: string[]; /** Characters that are shown by their number. */ unusual: number }

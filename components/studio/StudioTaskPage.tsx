@@ -14,7 +14,7 @@ import { FirstTasks, FromPassage, FromWorkflow, RunChats, lacksChat, type OpenCh
 import { TaskWords } from "./StudioTaskWords";
 import { asClientError, taskApi, type ClientError, type TaskDetail, type TaskMerge, type TaskQuestion, type TaskRow } from "./studio-client";
 import { keepWritten, writtenFor } from "./task-form";
-import { amountsText, changeKey, endText, hasWork, isStopped, momentText, obstacleText, timeText, tokenText, toneOf } from "./task-view";
+import { amountsText, changeKey, endText, hasWork, isStopped, momentText, obstacleText, stepWord, timeText, tokenText, toneOf } from "./task-view";
 
 // One task: how it stands and what there is to do about it first, then what was
 // made, and what was agreed to at the end (M4-ADR-0067).
@@ -137,6 +137,7 @@ export function Now({ row, detail, orders, isAsked, onStop, children }: { row: T
         {row.isChecked && attempt && <span className="studio-now-end"><OrderButton orders={orders} name="stopCheck" size="small" focus="stop" onPress={() => void orders.give("stopCheck", { action: "stopCheck", attempt: attempt.id })}>{t("studio.task.stop")}</OrderButton></span>}
         {isRunning && !row.isChecked && workflow && !isAsked && <span className="studio-now-end"><ConfigButton size="small" data-studio-focus="stop" onClick={() => onStop(true)}>{t("studio.task.stop")}</ConfigButton></span>}
       </div>
+      {moment === "working" && attempt && <Step attempt={attempt} />}
       {moment === "working" && attempt?.since && (
         <div className="studio-uses">
           <Use label={t("studio.task.time")} used={attempt.use.minutes} max={attempt.use.ofMinutes} text={t("studio.task.of", { used: timeText(attempt.use.minutes, locale), max: timeText(attempt.use.ofMinutes, locale) })} />
@@ -151,6 +152,21 @@ export function Now({ row, detail, orders, isAsked, onStop, children }: { row: T
       {command && <div className="studio-aside"><p>{t("studio.task.commandLine")}</p><CopyLine text={command} /></div>}
       {children}
     </section>
+  );
+}
+
+/** What it did last and how long ago, so that long work can be told from none. */
+function Step({ attempt: { step, askedAt } }: { attempt: NonNullable<TaskRow["attempt"]> }) {
+  const { t, locale } = useI18n();
+  const at = step?.at ?? askedAt;
+  if (!at) return null;
+  const waits = askedAt && <span>{t("studio.task.step.waits")}</span>;
+  return (
+    <p className="studio-aside">
+      {step ? <span><bdi>{stepWord(step.tool, t)}</bdi>{step.what && <> <code className="studio-inline-code" dir="ltr">{step.what}</code></>}</span> : waits}
+      <time dateTime={at} title={new Date(at).toLocaleString(locale)}>{formatRelativeTime(at, locale)}</time>
+      {step && waits}
+    </p>
   );
 }
 

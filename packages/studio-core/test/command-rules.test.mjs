@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { COMMAND_POLICY, COMMAND_POLICY_DIGEST, MARKS, argumentsOf, commandEnvironment, decide, marksOf, operationDigest, operationOf, shownText, textOf, wordsOf } from "../src/execution/command-rules.ts";
+import { COMMAND_POLICY, COMMAND_POLICY_DIGEST, MARKS, argumentsOf, commandEnvironment, decide, firstWords, marksOf, operationDigest, operationOf, shownText, textOf, wordsOf } from "../src/execution/command-rules.ts";
 import { SEED, seededRandom } from "./support/random.mjs";
 
 const criterion = (run, more = {}) => ({ criterionId: "c", kind: "command", description: "d", run, timeoutSeconds: 60, ...more });
@@ -121,6 +121,11 @@ test("ST-404: words come out of a shell as they went in, and a text that is show
     assert.equal(shown.get(lines) ?? text, text, `seed ${SEED}`);
     shown.set(lines, text);
   }
+});
+
+test("U-15: of a command that is only mentioned no more is said than which one it is", () => {
+  const cases = { "npm run build -- --token abc": "npm run build", "godot --headless --path game": "godot", "/opt/my tools/x": "my tools/x", "/usr/bin/git status": "git status", "TOKEN=abc A='b c' npm test": null, "TOKEN=abc npm test": "npm test", "curl https://a/?key=b": "curl", "node\nx": "node", "mysql -psecret": "mysql", "echo sk_abcdefghijklmnopqrstuvwxyz0123456789": "echo", "'x y' z": null, "$(x)": null, "ｎpm test": null, "a b c d": "a b c" };
+  for (const [text, words] of Object.entries(cases)) assert.equal(firstWords(text), words, text);
 });
 
 test("ST-404: a command gets the few variables that are named, whatever else there is, and no folder that moves with it", () => {

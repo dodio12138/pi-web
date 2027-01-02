@@ -4,7 +4,8 @@ import { copyFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { executionDatabase, previewRun, upgradeTasks } from "../src/execution/index.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { executionDatabase, previewRun, readOverview, upgradeTasks } from "../src/execution/index.ts";
 import { estimatedTokens, minutesOf } from "../src/execution/attempt-rules.ts";
 import { requestsOf, tellEvents } from "../src/execution/runs.ts";
 import { defineDatabase, migrateDatabase } from "../src/storage/index.ts";
@@ -12,7 +13,7 @@ import { attemptSetting } from "./support/attempts.mjs";
 import { rawDatabase } from "./support/contexts.mjs";
 import { fakeHost } from "./support/fake-host.mjs";
 import { SEED, seededRandom } from "./support/random.mjs";
-import { MARK } from "./support/tasks.mjs";
+import { MARK, criterion } from "./support/tasks.mjs";
 
 const BIG = { limits: { attempts: 50, minutes: 5000, tokens: 5_000_000 } };
 const limitsOf = ({ limits }) => limits.map(({ state, used }) => used ?? state);
@@ -105,6 +106,29 @@ test("ST-403: at a limit nothing more is sent, and what nobody knows is not 0", 
     }
   }));
   assert.deepEqual([estimatedTokens(0), estimatedTokens(1), estimatedTokens(4), minutesOf(1), minutesOf(89_000), minutesOf(91_000)], [0, 1, 2, 1, 1, 2]);
+});
+
+test("U-15: at work an overview says the last thing that was done and since when the model is asked, and keeps no more than names", { timeout: 60_000 }, async (t) => {
+  const { studioRoot, projects, ready, claim, runHere } = await attemptSetting(t);
+  const { attempt } = await claim(await ready({ ...BIG, criteria: [criterion({ run: ["node", "-e", "setTimeout(() => {}, 1500)"] })] }));
+  const now = async () => (await readOverview({ studioRoot, projectId: projects.a })).tasks[0].attempt;
+  const until = async (is) => { for (let tries = 0; ; tries += 1) { const found = await now(); if (is(found)) return found; assert.ok(tries < 500, JSON.stringify(found)); await delay(20); } };
+  const ending = new AbortController();
+  const at = new Date().toISOString();
+  const told = (key, payload, type = "tool.completed") => ["tell", { key, type, occurredAt: at, payload }];
+  const ran = runHere(attempt, [
+    ["ask"], told("t1", { tool: "write", path: "src/a b.gd" }), ["wait", 300], ["run", "node -e 'setTimeout(() => {}, 1500)'"], told("t2", { tool: "bash" }), ["ask", { never: true }],
+  ], { signal: ending.signal });
+  const wrote = await until(({ step }) => step !== null);
+  assert.deepEqual([wrote.step, wrote.askedAt], [{ tool: "write", what: "src/a b.gd", at }, null]);
+  const runs = await until(({ step }) => step.tool === "bash");
+  assert.deepEqual([runs.step.what, runs.askedAt], ["node", null], "no more of a command than its first words");
+  const asks = await until(({ askedAt }) => askedAt !== null);
+  assert.deepEqual([asks.step.tool, asks.step.what, Date.parse(asks.step.at) >= Date.parse(runs.step.at) + 1000, Date.parse(asks.askedAt) >= Date.parse(asks.step.at)], ["bash", "node", true, true], "since its end");
+  ending.abort();
+  await ran;
+  const over = await now();
+  assert.deepEqual([over.step, over.askedAt], [null, null], "nothing of it is shown any more");
 });
 
 test("ST-403: a preview says all and does nothing, and names what is in the way", async (t) => {

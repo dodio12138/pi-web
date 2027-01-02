@@ -936,7 +936,7 @@ function runResult({ attempt, run, stopRequestedAt }) {
     code: 0, json: { attempt, run, stopRequestedAt }, lines: [
       ...attemptLines(attempt), `${runId}  ${startedAt} to ${endedAt ?? "now"}`, ...(stopRequestedAt ? [`Asked to stop: ${stopRequestedAt}`] : []), end, `Model: ${oneLine(profile.model)}, with ${profile.host} ${profile.hostVersion}, gate ${profile.gate}, rules for commands ${profile.policyVersion ?? "none"}, node ${profile.node}`, requestLine(requests),
       session === null ? "It has no session yet." : `Session: ${session.id}, ${oneLine(session.path)}${session.isThere ? "" : "  (no such file: it is written with the first message, or was deleted)"}`,
-      ...listed("What happened", events.map(({ seq, occurredAt, type, payload }) => `${seq}  ${occurredAt}  ${type}${Object.keys(payload).length > 0 ? `  ${Object.entries(payload).filter(([, value]) => value !== null).map(([key, value]) => `${key}=${value}`).join(" ")}` : ""}`)),
+      ...listed("What happened", events.map(({ seq, occurredAt, type, payload }) => `${seq}  ${occurredAt}  ${type}${Object.keys(payload).length > 0 ? `  ${Object.entries(payload).filter(([, value]) => value !== null).map(([key, value]) => `${key}=${oneLine(String(value))}`).join(" ")}` : ""}`)),
       ...(commands.length > 0 ? ["Commands:", ...commands.flatMap((command) => briefLines(command).map((line) => `  ${line}`))] : []), ...handoffLines(handoff),
     ],
   };

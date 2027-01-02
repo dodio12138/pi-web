@@ -8,10 +8,11 @@ import { type StudioId, isId } from "#protocol/ids.ts";
 import { assertOutsideAttempt } from "#protocol/person.ts";
 import type { TaskLimits } from "#protocol/task.ts";
 import { assertReader, readProjects } from "#registry/projects.ts";
+import { firstWords, textOf } from "#execution/command-rules.ts";
 import { type Amounts, type RunOutcome, roomOf, shareOf } from "#execution/attempt-rules.ts";
 import { type AttemptRecord, type AttemptStatus, attemptRecords } from "#execution/attempt-records.ts";
 import { type ReadHandle, keptExecution } from "#execution/database.ts";
-import { type CommandRecord, isOpen, waitingCommands } from "#execution/operations.ts";
+import { type CommandRecord, commandRecords, isOpen, waitingCommands } from "#execution/operations.ts";
 import { type CriterionStanding, standingsOf } from "#execution/receipts.ts";
 import { resultsOf } from "#execution/result-records.ts";
 import { type NotAcceptable, obstaclesOf, outsideOf } from "#execution/review.ts";
@@ -45,6 +46,10 @@ export interface TaskStanding {
     /** For how long it has waited for a person until now. That does not count. */
     waitedMs: number;
     isStopping: boolean;
+    /** While it is at work: the last tool that has done something, or the command that is running. `what` is a path below the project, or the first words of the command. */
+    step: { tool: string; what: string | null; at: string } | null;
+    /** When the request was sent to which the model has not answered yet. */
+    askedAt: string | null;
   };
   /** The newest workflow that it is in, with its own steps only. */
   workflow: null | (Pick<Workflow, "workflowId" | "state" | "startedAt" | "model" | "driver"> & { steps: StepStanding[]; /** How many tasks it has, and at how many of them something can still come. */ tasks: number; left: number; /** Whether it is about the task as it says now. */ isCurrent: boolean });
@@ -56,6 +61,20 @@ export interface Overview {
   tasks: TaskStanding[];
   /** The commands that wait for an answer, the oldest first. `number`: which command of its run that is. */
   approvals: (CommandRecord & { number: number })[];
+}
+
+interface Told { type: string; occurred_at: string; payload: string }
+/** What a run is just doing, from names and times alone. A command has an event when it begins and one when it ends; what the host says of it comes after that. */
+function nowIn(handle: ReadHandle, runId: string): Pick<NonNullable<TaskStanding["attempt"]>, "step" | "askedAt"> {
+  const last = handle.get<Told>(`
+    SELECT type, occurred_at, payload FROM run_events
+    WHERE run_id = ? AND type IN ('tool.started', 'tool.completed', 'tool.failed') AND json_extract(payload, '$.tool') IS NOT 'bash' ORDER BY seq DESC LIMIT 1`, runId);
+  const asked = handle.get<Told>("SELECT type, occurred_at, payload FROM run_events WHERE run_id = ? AND type IN ('studio.run/requested', 'usage.reported') ORDER BY seq DESC LIMIT 1", runId);
+  const askedAt = asked?.type === "studio.run/requested" ? asked.occurred_at : null;
+  if (!last) return { step: null, askedAt };
+  const { tool, path, operationId } = JSON.parse(last.payload) as Record<string, string | undefined>;
+  const [command] = operationId ? commandRecords(handle, "operation_id = ?", operationId) : [];
+  return { step: { tool: command ? "bash" : tool ?? "", what: command ? firstWords(textOf(command.operation)) : path ?? null, at: last.occurred_at }, askedAt };
 }
 
 const isAtRest = ({ state }: CurrentTask) => state === "accepted" || state === "cancelled";
@@ -80,6 +99,7 @@ function attemptIn(handle: ReadHandle, last: AttemptRecord | undefined): TaskSta
     requests: requestsOf(events.map(({ type, payload }) => ({ type, payload: JSON.parse(payload) as Record<string, string | number | null> }))),
     waitedMs: asked.reduce((sum, { asked_at: from, until }) => sum + Math.max(0, Date.parse(until) - Date.parse(from)), 0),
     isStopping: handle.get("SELECT 1 FROM stop_requests WHERE attempt_id = ?", attemptId) !== undefined,
+    ...(run && status === "running" ? nowIn(handle, run.run_id) : { step: null, askedAt: null }),
   };
 }
 
