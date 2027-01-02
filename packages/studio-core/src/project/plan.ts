@@ -97,6 +97,8 @@ export interface PlanNote {
     | "keptFileOutdated"
     /** An asset's file that a person kept is not here. It is theirs, so it is not made again. */
     | "keptFileMissing"
+    /** Somebody changed it in a resource's directory that only agents read. That has to hold its release, so their file goes to `.studio/replaced/`. */
+    | "copyChanged"
     /** An empty directory of a release, which Git would not keep either, is not made in the project. */
     | "emptyDirectoryLeftOut"
     /** There is a lock, but no record of which files are Studio's. What is no longer wanted cannot be told from the project's own. */

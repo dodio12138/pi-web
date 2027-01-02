@@ -522,6 +522,7 @@ export const zhTWLocale: LocalePlugin = {
     "studio.note.templateFileMissing": "你刪掉的範本檔案不會重建：{names}",
     "studio.note.keptFileOutdated": "你保留的檔案，資源庫裡有了新的：{names}",
     "studio.note.keptFileMissing": "你保留後又刪掉的檔案不會重建：{names}",
+    "studio.note.copyChanged": "你在資源庫唯讀副本裡的變更會移到 .studio/replaced：{names}",
     "studio.note.emptyDirectoryLeftOut": "空資料夾不會建立：{names}",
     "studio.note.noRecords": "沒有哪些檔案來自資源庫的紀錄，所以不再需要的檔案會留下。",
     "studio.note.lockedReleaseReplaced": "正在用的版本不能再用，另選了一個：{names}",

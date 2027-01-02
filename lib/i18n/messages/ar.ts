@@ -522,6 +522,7 @@ export const arLocale: LocalePlugin = {
     "studio.note.templateFileMissing": "ملفات القالب التي حذفتها لا تُنشأ من جديد: {names}",
     "studio.note.keptFileOutdated": "للملفات التي احتفظت بها نسخة أحدث في المكتبة: {names}",
     "studio.note.keptFileMissing": "الملفات التي احتفظت بها ثم حذفتها لا تُنشأ من جديد: {names}",
+    "studio.note.copyChanged": "تنتقل تعديلاتك على نسخ المكتبة المخصّصة للقراءة فقط إلى ‎.studio/replaced: {names}",
     "studio.note.emptyDirectoryLeftOut": "لا تُنشأ المجلدات الفارغة: {names}",
     "studio.note.noRecords": "لا يوجد سجل بالملفات القادمة من المكتبة، لذا تبقى الملفات التي لم تعد مطلوبة.",
     "studio.note.lockedReleaseReplaced": "لم يعد بالإمكان استخدام الإصدار الحالي، فاختير غيره: {names}",

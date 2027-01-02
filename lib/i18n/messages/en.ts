@@ -522,6 +522,7 @@ export const enMessages = {
   "studio.note.templateFileMissing": "Files from a template that you deleted are not made again: {names}",
   "studio.note.keptFileOutdated": "Files you kept have a newer version in the library: {names}",
   "studio.note.keptFileMissing": "Files you kept and then deleted are not made again: {names}",
+  "studio.note.copyChanged": "Your changes to the library's read-only copies move to .studio/replaced: {names}",
   "studio.note.emptyDirectoryLeftOut": "Empty folders are left out: {names}",
   "studio.note.noRecords": "There is no record of which files came from the library, so files that are no longer needed stay.",
   "studio.note.lockedReleaseReplaced": "The version in use can no longer be used, so another was chosen: {names}",

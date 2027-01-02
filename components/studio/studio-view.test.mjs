@@ -139,10 +139,10 @@ test("only what was shown and is not so any more is stale", () => {
 
 test("notes of one kind are one line, and those that nothing follows from are none", () => {
   const notes = view.notesOf(preview({
-    plan: { notes: [{ code: "emptyDirectoryLeftOut", path: "a" }, { code: "emptyDirectoryLeftOut", path: "b" }, { code: "noRecords" }] },
+    plan: { notes: [{ code: "emptyDirectoryLeftOut", path: "a" }, { code: "emptyDirectoryLeftOut", path: "b" }, { code: "noRecords" }, { code: "copyChanged", path: ".studio/resources/x/a.md" }] },
     diagnostics: [{ code: "optionalWithoutFeature", resource: target(1) }, { code: "releaseNotCurrent", resource: target(1) }],
   }), new Map([[key(1), "One"]]));
-  assert.deepEqual(notes, [{ code: "emptyDirectoryLeftOut", count: 2, names: ["a", "b"] }, { code: "noRecords", count: 1, names: [""] }, { code: "releaseNotCurrent", count: 1, names: ["One"] }]);
+  assert.deepEqual(notes, [{ code: "emptyDirectoryLeftOut", count: 2, names: ["a", "b"] }, { code: "noRecords", count: 1, names: [""] }, { code: "copyChanged", count: 1, names: [".studio/resources/x/a.md"] }, { code: "releaseNotCurrent", count: 1, names: ["One"] }]);
   for (const { code } of notes) assert.ok(enMessages[`studio.note.${code}`], code);
   assert.equal(view.someNames(["a", "b", "a", "c", "d", ""]), "a, b, c +1");
 });

@@ -522,6 +522,7 @@ export const ruLocale: LocalePlugin = {
     "studio.note.templateFileMissing": "Удалённые вами файлы шаблона не создаются снова: {names}",
     "studio.note.keptFileOutdated": "Для оставленных вами файлов в библиотеке есть новые: {names}",
     "studio.note.keptFileMissing": "Оставленные и потом удалённые файлы не создаются снова: {names}",
+    "studio.note.copyChanged": "Ваши изменения в копиях библиотеки (только для чтения) переместятся в .studio/replaced: {names}",
     "studio.note.emptyDirectoryLeftOut": "Пустые папки не создаются: {names}",
     "studio.note.noRecords": "Нет записей о том, какие файлы из библиотеки, поэтому ненужные файлы останутся.",
     "studio.note.lockedReleaseReplaced": "Текущую версию больше нельзя использовать, выбрана другая: {names}",

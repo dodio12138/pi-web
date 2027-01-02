@@ -7,18 +7,19 @@ import { blobDigest, lockDigest } from "#protocol/digest.ts";
 import { MAX_ISSUES, StudioError } from "#protocol/errors.ts";
 import { resolveInsideRoot } from "#protocol/fs-path.ts";
 import { createId, type StudioId } from "#protocol/ids.ts";
+import type { TreeManifest } from "#protocol/manifest.ts";
 import type { BlobDigest, InstanceId } from "#protocol/schema/common.ts";
 import { REPLACED_PATH, hasPendingChange, isExecutable, issueAt, look, replacedDirectory, replacedSuffix, type RecoveryStatus } from "#project/change-journal.ts";
 import type { ConflictChoices } from "#project/choices.ts";
 import { applyChanges, recoverChanges, type FileChange, type NewFile } from "#project/file-changes.ts";
 import { LOCK_FILE, lockYaml, placeToChange, readLockFile, readManifestFile, type ManifestFile, type ProjectPlace } from "#project/files.ts";
-import { directoriesAbove, planOf, projectionOf, wantedOf, type CurrentFile, type PlanInput, type ProjectPlan, type Wanted } from "#project/plan.ts";
+import { directoriesAbove, planOf, projectionOf, wantedOf, type CurrentFile, type PlanInput, type PlanNote, type ProjectPlan, type Wanted } from "#project/plan.ts";
 import { policyOf } from "#project/policy.ts";
 import { generationFile, projectionFile, type Generation } from "#project/records.ts";
-import { buildDirectory, clearBuilds, directoryState, placeDirectories, removeDirectories, type DirectoryState } from "#project/resource-directories.ts";
+import { buildDirectory, changedIn, clearBuilds, directoryState, keepChanged, moveAside, moveBack, placeDirectories, removeDirectories, type DirectoryState } from "#project/resource-directories.ts";
 import { resolveFiles, type PreviewResolutionOptions, type ResolutionPreview } from "#project/resolution.ts";
 import { withProjectLock } from "#project/write-lock.ts";
-import { openReleases, type OpenedReleases } from "#registry/release-reader.ts";
+import { openRelease, openReleases, type OpenedReleases } from "#registry/release-reader.ts";
 import { disk } from "#storage/files.ts";
 
 export interface PreviewApplyOptions extends PreviewResolutionOptions {
@@ -31,6 +32,9 @@ export interface ProjectPreview extends ResolutionPreview {
   plan: ProjectPlan | null;
 }
 
+/** A resource's directory that is not as it was published, and what it should hold. */
+interface Damaged { directory: string; tree: TreeManifest }
+
 /** A preview together with all that is needed to carry it out. */
 interface Prepared {
   preview: ProjectPreview;
@@ -40,6 +44,8 @@ interface Prepared {
     plan: ProjectPlan;
     /** The lock's releases, in its order. */
     opened: OpenedReleases;
+    /** Those that are made anew, and those that this plan needs no more. */
+    damaged: Damaged[];
     /** Digests of the files as they were read; null for one that is not there. */
     files: { projection: BlobDigest | null; generation: BlobDigest | null; lock: BlobDigest | null };
   };
@@ -55,6 +61,23 @@ export async function openLocked({ studioRoot, store, projectId }: Pick<PreviewR
   const opened = await openReleases({ studioRoot, store, projectId, releases: instances.map(({ libraryId, resourceId, version }) => ({ libraryId, resourceId, version })) });
   if (instances.some(({ revisionDigest }, index) => opened.releases[index].record.revisionDigest !== revisionDigest)) throw new StudioError("IDENTITY_CONFLICT", { reason: "releaseDigest" });
   return opened;
+}
+
+/** The directories that were needed until now, with their trees. Of a release that cannot be read any more nobody can say what was changed. */
+async function leavingOf({ studioRoot, store }: PreviewApplyOptions, root: string, { before, generation }: PlanInput, { directories }: Wanted): Promise<Damaged[]> {
+  const needed = new Set(directories.map(({ directory }) => directory));
+  const found: Damaged[] = [];
+  for (const { instanceId, directory } of generation?.resources ?? []) {
+    const instance = needed.has(directory) ? undefined : before?.instances.find((one) => one.instanceId === instanceId);
+    if (!instance) continue;
+    const { libraryId, resourceId, version } = instance;
+    const release = await openRelease({ studioRoot, store, projectId: null, release: { libraryId, resourceId, version } }).catch((error: unknown) => {
+      if (!(error instanceof StudioError)) throw error;
+      return null;
+    });
+    if (release && await directoryState(root, directory, release.manifest.treeDigest) === "damaged") found.push({ directory, tree: release.tree });
+  }
+  return found;
 }
 
 /** Only reads. With `planDigest`, for a plan that was applied already, it says what there is to do since. */
@@ -82,7 +105,15 @@ async function prepare({ choices, ...options }: PreviewApplyOptions, { project, 
   const done = choices && input.generation && input.generation.planDigest === planDigest ? await planWith(input) : null;
   const work = done?.plan.isCurrent ? done : await planWith({ ...input, choices });
   const files = { projection: projection?.digest ?? null, generation: generation?.digest ?? null, lock: locked && blobDigest(locked.bytes) };
-  return { preview: { ...resolution, plan: work.plan }, work: { ...work, opened, files } };
+  const damaged: Damaged[] = [
+    ...work.plan.directories.flatMap(({ instanceId, directory, state }) => (state === "damaged" ? [{ directory, tree: releases.get(instanceId)!.tree }] : [])),
+    ...await leavingOf(options, root, input, work.wanted),
+  ];
+  // Like what the directories hold, this is not in the digest: it is kept whenever it was written.
+  const changed: PlanNote[] = [];
+  for (const { directory, tree } of damaged) changed.push(...(await changedIn(root, directory, tree)).map((path): PlanNote => ({ code: "copyChanged", path })));
+  const plan = { ...work.plan, notes: [...work.plan.notes, ...changed] };
+  return { preview: { ...resolution, plan }, work: { ...work, plan, opened, damaged, files } };
 }
 
 /** What a project's lock would become and which files that needs. Writes nothing. */
@@ -175,7 +206,7 @@ export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): P
       const { error, solverFailure } = result as Extract<typeof result, { status: "failed" }>;
       throw solverFailure ? new StudioError(error.code, error.details, { message: error.message }) : stale(` It does not resolve now (${error.code}).`);
     }
-    const { input, wanted, plan, opened } = work;
+    const { input, wanted, plan, opened, damaged } = work;
     const done = (status: AppliedPlan["status"], generationId: StudioId<"generation">, replaced: string | null) => ({ status, preview, plan, recovery, replaced, generationId });
     if (plan.digest !== planDigest) {
       // Applied before, perhaps by a command that was stopped before it could say so.
@@ -192,6 +223,7 @@ export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): P
     const readFile = await opened.permit();
     const read = (instanceId: InstanceId, path: string) => readFile(places.get(instanceId)!, path);
     const changes = changesOf(work, generation, replaced, read);
+    const aside: Damaged[] = [];
     try {
       await clearBuilds(root);
       for (const { instanceId, directory } of toMake) await buildDirectory(root, directory, input.releases.get(instanceId)!.tree, (path) => read(instanceId, path));
@@ -200,6 +232,7 @@ export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): P
         async beforeFirstChange() {
           await opened.permit();
           if (blobDigest((await readManifestFile(options)).bytes) !== input.manifestDigest) throw stale();
+          for (const one of damaged) if (await moveAside(root, one.directory, replaced)) aside.push(one);
           await placeDirectories(root, toMake.map(({ directory }) => directory));
         },
       });
@@ -207,7 +240,11 @@ export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): P
       // What only this change needed goes again, unless it was made after all.
       const isMade = async () => (await generationFile.read(root))?.content.generationId === generation.generationId;
       const added = toMake.filter(({ state }) => state === "missing").map(({ directory }) => directory);
-      await isMade().then((made) => (made ? undefined : removeDirectories(root, (path) => added.includes(path)))).catch(() => {});
+      await isMade().then(async (made) => {
+        if (made) return;
+        for (const { directory } of aside) await moveBack(root, directory, replaced);
+        await removeDirectories(root, (path) => added.includes(path));
+      }).catch(() => {});
       throw error;
     } finally {
       await clearBuilds(root).catch(() => {});
@@ -215,7 +252,10 @@ export async function applyPlan({ planDigest, ...options }: ApplyPlanOptions): P
     // Those of the generation before stay for whoever still reads them. What cannot go harms nothing.
     const kept = new Set([...input.generation?.resources ?? [], ...wanted.directories].map(({ directory }) => directory));
     await removeDirectories(root, (path) => !kept.has(path)).catch(() => {});
-    return done("applied", generation.generationId, changes.some(({ oldFileTo }) => oldFileTo) ? replaced : null);
+    let isKept = changes.some(({ oldFileTo }) => oldFileTo);
+    // Where this fails, more than what was changed is left there.
+    for (const { directory, tree } of aside) isKept = await keepChanged(root, directory, replaced, tree).catch(() => true) || isKept;
+    return done("applied", generation.generationId, isKept ? replaced : null);
   });
 }
 

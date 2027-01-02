@@ -14,6 +14,7 @@ import { objectPath } from "./support/disk-stores.mjs";
 import { stateOf, writeFiles } from "./support/drafts.mjs";
 import { REGISTRY_WORKER } from "./support/logs.mjs";
 import { modelOf } from "./support/plan-model.mjs";
+import { systemError } from "./support/fs-faults.mjs";
 import { dieAt, stepsOf, without } from "./support/project-changes.mjs";
 import { byChoice, randomChoices } from "./support/random-choices.mjs";
 import { SEED, seededRandom } from "./support/random.mjs";
@@ -387,6 +388,61 @@ solverTest("ST-203: a resource's directory is relied on only when it holds its r
   setBindings("a", bindings.slice(1));
   await install("a");
   assert.deepEqual([resourcesIn(root), generationOf(root).resources], [["boss-guide-1.1.0", "boss-notes-1.0.0", "mine"], []]);
+});
+
+solverTest("D-02: what somebody changed in a copy that only agents read is shown before, and kept when the copy is made anew or goes", async (t) => {
+  const { studioRoot, store, rootOf, preview, apply, install, publishNext, setBindings, bindings, projects } = await game(t);
+  const root = rootOf("a");
+  await install("a");
+  const [notes, guide] = ["boss-notes-1.0.0", "boss-guide-1.0.0"].map((name) => relative(root, resourceIn(root, name)));
+  /** All but the record of which plan was the last. */
+  const now = () => without(contentOf(root), ".studio/active-generation.json");
+  const sound = now();
+  const edit = (path, content) => { chmodSync(join(root, path), 0o644); writeFileSync(join(root, path), content); };
+  const frozen = ["--mode", "frozen"];
+  const edited = ({ notes: all }) => all.filter(({ code }) => code === "copyChanged").map(({ path }) => path);
+  const keptIn = (directory) => Object.fromEntries(Object.entries(contentOf(join(root, directory))).filter(([, content]) => content !== "/"));
+
+  edit(`${notes}/SKILL.md`, "mine");
+  writeFiles(join(root, notes), { "scripts/more.txt": "more", ".DS_Store": "x" });
+  const { plan } = await preview("a", frozen);
+  assert.deepEqual([edited(plan), plan.isCurrent], [[`${notes}/SKILL.md`, `${notes}/scripts/more.txt`], false]);
+  const { status, replaced } = await apply("a", plan.digest, frozen);
+  assert.match(replaced, /^\.studio\/replaced\/[^/]+$/);
+  assert.deepEqual([status, keptIn(replaced)], ["applied", { [`${notes}/SKILL.md`]: "644 mine", [`${notes}/scripts/more.txt`]: "644 more" }], "only what is theirs");
+  rmSync(join(root, ".studio/replaced"), { recursive: true });
+  assert.deepEqual(now(), sound);
+
+  // Nothing of anybody's is in a copy that only lacks something.
+  rmSync(join(root, notes, "SKILL.md"));
+  const lacking = await preview("a", frozen);
+  assert.deepEqual([edited(lacking.plan), (await apply("a", lacking.plan.digest, frozen)).replaced, now()], [[], null, sound]);
+
+  // An apply that fails has taken nothing away.
+  edit(`${notes}/SKILL.md`, "mine");
+  const before = contentOf(root);
+  const options = { studioRoot, store, projectId: projects.a, mode: { type: "frozen" }, solver };
+  const { digest } = (await previewApply(options)).plan;
+  let isBroken = false;
+  await assert.rejects(stepsOf(root, () => applyPlan({ ...options, planDigest: digest }), (name) => {
+    if (isBroken || !name.startsWith("rename ") || !existsSync(join(root, ".studio/replaced"))) return;
+    isBroken = existsSync(join(root, notes, "SKILL.md")) && textOf(root, `${notes}/SKILL.md`) !== "mine";
+    if (isBroken) throw systemError("EIO");
+  }));
+  assert.ok(isBroken, "the new copy was there already");
+  assert.deepEqual(contentOf(root), before);
+  await install("a", ...frozen);
+
+  // One that is not needed any more goes, but not with what somebody wrote into it.
+  edit(`${guide}/references/moves.md`, "my moves");
+  await publishNext();
+  const next = await preview("a", ["--mode", "update-all"]);
+  assert.deepEqual(edited(next.plan), [`${guide}/references/moves.md`]);
+  const updated = await apply("a", next.plan.digest, ["--mode", "update-all"]);
+  assert.deepEqual(keptIn(updated.replaced), { [`${guide}/references/moves.md`]: "644 my moves" });
+  setBindings("a", bindings.slice(1));
+  await install("a");
+  assert.equal(textOf(root, `${updated.replaced}/${guide}/references/moves.md`), "my moves");
 });
 
 solverTest("ST-203: records that are damaged are an error, and without them files that are as wanted are taken over", async (t) => {

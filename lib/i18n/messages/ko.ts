@@ -522,6 +522,7 @@ export const koLocale: LocalePlugin = {
     "studio.note.templateFileMissing": "삭제한 템플릿 파일은 다시 만들지 않습니다: {names}",
     "studio.note.keptFileOutdated": "유지한 파일의 새 버전이 라이브러리에 있습니다: {names}",
     "studio.note.keptFileMissing": "유지했다가 삭제한 파일은 다시 만들지 않습니다: {names}",
+    "studio.note.copyChanged": "라이브러리의 읽기 전용 사본에서 바꾼 내용은 .studio/replaced로 옮겨집니다: {names}",
     "studio.note.emptyDirectoryLeftOut": "빈 폴더는 만들지 않습니다: {names}",
     "studio.note.noRecords": "어떤 파일이 라이브러리에서 왔는지 기록이 없어, 필요 없어진 파일도 남습니다.",
     "studio.note.lockedReleaseReplaced": "쓰던 버전을 더는 쓸 수 없어 다른 버전을 골랐습니다: {names}",

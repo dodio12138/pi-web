@@ -380,6 +380,7 @@ const PLAN_NOTES = {
   templateFileMissing: (_, { path }) => `${path} came from a template and is not here. It belongs to the project, so it is not made again.`,
   keptFileOutdated: (name, { version, path }) => `${path} is yours since you kept it. In ${name} ${version} it is another one than it was then. To take that one, choose --replace for this path.`,
   keptFileMissing: (_, { path }) => `${path} is not here. It is yours since you kept it, so it is not made again. To have it from Studio, choose --replace for this path.`,
+  copyChanged: (_, { path }) => `${path} was changed, but agents rely on it being as it was published. What is there now goes to .studio/replaced/.`,
   emptyDirectoryLeftOut: (name, { path }) => `${path} is an empty directory in ${name}. It is not made.`,
   noRecords: () => "Nothing here says which files Studio put into the project, as in a new clone. What the project no longer binds stays. To have it removed, put the binding back and apply with --mode frozen first.",
 };
