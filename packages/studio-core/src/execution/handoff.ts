@@ -15,7 +15,7 @@ import type { Snapshot } from "#execution/steps.ts";
 import type { TaskContent } from "#execution/task-content.ts";
 
 /** Another text for the same facts needs another number. */
-export const HANDOFF_VERSION = 3;
+export const HANDOFF_VERSION = 4;
 /** Of a longer list only the beginning is told, and how many more there are. */
 const MAX_NAMES = 100;
 

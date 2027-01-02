@@ -15,6 +15,11 @@ import type { TaskContent } from "#execution/task-content.ts";
 /** Somewhere after `first` in the same simple command: what `then` says. */
 interface Later { first: string; then: string }
 const git = (then: string): Later => ({ first: "\\bgit\\b", then: `\\s${then}` });
+/**
+ * Any address, but for the three that Godot has for files of its own. They count only as whole words, after nothing,
+ * a space or one of `=(,[`: behind anything else they may be the end of another scheme. What is looked at behind is never longer than these.
+ */
+const ADDRESS = "\\w(?<!(^|[\\s=(,[])(res|user|uid))://";
 const ELSEWHERE = "(/(?!dev/null\\b)|~|\\$|\\.\\.(/|\\s|$))";
 /**
  * What can be seen in the text of a command. As patterns, so that they are a part of the policy's digest.
@@ -24,7 +29,7 @@ const ELSEWHERE = "(/(?!dev/null\\b)|~|\\$|\\.\\.(/|\\s|$))";
  */
 const PATTERNS = {
   network: [
-    "\\b(curl|wget|nc|ncat|netcat|telnet|ssh|scp|sftp|ftp|rsync|socat|aria2c|dig|nslookup|ping)\\b", "\\w://", "/dev/(tcp|udp)/", git("(push|fetch|pull|clone|ls-remote|submodule|remote)\\b"),
+    "\\b(curl|wget|nc|ncat|netcat|telnet|ssh|scp|sftp|ftp|rsync|socat|aria2c|dig|nslookup|ping)\\b", ADDRESS, "/dev/(tcp|udp)/", git("(push|fetch|pull|clone|ls-remote|submodule|remote)\\b"),
     "\\byarn\\s*($|[;&|\\n])", { first: "\\b(npm|pnpm|yarn|bun)\\b", options: true, then: "\\s+(i|install|ci|add|update|upgrade|exec|dlx|x|create|init|login|audit|outdated|view)\\b" }, "\\b(npx|bunx|pnpx|pipx|uvx|brew|apt|apt-get|dnf|yum|gh|glab|aws|gcloud|az|kubectl|heroku)\\b",
     { first: "\\b(pip3?|uv|poetry|gem|bundle|cargo|go|composer|conda|pod)\\b", then: "\\s(install|add|sync|update|get|fetch|download|lock)\\b" }, "\\b(docker|podman)\\b",
   ],
@@ -47,7 +52,7 @@ export const MARKS = Object.keys(PATTERNS) as Mark[];
 
 /** The rules for commands. Another value needs another version. Nothing in a project or a task changes it, and a run keeps the one that it began with. */
 export const COMMAND_POLICY = {
-  version: 2,
+  version: 3,
   /** Written like a check of the task, and none of the marks: at once. */
   checks: "allow",
   others: "ask",

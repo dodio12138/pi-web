@@ -40,7 +40,7 @@ test("ST-404: only what is, byte for byte, a check of the task runs at once, and
   const marked = operation("curl x");
   assert.equal(decided(marked, [operationDigest(marked)]), "ask marked");
   // Another set of rules needs another version. Only then may this digest change.
-  assert.deepEqual([COMMAND_POLICY.version, COMMAND_POLICY_DIGEST, allowed.policy], [2, "sha256:8d98a56c6b450805ff3f7816366552a5e933cc17a35fbefab8f134eae51d82b3", COMMAND_POLICY_DIGEST]);
+  assert.deepEqual([COMMAND_POLICY.version, COMMAND_POLICY_DIGEST, allowed.policy], [3, "sha256:a6fecbdff3af05dfe8eb7501fb4cbc8d02c1c0a226953f4ca5ecc7c11b874a7d", COMMAND_POLICY_DIGEST]);
 });
 
 test("ST-404: of many made-up commands none runs without a yes, but for the very checks", () => {
@@ -73,13 +73,25 @@ test("ST-404: what is seen in a command is said, whatever quotes it wears, and m
   for (const text of ["npm test", "npm run build", "npm test -- x.mjs", "npm run ci", "node --test a.test.mjs", "git status", "git diff --stat", "git add . && git commit -m 'x'", "ls -la src", "rm -rf build", "make -j4", "cargo test", "go test ./...", "python3 -m pytest", "cat .gitignore .github/x.yml", "node core.js", "x > out.txt 2>/dev/null", "mkdir -p a/b"]) assert.deepEqual(marksOf(text), [], text);
 });
 
+test("D-06: Godot's own paths are no network, and every other address is, also beside one of them", () => {
+  const own = ["godot --headless --path game --script res://tests/run_tests.gd", "res://a", "x\nres://a", "x --script=res://a", "x 'user://save.json' \"uid://b1\"", "x \"load('res://a.gd')\"", "x [res://a,user://b]", "x RES://a"];
+  for (const text of own) assert.deepEqual(marksOf(text), [], text);
+  const check = criterion(["godot", "--headless", "--path", "game", "--script", "res://tests/run_tests.gd"]);
+  assert.deepEqual(decide(operationOf({ text: wordsOf(check.run) }, { ...FACTS, criteria: [check] }), { criteria: [check], allowed: new Set() }), { decision: "allow", rule: "check", marks: [] });
+  const others = [
+    "x http://a", "x HTTPS://a", "x ws://a", "x file://a", "x res://a http://b", "x http://b res://a", "x res://a,http://b", "x res://http://b", "x res://a;y uid://b;z ftp://c",
+    "x ares://a", "x superuser://a", "x _uid://a", "x 1res://a", "x git+user://a", "x my-res://a", "x a.uid://a", "x resx://a", "x res2://a", "x re\\s+x://a", "x $Ares://a", "x ${A}res://a", "x `a`res://a", "x $(a)res://a", "x äres://a", "x http:res://a",
+  ];
+  for (const text of others) assert.ok(marksOf(text).includes("network"), text);
+});
+
 test("ST-605: what comes later in the same command counts, and what comes in another does not", () => {
   const cases = { "git -a status x push": true, "git log; push": false, "git log | x push": false, "git log\npush": true, "git log\n x push": false, "push git": false, "x; git a push": true, "git a; git push": true, "npm -a b -c --d e ci": true, "npm --prefix ci": true, "npm -a npm install": true, "npm run -a install": false, "npm x/y; npm i": true, "npm -a b c install": false, "a/npm ci": true };
   for (const [text, isNetwork] of Object.entries(cases)) assert.equal(marksOf(text).includes("network"), isNetwork, JSON.stringify(text));
 });
 
 test("ST-605: looking for marks goes through a text once, whatever repeats itself in it", () => {
-  const programs = ["git", "npm", "npm -a", "npm -a npm", "yarn", "pip", "gem", "docker", "chmod", "chmod +w", "rm", "find", "sed -i", "cd", "studio", "git -", "a:", "/dev/", ">", "> ", "+", "git_", ".gi", " ", "\t-", "a"];
+  const programs = ["git", "npm", "npm -a", "npm -a npm", "yarn", "pip", "gem", "docker", "chmod", "chmod +w", "rm", "find", "sed -i", "cd", "studio", "git -", "a:", "res://", "res:", "=res", "/dev/", ">", "> ", "+", "git_", ".gi", " ", "\t-", "a"];
   const fastest = (text) => Math.min(...Array.from({ length: 3 }, () => { const start = performance.now(); marksOf(text); return performance.now() - start; }));
   for (const program of programs) for (const end of [" ", "\n"]) {
     // What each looks for stands only at the end, in another command.
