@@ -42,6 +42,9 @@ export function flawOf({ result }: Pick<TaskRow, "result">): "outside" | "failed
   return why === "outside" || why === "failed" || why === "couldNotRun" ? why : null;
 }
 
+/** Whether the person ended the last attempt. That it was the last one comes second then. */
+export const isStopped = ({ attempt }: Pick<TaskRow, "attempt">): boolean => attempt?.end?.outcome === "cancelled";
+
 /** How a task stands, in a few words. The same in the list and on its own page. */
 export function momentText(row: TaskRow, t: Translate): string {
   const { moment, why, result, attempt, workflow, waitsFor, lacks } = row;
@@ -54,6 +57,7 @@ export function momentText(row: TaskRow, t: Translate): string {
     case "again":
       if (why === "sentBack" || why === "notMade" || why === "interrupted" || why === "olderDatabase") return t(`studio.task.is.${why}`);
       return endText(attempt?.end ?? { outcome: null, reason: null }, t);
+    case "noRoom": return isStopped(row) ? endText(attempt!.end!, t) : t("studio.task.is.noRoom");
     case "stuck": return t(why && Object.hasOwn(STUCK, why) ? STUCK[why] : "studio.task.stuck.other");
     case "working": return t(workflow?.isPaused ? "studio.task.is.pausing" : "studio.task.is.working");
     case "incomplete": return t("studio.task.is.incomplete", { what: lacks.map((lack) => t(LACKS[lack])).join(", ") });

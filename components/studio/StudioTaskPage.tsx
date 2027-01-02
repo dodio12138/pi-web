@@ -14,7 +14,7 @@ import { FirstTasks, FromPassage, FromWorkflow, RunChats, lacksChat, type OpenCh
 import { TaskWords } from "./StudioTaskWords";
 import { asClientError, taskApi, type ClientError, type TaskDetail, type TaskMerge, type TaskQuestion, type TaskRow } from "./studio-client";
 import { keepWritten, writtenFor } from "./task-form";
-import { amountsText, changeKey, endText, hasWork, momentText, obstacleText, timeText, tokenText, toneOf } from "./task-view";
+import { amountsText, changeKey, endText, hasWork, isStopped, momentText, obstacleText, timeText, tokenText, toneOf } from "./task-view";
 
 // One task: how it stands and what there is to do about it first, then what was
 // made, and what was agreed to at the end (M4-ADR-0067).
@@ -155,7 +155,7 @@ export function Now({ row, detail, orders, isAsked, onStop, children }: { row: T
 }
 
 /** The one thing to do now, always at the same place, and beside it why it cannot be done or what it may cost. */
-function TaskFooter({ row, detail, orders, canSendBack, attempt, onEdit, onStart, onSendBack, onFocus }: {
+export function TaskFooter({ row, detail, orders, canSendBack, attempt, onEdit, onStart, onSendBack, onFocus }: {
   row: TaskRow; detail: TaskDetail; orders: Orders; canSendBack: boolean; attempt: TaskRow["attempt"]; onEdit: () => void; onStart: () => void; onSendBack: () => void; onFocus: (name: string) => void;
 }) {
   const { t, locale } = useI18n();
@@ -167,7 +167,10 @@ function TaskFooter({ row, detail, orders, canSendBack, attempt, onEdit, onStart
   let status: string | null = null;
   let main = null;
   if (moment === "ready") main = <ConfigButton variant="primary" data-studio-focus="begin" onClick={onStart}><bdi>{t("studio.task.begin")}</bdi></ConfigButton>;
-  else if (moment === "incomplete" || moment === "noRoom") main = <ConfigButton variant="primary" data-studio-focus="begin" onClick={onEdit}>{t("studio.task.edit")}</ConfigButton>;
+  else if (moment === "incomplete" || moment === "noRoom") {
+    status = moment === "noRoom" && isStopped(row) ? t("studio.task.is.noRoom") : null;
+    main = <ConfigButton variant="primary" data-studio-focus="begin" onClick={onEdit}>{t("studio.task.edit")}</ConfigButton>;
+  }
   else if (moment === "result" && review?.digest) {
     status = obstacleText(review.checks, result?.obstacles ?? [], t);
     main = <OrderButton orders={orders} name="accept" variant="primary" focus="accept" isDisabled={status !== null} onPress={() => void orders.give("accept", { action: "accept", attempt: review.attempt, digest: review.digest!, revision }).then((done) => { if (done) onFocus("back"); })}>{t("studio.task.accept")}</OrderButton>;

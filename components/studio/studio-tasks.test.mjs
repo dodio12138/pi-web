@@ -14,7 +14,7 @@ const { isUnanswered, resumeOrders, sendOrder } = await jiti.import("./studio-or
 const { acceptTasks, pauseAfter, refreshTasks } = await jiti.import("./studio-watch.ts");
 const { StudioQuestion } = await jiti.import("./StudioTaskQuestion.tsx");
 const { Checks } = await jiti.import("./StudioTaskResult.tsx");
-const { Now, StudioTaskPage } = await jiti.import("./StudioTaskPage.tsx");
+const { Now, StudioTaskPage, TaskFooter } = await jiti.import("./StudioTaskPage.tsx");
 const { StudioTasks, TASK_LIST } = await jiti.import("./StudioTasks.tsx");
 const view = await jiti.import("./task-view.ts");
 const { errorText } = await jiti.import("./studio-view.ts");
@@ -108,6 +108,15 @@ test("ST-407: every moment and every reason has words, and what went wrong does 
 });
 
 const orders = { busy: null, error: null, give: async () => null, clear: noop };
+test("D-05: a last attempt that a person stopped is not told as one that ran into its limit", () => {
+  const ended = (outcome, reason = null) => row("noRoom", { waits: true, next: null, workflow: null, attempt: { ...row("noRoom").attempt, end: { outcome, reason } } });
+  const now = (one) => text(render(h(Now, { row: one, detail: null, orders, isAsked: false, onStop: noop })));
+  const footer = (one) => text(render(h(TaskFooter, { row: one, detail: { review: null }, orders, canSendBack: false, attempt: one.attempt, onEdit: noop, onStart: noop, onSendBack: noop, onFocus: noop })));
+  const [stopped, used] = [ended("cancelled"), ended("limit", "tokens")];
+  assert.deepEqual([view.momentText(stopped, t), now(stopped), footer(stopped)], ["It was stopped", "It was stopped", "Its limits are used up Edit"]);
+  for (const one of [used, ended("finished"), row("noRoom", { attempt: null })]) assert.deepEqual([view.momentText(one, t), footer(one)], ["Its limits are used up", "Edit"]);
+});
+
 test("ST-407, RT03: a question shows all of its command, and nothing can be pressed before it has stood there for a moment", () => {
   const question = { id: "op_1", task: "task_1", digest: "sha256:x", number: 2, askedAt: new Date().toISOString(), text: { lines: ["curl a⟦U+000A⟧", "rm -rf <b>"], unusual: 1 }, directory: { lines: ["web"], unusual: 0 }, seconds: 120, marks: ["network"], mayRepeat: false };
   const html = render(h(StudioQuestion, { question, orders, cwd: "/a", onAnswered: noop }));
