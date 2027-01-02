@@ -27,7 +27,8 @@ export async function linksPath({ page, base, tabTo, browser }) {
   await offered.click();
   await page.waitForFunction(() => document.activeElement?.matches('[data-field="objective"]'));
   assert.equal(await objective.inputValue(), WALL);
-  await page.keyboard.press("ControlOrMeta+End");
+  // On a Mac ⌘End leaves the caret where it is.
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
   await page.keyboard.type(" Twice.");
   await selectPassage(page, LAMPS);
   await offered.click();
